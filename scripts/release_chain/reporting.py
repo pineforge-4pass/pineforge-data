@@ -873,6 +873,11 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
         "RELEASE_ALERT_OWNER must identify the incident owner",
     )
     identity = report["event_id"] or f"run-{os.environ['GITHUB_RUN_ID']}"
+    title = f"Data release {report['state']}: {identity}"
+    if report["state"] == "failed" and not report["event_id"]:
+        # No release event names these runs, so they share one standing incident.
+        identity = "runs-without-an-event"
+        title = "Data release failed: runs without a release event"
     marker = f"<!-- release-chain-data:{identity} -->"
     signature = sha256(
         json_bytes(
@@ -905,7 +910,7 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
                 "issues",
                 "POST",
                 {
-                    "title": f"Data release {report['state']}: {identity}",
+                    "title": title,
                     "body": text,
                     "assignees": [owner],
                 },
@@ -921,7 +926,7 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
         {
             "body": text,
             "state": "open" if report["state"] == "failed" else "closed",
-            "title": f"Data release {report['state']}: {identity}",
+            "title": title,
         },
     )
 
@@ -1247,7 +1252,7 @@ def main() -> None:
         ) as error:
             if not incident_only:
                 raise
-            # Invalid release evidence must not prevent a run-scoped incident.
+            # Invalid release evidence must not prevent an incident.
             # This target-less object is never written or sent to the hub.
             report = receipt(None)
             diagnostic_error = f"{type(error).__name__}: {error}"

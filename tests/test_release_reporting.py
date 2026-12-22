@@ -1263,7 +1263,7 @@ def test_cli_empty_publisher_no_target_witness_reaches_diagnostic(report_job, mo
     assert "ValueError: release-producer-outcome-invalid: publisher outcome differs" in (
         job["root"] / "summary"
     ).read_text()
-    assert observed.issues[0]["title"] == "Data release failed: run-3100"
+    assert observed.issues[0]["title"] == "Data release failed: runs without a release event"
     assert all(endpoint.startswith("issues") for endpoint, _method, _data in observed.writes)
     # Exact85 reaches its UnboundLocalError after the valid empty context,
     # using only the old publisher-no-target vocabulary; no missing new API.
@@ -1486,7 +1486,7 @@ def test_cli_needs_authority_refuses_conflicting_current_facts(
 
 
 @pytest.mark.parametrize("boundary", ["run", "artifacts", "jobs"])
-def test_cli_transport_failure_reaches_run_scoped_diagnostic(
+def test_cli_transport_failure_reaches_standing_diagnostic(
     report_job, monkeypatch, boundary
 ):
     job, observed = report_job, report_job["observed"]
@@ -1517,12 +1517,39 @@ def test_cli_transport_failure_reaches_run_scoped_diagnostic(
     assert not (job["root"] / "release-receipt.json").exists()
     assert (job["root"] / "outputs").read_text() == "has_event=false\n"
     assert "CalledProcessError" in (job["root"] / "summary").read_text()
-    assert observed.issues[0]["title"] == f"Data release failed: run-{run_id}"
+    assert observed.issues[0]["title"] == "Data release failed: runs without a release event"
     assert all(endpoint.startswith("issues") for endpoint, _method, _data in observed.writes)
 
 
+def test_cli_failed_runs_without_a_release_event_share_one_incident(report_job, monkeypatch):
+    job, observed = report_job, report_job["observed"]
+    original = observed.consumer_api
+
+    def api(repo, endpoint, method="GET", data=None):
+        if method == "GET" and endpoint.startswith("actions/runs/"):
+            raise subprocess.CalledProcessError(
+                1, ["gh", "api", endpoint], stderr=b"API unavailable"
+            )
+        return original(repo, endpoint, method, data)
+
+    monkeypatch.setattr(reporting, "api", api)
+    monkeypatch.setattr(automation, "api", api)
+    monkeypatch.setenv("FAILED", "true")
+    for run_id in ("3100", "3200"):
+        monkeypatch.setenv("GITHUB_RUN_ID", run_id)
+        run_report(job, monkeypatch, "incident")
+    created = [write for write in observed.writes if write[:2] == ("issues", "POST")]
+    assert len(created) == len(observed.issues) == 1
+    issue = observed.issues[0]
+    assert issue["state"] == "open"
+    assert issue["title"] == "Data release failed: runs without a release event"
+    assert "<!-- release-chain-data:runs-without-an-event -->" in issue["body"]
+    assert f"https://github.com/{REPO}/actions/runs/3200" in issue["body"]
+    assert "actions/runs/3100" not in issue["body"]
+
+
 @pytest.mark.parametrize("boundary", ["run", "event", "upstream"])
-def test_cli_malformed_repository_metadata_reaches_run_scoped_diagnostic(
+def test_cli_malformed_repository_metadata_reaches_standing_diagnostic(
     report_job, monkeypatch, boundary
 ):
     job = report_job
@@ -1548,7 +1575,7 @@ def test_cli_malformed_repository_metadata_reaches_run_scoped_diagnostic(
     assert (job["root"] / "outputs").read_text() == "has_event=false\n"
     assert "AttributeError" in (job["root"] / "summary").read_text()
     issue = observed.issues[0]
-    assert issue["title"] == f"Data release failed: run-{observed.reporter['id']}"
+    assert issue["title"] == "Data release failed: runs without a release event"
     assert "Stage: `receipt-transport`" in issue["body"]
     assert all(endpoint.startswith("issues") for endpoint, _method, _data in observed.writes)
 
@@ -1576,7 +1603,7 @@ def test_cli_actual_no_target_downstream_failure_is_an_incident(report_job, monk
     assert not (job["root"] / "release-receipt.json").exists()
     assert (job["root"] / "outputs").read_text() == "has_event=false\n"
     issue = job["observed"].issues[0]
-    assert issue["title"] == f"Data release failed: run-{job['observed'].reporter['id']}"
+    assert issue["title"] == "Data release failed: runs without a release event"
     assert "Stage: `distribution-transfer`" in issue["body"]
 
 

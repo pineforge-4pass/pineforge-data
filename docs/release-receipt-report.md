@@ -65,8 +65,9 @@ not withhold a valid producer snapshot. The API still supplies independent job
 names and run/attempt/source bindings, and conflicting observations refuse.
 Incident fallback is diagnostic only and preserves upstream failure stages.
 Delivery failures use the collected event/PR when available, while API or
-collection failures reach a run-scoped incident. It never writes or dispatches
-a diagnostic receipt, and incident-delivery errors remain visible failures.
+collection failures reach the one standing incident for failed runs without a
+release event. It never writes or dispatches a diagnostic receipt, and
+incident-delivery errors remain visible failures.
 Collection has one strict path for production and library callers; there is no
 permissive missing-snapshot default. Current stages must agree on the decision.
 Package stages bind the carried decision to the actual bundle's CI run,

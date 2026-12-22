@@ -1172,7 +1172,7 @@ def test_main_callbacks_refuse_invalid_python_while_native_pending(
     if existing_issue:
         incidents["issues"].append({
             "number": 41, "state": "closed",
-            "body": "<!-- release-chain-data:run-930 -->\nolder observation",
+            "body": "<!-- release-chain-data:runs-without-an-event -->\nolder observation",
         })
     report = callback_failure_incident(
         state["callback_root"] / "downloaded-stages", incidents
@@ -1186,7 +1186,8 @@ def test_main_callbacks_refuse_invalid_python_while_native_pending(
     )
     assert len(incidents["issues"]) == 1
     issue = incidents["issues"][0]
-    assert issue["state"] == "open" and issue["title"] == "Data release failed: run-930"
+    assert issue["state"] == "open"
+    assert issue["title"] == "Data release failed: runs without a release event"
     assert "**failed**" in issue["body"] and "`prepare-publication`" in issue["body"]
     assert_callback_created_nothing(state)
 
@@ -1239,7 +1240,7 @@ def test_callback_reporting_failure_still_opens_or_updates_incident(
     if existing_issue:
         incidents["issues"].append({
             "number": 41, "state": "closed",
-            "body": "<!-- release-chain-data:run-930 -->\nolder observation",
+            "body": "<!-- release-chain-data:runs-without-an-event -->\nolder observation",
         })
     report = callback_failure_incident(tmp_path / "downloaded-stages", incidents)
     assert report["state"] == "failed" and report["event_id"] is None
@@ -1251,7 +1252,7 @@ def test_callback_reporting_failure_still_opens_or_updates_incident(
     )
     issue = incidents["issues"][0]
     assert issue["state"] == "open"
-    assert issue["title"] == "Data release failed: run-930"
+    assert issue["title"] == "Data release failed: runs without a release event"
     assert "**failed**" in issue["body"] and "`prepare-publication`" in issue["body"]
 
 

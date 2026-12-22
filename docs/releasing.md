@@ -267,9 +267,10 @@ or enable transport. Upstream failures retain their actual stage; delivery
 failures use `receipt-transport`. A previously verified target never emits a later
 failed/superseded/progress receipt; local incidents still record those errors.
 Delivery diagnostics keep the collected event and PR when the evidence supports
-them. API or collection errors instead reach a run-scoped incident with the
-collection error recorded in the Actions summary. Failure to deliver the incident
-itself remains an error.
+them. API or collection errors instead reach the one standing incident that all
+failed runs without a release event share; its link names the newest run, and the
+collection error is recorded in the Actions summary. Failure to deliver the
+incident itself remains an error.
 
 Offline CLI controls cover manual upstream workflows, placeholder claims,
 ordinary main pushes, pending proof pairs, package bumps/publication, repair

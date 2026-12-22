@@ -2011,6 +2011,19 @@ def test_report_collect_does_not_substitute_retained_receipt(report_job, monkeyp
     assert not any("/releases" in route for route in report_job["observed"].reads)
 
 
+def test_report_collect_reads_a_single_snapshot_unpacked_without_its_folder(
+    report_job, monkeypatch
+):
+    # The download action unpacks a single match straight into the download directory.
+    path = write_stage(report_job)
+    path.rename(report_job["root"] / "receipts" / path.name)
+    path.parent.rmdir()
+    run_report(report_job, monkeypatch)
+    raw = (report_job["root"] / "release-receipt.json").read_bytes()
+    assert raw == receipts.canonical(report_job["report"])
+    assert (report_job["root"] / "outputs").read_text() == "has_event=true\n"
+
+
 def test_report_collect_preserves_current_snapshot_and_all_pins(report_job, monkeypatch):
     report = report_job["report"]
     # Match the download action: only the current attempt's stage directory exists.

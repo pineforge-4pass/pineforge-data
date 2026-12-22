@@ -818,6 +818,14 @@ def collect(directory: Path, *, failed: bool) -> dict[str, Any]:
         )
     require(failed == observed_failed, "release-producer-job-mismatch: failure input differs")
     prefix = f"release-stage-{run['run_attempt']}-"
+    if len(rows) == 1 and not (directory / rows[0]["name"]).exists():
+        # The download action unpacks a single match without a folder of its own.
+        loose = [directory / name for name in ("release-receipt.json", OUTCOME_FILE)]
+        if any(path.is_file() for path in loose):
+            (directory / rows[0]["name"]).mkdir()
+            for path in loose:
+                if path.is_file():
+                    path.rename(directory / rows[0]["name"] / path.name)
     require(
         {path.name for path in directory.glob(prefix + "*")} == {row["name"] for row in rows},
         "release-snapshot-missing: downloaded current inventory differs from GitHub",

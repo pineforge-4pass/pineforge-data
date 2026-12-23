@@ -31,7 +31,10 @@ A stable update changes only:
 
 - `src/pineforge_data/release_contract.py`: Python image default;
 - `docker/server.Dockerfile`: the same image default and hub source pin;
-- `pyproject.toml`: an independent data package patch increment;
+- `pyproject.toml`: an independent data package number. When the first or middle
+  number of the engine release differs from the one the package starts now, the
+  middle number moves up and the last one is 0; otherwise only the last number
+  moves;
 - `src/pineforge_data/release_lock.json`: complete received event, data version
   and previous identity;
 - `src/pineforge_data/release_manifest.json`: exact verified manifest bytes.
@@ -315,8 +318,8 @@ The periodic schedule remains disabled in `pineforge-release.yml`.
 Dispatch `Release` from `main` with `rollback_package` set to a previously
 verified data package version and `ci_run` empty. The target must have a stored
 verified receipt, matching PyPI bytes, an unchanged source tag, and a verified
-hub manifest. The adapter opens a new data patch PR restoring that manifest and
-both image defaults. The ordinary full gates, protected merge and OIDC publisher
+hub manifest. The adapter opens a new data PR, with a new package number by the
+same rule, restoring that manifest and both image defaults. The ordinary full gates, protected merge and OIDC publisher
 run again. Existing releases, artifacts and tags remain intact.
 
 The new lock records the rejected event identity; replays cannot reapply it.

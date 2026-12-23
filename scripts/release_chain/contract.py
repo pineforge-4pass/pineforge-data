@@ -433,7 +433,12 @@ def update_files(
     )
     current = package_version(root)
     major, minor, patch = version_key(current)
-    replacement = f"{major}.{minor}.{patch + 1}"
+    # A new engine line can change results, so it moves the package's middle number:
+    # whoever pins the old middle number keeps the engine that it starts.
+    if version_key(event["release_version"])[:2] != version_key(old_version)[:2]:
+        replacement = f"{major}.{minor + 1}.0"
+    else:
+        replacement = f"{major}.{minor}.{patch + 1}"
     pyproject = (root / "pyproject.toml").read_text()
     # Import the existing version editor rather than duplicating its table rules.
     from bump_version import replace_project_version

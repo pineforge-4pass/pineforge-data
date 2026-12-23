@@ -18,8 +18,6 @@ from .models import Bar, Instrument
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
-# The C ABI numbers of engine 1.x. Every record read here is the same in all four.
-SUPPORTED_PF_ABIS = (4, 5, 6, 7)
 # The engine releases behind each refused pre-1.0 C ABI, and the way forward.
 _REFUSED_ABI_HINTS = {
     2: (
@@ -120,6 +118,24 @@ class _PfTrade(ctypes.Structure):
         ("exit_bar_index", ctypes.c_int32),
         ("open_at_end", ctypes.c_int32),
     ]
+
+
+class _PfTradeWithEntryCommission(ctypes.Structure):
+    # pf_trade_t from ABI 9: the row above, then the paid entry share of commission.
+    _fields_ = [*_PfTrade._fields_, ("entry_commission", ctypes.c_double)]
+
+
+# C ABI number -> the layout of a trade row. 4 to 7 are engine 1.x; every other
+# record read here is the same under all of these numbers.
+_TRADE_ROWS: dict[int, type[ctypes.Structure]] = {
+    4: _PfTrade,
+    5: _PfTrade,
+    6: _PfTrade,
+    7: _PfTrade,
+    9: _PfTradeWithEntryCommission,
+    10: _PfTradeWithEntryCommission,
+}
+SUPPORTED_PF_ABIS = tuple(_TRADE_ROWS)
 
 
 class _PfTradeStats(ctypes.Structure):
@@ -325,9 +341,10 @@ def _decode(value: bytes | None) -> str:
 class PineForgeBacktestRunner:
     """Thin owner-safe wrapper around one compiled PineForge strategy library.
 
-    The library must report PineForge C ABI 4 to 7, which engine 1.x builds: the
-    records read here are the same in all four, and ``pineforge.h`` asks every
-    caller to check the number first. Libraries that report ABI 2
+    The library must report PineForge C ABI 4 to 7, which engine 1.x builds, or
+    9 or 10, whose trade rows also carry ``entry_commission``; every other record
+    read here is the same, and ``pineforge.h`` asks every caller to check the
+    number first. Libraries that report ABI 2
     (engine v0.10.2 to v0.12.3) or ABI 3 (engine v0.13.x) are refused with
     ``EngineBacktestError`` before any strategy call. An ABI 2 trade row lacks
     ``open_at_end`` and is 8 bytes shorter, so every row after the first would be
@@ -358,12 +375,14 @@ class PineForgeBacktestRunner:
                 "strategy library predates pf_abi_version (engine v0.10.1 or earlier); "
                 "rebuild it with engine 1.x"
             ) from exc
-        if actual not in SUPPORTED_PF_ABIS:
-            message = f"PineForge ABI mismatch: strategy reports {actual}, expected 4 to 7"
+        trade_row = _TRADE_ROWS.get(actual)
+        if trade_row is None:
+            message = f"PineForge ABI mismatch: strategy reports {actual}, expected 4 to 7, 9 or 10"
             hint = _REFUSED_ABI_HINTS.get(actual)
-            if hint is None and actual > SUPPORTED_PF_ABIS[-1]:
+            if hint is None and actual > max(SUPPORTED_PF_ABIS):
                 hint = "a newer engine built it: upgrade pineforge-data"
             raise EngineBacktestError(f"{message}; {hint}" if hint else message)
+        self._trade_row = trade_row
 
     def _configure_signatures(self) -> None:
         library = self._library
@@ -515,26 +534,28 @@ class PineForgeBacktestRunner:
             "equity": _numeric_structure(report.metrics.equity, _EQUITY_STATS_FIELDS),
         }
         trades: list[Mapping[str, JsonValue]] = []
+        rows = ctypes.cast(report.trades, ctypes.POINTER(self._trade_row))
         for index in range(report.trades_len):
-            trade = report.trades[index]
-            trades.append(
-                {
-                    "entry_time": trade.entry_time,
-                    "exit_time": trade.exit_time,
-                    "entry_price": _json_number(trade.entry_price),
-                    "exit_price": _json_number(trade.exit_price),
-                    "pnl": _json_number(trade.pnl),
-                    "pnl_pct": _json_number(trade.pnl_pct),
-                    "is_long": bool(trade.is_long),
-                    "max_runup": _json_number(trade.max_runup),
-                    "max_drawdown": _json_number(trade.max_drawdown),
-                    "qty": _json_number(trade.qty),
-                    "commission": _json_number(trade.commission),
-                    "entry_bar_index": trade.entry_bar_index,
-                    "exit_bar_index": trade.exit_bar_index,
-                    "open_at_end": bool(trade.open_at_end),
-                }
-            )
+            trade = rows[index]
+            row: dict[str, JsonValue] = {
+                "entry_time": trade.entry_time,
+                "exit_time": trade.exit_time,
+                "entry_price": _json_number(trade.entry_price),
+                "exit_price": _json_number(trade.exit_price),
+                "pnl": _json_number(trade.pnl),
+                "pnl_pct": _json_number(trade.pnl_pct),
+                "is_long": bool(trade.is_long),
+                "max_runup": _json_number(trade.max_runup),
+                "max_drawdown": _json_number(trade.max_drawdown),
+                "qty": _json_number(trade.qty),
+                "commission": _json_number(trade.commission),
+                "entry_bar_index": trade.entry_bar_index,
+                "exit_bar_index": trade.exit_bar_index,
+                "open_at_end": bool(trade.open_at_end),
+            }
+            if self._trade_row is _PfTradeWithEntryCommission:
+                row["entry_commission"] = _json_number(trade.entry_commission)
+            trades.append(row)
 
         diagnostics: list[Mapping[str, JsonValue]] = []
         for index in range(report.security_diag_len):
@@ -589,5 +610,6 @@ if (
     ctypes.sizeof(_PfReport) != 960
     or _PfReport.metrics.offset != 160
     or ctypes.sizeof(_PfTrade) != 104
+    or ctypes.sizeof(_PfTradeWithEntryCommission) != 112
 ):
     raise RuntimeError("unsupported platform ABI layout for PineForge reports")

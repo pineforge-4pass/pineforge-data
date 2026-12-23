@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -102,3 +103,21 @@ def test_locked_down_run_has_a_disk_folder(monkeypatch: pytest.MonkeyPatch) -> N
 
     assert "--read-only" in commands[0]
     assert "type=volume,dst=/var/tmp" in commands[0]
+
+
+def test_a_timed_out_run_takes_its_volume_along(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+
+    def docker(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    cid_path = tmp_path / "container.cid"
+    cid_path.write_text("abc123\n", encoding="utf-8")
+
+    DockerBacktestRuntime._remove_timed_out_container(cid_path)
+
+    assert commands == [["docker", "rm", "--force", "--volumes", "abc123"]]

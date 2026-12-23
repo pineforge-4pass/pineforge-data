@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -150,6 +152,32 @@ def test_compile_cache_key_uses_generated_cpp_and_runtime_identity(tmp_path) -> 
     assert first_cpp == same_cpp
     assert different != first
     assert different_cpp != first_cpp
+
+
+def test_a_failed_run_says_the_images_reason_first(tmp_path) -> None:
+    script = (
+        "import json, sys\n"
+        "print(json.dumps({'engine': 'pineforge', 'error': 'no disk folder',"
+        " 'code': 'run_request_invalid'}))\n"
+        "print('[pineforge] backtest failed', file=sys.stderr)\n"
+        "sys.exit(4)\n"
+    )
+    service = BacktestService(cache=CompileCache(tmp_path, max_entries=1, max_bytes=1_000))
+
+    async def run() -> None:
+        await service._run_command(
+            [sys.executable, "-c", script],
+            environment=dict(os.environ),
+            phase="backtest",
+            deadline=asyncio.get_running_loop().time() + 30,
+        )
+
+    with pytest.raises(BacktestServiceError) as caught:
+        asyncio.run(run())
+
+    assert str(caught.value) == (
+        "no disk folder (run_request_invalid)\n[pineforge] backtest failed"
+    )
 
 
 def test_request_rejects_unsorted_bars() -> None:

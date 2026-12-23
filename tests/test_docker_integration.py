@@ -110,6 +110,8 @@ def in_process_check(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]
         "--read-only",
         "--tmpfs",
         "/tmp:rw,exec,nosuid,nodev,size=512m",
+        "--mount",
+        "type=volume,dst=/var/tmp",
         "--cap-drop",
         "ALL",
         "--security-opt",
@@ -241,6 +243,8 @@ def test_server_handles_concurrent_requests_and_reuses_compile_cache() -> None:
     assert build.returncode == 0, f"server image build failed:\n{build.stdout}\n{build.stderr}"
     inspected = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))[0]
     labels = inspected["Config"]["Labels"]
+    # The image carries the disk folder a locked-down run needs.
+    assert "/var/tmp" in inspected["Config"]["Volumes"]
     lock_path = ROOT / "src/pineforge_data/release_lock.json"
     if lock_path.exists():
         event = json.loads(lock_path.read_text())["event"]
@@ -259,6 +263,8 @@ def test_server_handles_concurrent_requests_and_reuses_compile_cache() -> None:
             "--read-only",
             "--tmpfs",
             "/tmp:rw,exec,nosuid,nodev,size=512m",
+            "--mount",
+            "type=volume,dst=/var/tmp",
             "--cap-drop",
             "ALL",
             "--security-opt",

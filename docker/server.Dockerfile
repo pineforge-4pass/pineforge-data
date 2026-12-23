@@ -2,8 +2,15 @@
 
 ARG PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:1.6.3@sha256:d13d9b785438b56151544f37cb1493449749d7cd4dcd56f8a210d7a0f1caceaf
 
+# The server's libraries hold compiled code for one Python version, and the
+# release image chooses it: ask that image, and install for what it says.
+FROM ${PINEFORGE_RELEASE_IMAGE} AS release-python
+RUN python3 -c "import sys; open('/tmp/python-version', 'w').write('%d.%d' % sys.version_info[:2])"
+
 FROM python:3.11-slim-bookworm@sha256:f5cf0344c9886ff24d34797578d5d7dd6e8911ae0fe5962bb55d0f89603ec361 AS server-builder
+COPY --from=release-python /tmp/python-version /tmp/python-version
 RUN python -m pip install --no-cache-dir --target /opt/pineforge-server-deps \
+    --only-binary=:all: --python-version "$(cat /tmp/python-version)" \
     'fastapi>=0.139,<0.140' \
     'uvicorn>=0.51,<0.52'
 
@@ -42,5 +49,7 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2).read()"]
 
 USER 10001
+# A library built for another Python than the image's fails here, with the reason.
+RUN ["python3", "-c", "import fastapi, uvicorn, pineforge_data.server"]
 ENTRYPOINT ["python3", "-m", "uvicorn"]
 CMD ["pineforge_data.server:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

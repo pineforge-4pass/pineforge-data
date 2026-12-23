@@ -203,7 +203,7 @@ def test_update_changes_both_pins_and_independent_package_version(baseline, read
         f"PINEFORGE_RELEASE_IMAGE={contract.image_ref(event)}\n"
         in (baseline / contract.DOCKERFILE).read_text()
     )
-    assert contract.package_version(baseline) == "0.3.1"
+    assert contract.package_version(baseline) == "0.4.0"
     assert 'version = "keep-this"' in (baseline / "pyproject.toml").read_text()
     lock = contract.verify_local(baseline)
     assert lock["event"]["event_id"] == event["event_id"]
@@ -291,7 +291,7 @@ def test_replay_cannot_bump_or_republish_an_installed_identity(baseline, ready) 
     apply(baseline, contract.update_files(baseline, event, manifest))
     with pytest.raises(ValueError, match="duplicate, older or conflicting"):
         contract.update_files(baseline, event, manifest)
-    assert contract.package_version(baseline) == "0.3.1"
+    assert contract.package_version(baseline) == "0.4.0"
 
 
 def registry_fixture(
@@ -1533,7 +1533,7 @@ def bot_pr(event, *, human=False):
     meta = {
         "kind": "release",
         "event_id": event["event_id"],
-        "version": "0.3.1",
+        "version": "0.4.0",
         "release_version": "1.6.0",
         "generated_head": "a" * 40,
         "base": "b" * 40,
@@ -1631,11 +1631,11 @@ def test_replayed_applied_event_creates_no_pr_or_merge(ready, baseline, monkeypa
 def test_distribution_publication_refuses_different_pypi_bytes(tmp_path, monkeypatch) -> None:
     bundle = tmp_path / "bundle"
     (bundle / "source").mkdir(parents=True)
-    (bundle / "source/pyproject.toml").write_text('[project]\nversion = "0.3.1"\n')
+    (bundle / "source/pyproject.toml").write_text('[project]\nversion = "0.4.0"\n')
     dist = bundle / "dist"
     dist.mkdir()
-    (dist / "pineforge_data-0.3.1-py3-none-any.whl").write_bytes(b"tested wheel")
-    (dist / "pineforge_data-0.3.1.tar.gz").write_bytes(b"tested sdist")
+    (dist / "pineforge_data-0.4.0-py3-none-any.whl").write_bytes(b"tested wheel")
+    (dist / "pineforge_data-0.4.0.tar.gz").write_bytes(b"tested sdist")
     hashes = evidence.distribution_hashes(dist)
     report = automation.receipt(None, "verify")
     (bundle / "evidence.json").write_bytes(contract.json_bytes({"distributions": hashes}))
@@ -1850,7 +1850,7 @@ def test_completed_receipt_replay_does_not_dispatch_or_publish(
         "head": "c" * 40,
         "merge": "a" * 40,
     }
-    saved["deployed"] = receipts.served(event, "a" * 40, "0.3.1", {"wheel": "a", "sdist": "b"})
+    saved["deployed"] = receipts.served(event, "a" * 40, "0.4.0", {"wheel": "a", "sdist": "b"})
     monkeypatch.setattr(publishing, "stored_receipt", lambda *args: saved)
     monkeypatch.setattr(publishing, "verified_package", lambda *args: saved["deployed"])
     monkeypatch.setattr(publishing, "api", lambda *args: pytest.fail("replayed publication"))
@@ -1880,8 +1880,8 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
         for name in (contract.LOCK, contract.MANIFEST, contract.RUNTIME):
             zipped.writestr(name.removeprefix("src/"), source_files[name])
     downloads = {
-        "pineforge_data-0.3.1-py3-none-any.whl": archive.getvalue(),
-        "pineforge_data-0.3.1.tar.gz": b"retained source distribution fixture",
+        "pineforge_data-0.4.0-py3-none-any.whl": archive.getvalue(),
+        "pineforge_data-0.4.0.tar.gz": b"retained source distribution fixture",
     }
     hashes = {name: contract.sha256(raw) for name, raw in downloads.items()}
     metadata = {"urls": [
@@ -1895,13 +1895,13 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
     source = saved["pr"]["merge"]
     saved.update(
         event_id=event["event_id"], release_version=event["release_version"],
-        deployed=receipts.served(event, source, "0.3.1", hashes),
+        deployed=receipts.served(event, source, "0.4.0", hashes),
     )
     assets = [
         {"id": index, "name": name}
         for index, name in enumerate([*downloads, "release-receipt.json"], 1)
     ]
-    release = {"tag_name": "v0.3.1", "assets": assets}
+    release = {"tag_name": "v0.4.0", "assets": assets}
     state = {
         "root": baseline, "baseline_files": baseline_files,
         "source_files": source_files, "saved": saved,
@@ -1916,7 +1916,7 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
         assert repo == "owner/data" and method == "GET" and data is None
         if endpoint == "releases?per_page=100&page=1":
             return [copy.deepcopy(release)]
-        assert endpoint == "releases/tags/v0.3.1"
+        assert endpoint == "releases/tags/v0.4.0"
         return copy.deepcopy(release)
 
     def gh_bytes(endpoint, *, accept):
@@ -1933,16 +1933,16 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
     def fetch(url, headers=None):
         state["reads"].append(url)
         assert headers is None
-        if url == "https://pypi.org/pypi/pineforge-data/0.3.1/json":
+        if url == "https://pypi.org/pypi/pineforge-data/0.4.0/json":
             return contract.json_bytes(metadata)
         assert url.startswith("https://files.pythonhosted.org/")
         return downloads[url.rsplit("/", 1)[1]]
 
     def git(*args):
         state["git"].append(args)
-        if args == ("fetch", "origin", "refs/tags/v0.3.1"):
+        if args == ("fetch", "origin", "refs/tags/v0.4.0"):
             return ""
-        assert args == ("rev-parse", "v0.3.1^{commit}")
+        assert args == ("rev-parse", "v0.4.0^{commit}")
         return source
 
     def snapshot(revision, root):
@@ -1997,18 +1997,18 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
 
 
 def assert_saved_recovery_verification_order(state):
-    assert state["package_calls"] == [("owner/data", "0.3.1", state["saved"])]
+    assert state["package_calls"] == [("owner/data", "0.4.0", state["saved"])]
     assert len(state["local_reads"]) == len(state["local_results"]) == 2
     assert state["local_reads"][0] != state["root"]
     assert state["local_reads"][1] == state["root"]
     assert state["local_results"][0]["event"] == state["event"]
     assert state["steps"][-2:] == [
-        ("verify-package-complete", "0.3.1"), ("verify-local", state["root"]),
+        ("verify-package-complete", "0.4.0"), ("verify-local", state["root"]),
     ]
     assert state["git"] == [
-        ("fetch", "origin", "refs/tags/v0.3.1"), ("rev-parse", "v0.3.1^{commit}"),
+        ("fetch", "origin", "refs/tags/v0.4.0"), ("rev-parse", "v0.4.0^{commit}"),
     ]
-    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.3.1/json") == 2
+    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.4.0/json") == 2
     assert state["snapshot_files"] == [sorted(contract.UPDATE_FILES)]
     assert state["processes"] == []
 
@@ -2080,7 +2080,7 @@ def test_recovery_keeps_stored_identity_priority_before_local_lock(saved_recover
 
 def test_recovery_verifies_package_before_requiring_local_lock(saved_recovery_transport):
     state = saved_recovery_transport
-    name = "pineforge_data-0.3.1-py3-none-any.whl"
+    name = "pineforge_data-0.4.0-py3-none-any.whl"
     state["downloads"][name] += b"changed"
     report = receipts.receipt(state["event"], "reconcile")
     before = copy.deepcopy(report)
@@ -2187,7 +2187,7 @@ def test_cli_stored_replay_preserves_original_identity_after_real_verification(
     assert receipts.canonical(state["saved"]) == original
     assert (state["root"] / "report-outputs").read_text() == "has_event=false\n"
     assert not (state["root"] / "report-release-receipt.json").exists()
-    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.3.1/json") == 4
+    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.4.0/json") == 4
     assert state["processes"] == []
     assert all(method == "GET" for _, method in state["cli_calls"])
     assert "**verified**" in (state["root"] / "report-summary").read_text()
@@ -2235,7 +2235,7 @@ def test_cli_stored_replay_uses_needs_completion_when_job_api_lags(
     assert original == receipts.canonical(state["saved"])
     assert (state["root"] / "report-outputs").read_text() == "has_event=false\n"
     assert not (state["root"] / "report-release-receipt.json").exists()
-    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.3.1/json") == 4
+    assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.4.0/json") == 4
     assert all(method == "GET" for _, method in state["cli_calls"])
     assert state["processes"] == []
 
@@ -2290,7 +2290,7 @@ def test_cli_stored_replay_requires_independent_proof(replay_cli_job, monkeypatc
             value["package_version"] = "8.9.10"
         state["installed_bytes"] = contract.json_bytes(value)
     elif fault == "served-bytes":
-        state["downloads"]["pineforge_data-0.3.1-py3-none-any.whl"] += b"changed"
+        state["downloads"]["pineforge_data-0.4.0-py3-none-any.whl"] += b"changed"
     elif fault == "adapter-attempt":
         state["cli_run"]["run_attempt"] += 1
     else:
@@ -2337,13 +2337,13 @@ def test_cli_recovery_handoff_uses_real_gates_and_emits_no_new_receipt(
     pr["head"] = {"sha": "a" * 40, "repo": {"full_name": "owner/data"}}
     pr["base"] = {"ref": "main", "sha": "b" * 40}
     pr["body"] = automation.body({
-        "kind": "release", "version": "0.3.1", "event_id": event["event_id"],
+        "kind": "release", "version": "0.4.0", "event_id": event["event_id"],
         "generated_head": "a" * 40, "base": "b" * 40,
     })
     candidate, candidate_run, candidate_jobs = green_gate()
     candidate["distributions"] = {
-        "pineforge_data-0.3.1-py3-none-any.whl": contract.sha256(b"candidate wheel"),
-        "pineforge_data-0.3.1.tar.gz": contract.sha256(b"candidate sdist"),
+        "pineforge_data-0.4.0-py3-none-any.whl": contract.sha256(b"candidate wheel"),
+        "pineforge_data-0.4.0.tar.gz": contract.sha256(b"candidate sdist"),
     }
     candidate_run["pull_requests"] = [{"number": 7}]
     for job in candidate_jobs:
@@ -2375,7 +2375,7 @@ def test_cli_recovery_handoff_uses_real_gates_and_emits_no_new_receipt(
         if method != "GET":
             assert endpoint == "actions/workflows/pineforge-release.yml/dispatches"
             assert method == "POST" and data == {
-                "ref": "v0.3.1", "inputs": {"publication_run": "400"},
+                "ref": "v0.4.0", "inputs": {"publication_run": "400"},
             }
             writes.append((endpoint, copy.deepcopy(data)))
             return None
@@ -2490,7 +2490,7 @@ def test_cli_recovery_handoff_uses_real_gates_and_emits_no_new_receipt(
     assert (root / "report-outputs").read_text() == "has_event=false\n"
     decision = contract.object_json((produced / "producer-outcome.json").read_bytes())
     assert decision["reason"] == "publication-handoff"
-    assert decision["inputs"] == {"version": "0.3.1", "publication_run": 400}
+    assert decision["inputs"] == {"version": "0.4.0", "publication_run": 400}
     assert len(state["validated"]) == 2  # Independent main and pre-merge gates executed.
 
 
@@ -2656,13 +2656,13 @@ def test_rollback_is_a_new_patch_and_rejected_events_cannot_return(ready, baseli
     rejected, rejected_raw = next_ready(good)
     apply(baseline, contract.update_files(baseline, rejected, rejected_raw))
     rollback = {
-        "package_version": "0.3.1",
+        "package_version": "0.4.0",
         "source": "a" * 40,
         "rejected_event_id": rejected["event_id"],
     }
     apply(baseline, contract.update_files(baseline, good, good_raw, rollback=rollback))
     lock = contract.verify_local(baseline)
-    assert lock["package_version"] == "0.3.3"
+    assert lock["package_version"] == "0.4.2"
     assert lock["event"]["event_id"] == good["event_id"]
     assert lock["rejected_event_ids"] == [rejected["event_id"]]
     assert contract.runtime_pin(baseline) == contract.image_ref(good)
@@ -2675,7 +2675,7 @@ def test_rollback_requires_a_previously_verified_package(ready, monkeypatch) -> 
     lock = {
         "event": event,
         "rollback": {
-            "package_version": "0.3.1",
+            "package_version": "0.4.0",
             "source": "a" * 40,
             "rejected_event_id": "sha256:" + "b" * 64,
         },
@@ -2700,7 +2700,7 @@ def test_reconciliation_repairs_a_dropped_rollback_publication(
             good,
             good_raw,
             rollback={
-                "package_version": "0.3.1",
+                "package_version": "0.4.0",
                 "source": "a" * 40,
                 "rejected_event_id": rejected["event_id"],
             },

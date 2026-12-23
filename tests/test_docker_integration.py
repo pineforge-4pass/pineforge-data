@@ -310,7 +310,7 @@ def test_server_handles_concurrent_requests_and_reuses_compile_cache() -> None:
         assert third_cache["hit"] is True
     finally:
         subprocess.run(
-            ["docker", "rm", "--force", container],
+            ["docker", "rm", "--force", "--volumes", container],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             check=False,

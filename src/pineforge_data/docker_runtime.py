@@ -35,8 +35,27 @@ class DockerExecutionError(RuntimeError):
     """The isolated release-container backtest failed."""
 
 
+def failure_text(stdout: str, stderr: str) -> str:
+    """The image's own reason for a failed run first, its progress lines behind it.
+
+    The image writes progress to stderr and, on failure, one JSON line with
+    ``error`` and ``code`` to stdout.
+    """
+
+    lines = stdout.strip().splitlines()
+    try:
+        failure = json.loads(lines[-1]) if lines else None
+    except ValueError:
+        failure = None
+    if isinstance(failure, dict) and isinstance(failure.get("error"), str):
+        code = failure.get("code")
+        reason = f"{failure['error']} ({code})" if code else failure["error"]
+        return "\n".join(part for part in (reason, stderr.strip()) if part)
+    return stderr.strip() or stdout.strip()
+
+
 def _completed_error(completed: subprocess.CompletedProcess[str]) -> str:
-    return completed.stderr.strip() or completed.stdout.strip() or "command failed without output"
+    return failure_text(completed.stdout, completed.stderr) or "command failed without output"
 
 
 @dataclass(slots=True)
@@ -145,7 +164,9 @@ class DockerBacktestRuntime:
         container_id = cid_path.read_text(encoding="utf-8").strip()
         if container_id:
             subprocess.run(
-                ["docker", "rm", "--force", container_id],
+                # --volumes: a removal by hand leaves the unnamed /var/tmp volume
+                # behind unless asked.
+                ["docker", "rm", "--force", "--volumes", container_id],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -188,6 +209,10 @@ class DockerBacktestRuntime:
                 "--read-only",
                 "--tmpfs",
                 "/tmp:rw,exec,nosuid,nodev,size=512m",
+                # The engine puts what outgrows memory on disk and refuses a
+                # tmpfs for it: a volume without a name, gone with --rm.
+                "--mount",
+                "type=volume,dst=/var/tmp",
                 "--cap-drop",
                 "ALL",
                 "--security-opt",

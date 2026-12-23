@@ -1,55 +1,70 @@
 {
   "event": {
-    "event_id": "sha256:87bcaf7515b9d0414cd613006e5c2b2d8ed707d6a936edced164e95088062a90",
+    "event_id": "sha256:4885d8751ded6fe2cd806c4cf07ce9bd105e41b5df530a6e180929b1eb9600f0",
     "facts": {
-      "commit": "8282f2414e26120dcbf130a3840989d62a2aaa1a",
+      "commit": "d0e29371f4de81a8d1c847eb53af239d689b7483",
       "path": "facts/facts.json",
-      "release_key": "1.6.3",
-      "sha256": "fa0c68f51e680953455b53ad4815f15ad5b2e47997ab7420f69711bc1bf2df43"
+      "release_key": "1.16.0",
+      "sha256": "1d8bf9abd623d98ef2970352682c811983e1030c3d36f394b2cbed567b3b0eae"
     },
-    "hub_commit": "8282f2414e26120dcbf130a3840989d62a2aaa1a",
+    "hub_commit": "3edd1935c0d1760017597c412be4569129c6da6b",
     "image": {
-      "amd64_digest": "sha256:e27012997b6ad60750d91508b5193d202993ebe08812c05d74c950d951870601",
-      "arm64_digest": "sha256:6fc49ccc92af7d8300b955110be2a828d30b6c14fba6f12d1515fa89199a2f38",
-      "digest": "sha256:d13d9b785438b56151544f37cb1493449749d7cd4dcd56f8a210d7a0f1caceaf",
+      "amd64_digest": "sha256:a4412d8e4a405947db4b754213077f150601c25bfa8b90de2cce8657e4593f75",
+      "arm64_digest": "sha256:826970e25b6d35cf072996ca85f3939a1fa212323daa278a94ae094a83c62835",
+      "digest": "sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60",
       "repository": "ghcr.io/pineforge-4pass/pineforge-release"
     },
     "manifest": {
       "asset": "release-manifest.json",
-      "sha256": "87bcaf7515b9d0414cd613006e5c2b2d8ed707d6a936edced164e95088062a90"
+      "sha256": "4885d8751ded6fe2cd806c4cf07ce9bd105e41b5df530a6e180929b1eb9600f0"
     },
     "prerelease": false,
-    "release_version": "1.6.3",
-    "run_id": 39888718882,
+    "release_version": "1.16.0",
+    "run_id": 48454533245,
     "schema": "pineforge/release-ready/v1",
     "versions": {
       "codegen": {
-        "commit": "3ac65032bb23b59bfc9b6fe5ba91b791adc73ee2",
-        "npm_integrity": "sha512-9W0UotlusivO5PsfsBKHH6rMYQIEc2x1HejB79rfyKcsqsU7nZ0EszZKtY7LFIpEV/VIhpbXrtj0dfA0t4CIRw==",
-        "npm_version": "1.6.3",
-        "pypi_version": "1.6.3",
-        "sdist_sha256": "968ac925e021c5096391e4145b3f6c7f964fbb1e15927f5c357dde548193de95",
-        "version": "1.6.3"
+        "commit": "b6561907b8481c77caa15677ed89f4e5d6c1ef51",
+        "npm_integrity": "sha512-8GlpyNy8dVKxTAPOH4AeZXJ5YUYdA+Hy8tDvFzjMd9SiXttWUelDF4Y/vFr77YNhE5PvXXsd86k8e7PLlqT7Iw==",
+        "npm_version": "1.16.0",
+        "pypi_version": "1.16.0",
+        "sdist_sha256": "630ae622818f50376a5b8b7b3e06234f3da3d438873e1b6e97ac27d4a0a80555",
+        "version": "1.16.0"
       },
       "engine": {
-        "commit": "e799ac8ea911b4a83d4ec730fbcb742019ab086a",
-        "tag": "v1.6.3",
-        "version": "1.6.3"
+        "commit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+        "parity": {
+          "descriptor_sha256": "072ea156e1d2290f3750d0619ca3bbedf7950e75c3a7a87babe328b3c00952e6",
+          "engine_commit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+          "payload_sha256": {
+            "derive_corpus_feeds.py": "4e611e68553affd9a777eccb5f66eda46019d4de46a8f1d108732958f499eae6",
+            "parity_paths.py": "34f03af021990245187283230ba72bdfaa1f5618ff156b526cbd1468aa30f3e0",
+            "pf_release_run.py": "d4dea93db03f9b6043642c84c7f092471439d7dd9940e4620e29cbbb50fff16d",
+            "run_parity_jailed.py": "ebd413c1f4a1b990e9c288364ffb4ea628943fc510c19e45a3c696fb69372722",
+            "run_strategy.py": "f4776224b36a259a1eeda6ae8a6cce396d62a3d05fa42f39f66179fed62c5b81",
+            "verify_corpus.py": "15e96daad63d12e12a6f7f953741942a7949617858ef27e5dd8a2833b92c2830"
+          },
+          "schema": "pineforge/parity-descriptor/v1",
+          "source_manifest_sha256": "7b5d35dd87a45dfa46cb66abb536efd905e18e755f7cc76c2618c20668703566",
+          "sums_sha256": "e16f2ba2e70fca7b7e3a1ae85087e42fef774cc4d0a4b7a7a2ef83f6d29d44f1"
+        },
+        "tag": "v1.16.0",
+        "version": "1.16.0"
       },
       "hpo": {
-        "commit": "3f269a868ee3f56ae9ee1b236b0cebd5a5539ff8",
-        "package_version": "1.6.3",
-        "sdist_sha256": "e9bb7db604f98fd9ea1e15c74d0044c22ab1cde7b515da0f721d2072f13e1ab5",
-        "tag": "v1.6.3",
-        "version": "1.6.3",
-        "wheel_sha256": "310b7f879de6fd3527e2e38a3a4332be9529d714ab2816260b0a56f7d12e66e3"
+        "commit": "ca02e863f449c4f3d6fa2925898a87e2bf703b8a",
+        "package_version": "1.16.0",
+        "sdist_sha256": "30b4b819a895a3b04f2f973776f1796b0ce78e63501608364314366303b6f0d1",
+        "tag": "v1.16.0",
+        "version": "1.16.0",
+        "wheel_sha256": "30cb7015351a605b0c51da785f8a79f0a5e5e959a8d046646fafcf766a633d6c"
       }
     }
   },
-  "package_version": "0.3.2",
+  "package_version": "0.4.0",
   "previous": {
-    "event_id": "sha256:9fe363b741a1b9046a8b1c162fa6ebcc8ff20f4620f6a2e4799c0310b50e9e5c",
-    "image": "ghcr.io/pineforge-4pass/pineforge-release:1.6.0@sha256:3f739e20d35612140b69de41cd12fcf959f381d9b56e18b5c7c8806a612ca022",
-    "package_version": "0.3.1"
+    "event_id": "sha256:87bcaf7515b9d0414cd613006e5c2b2d8ed707d6a936edced164e95088062a90",
+    "image": "ghcr.io/pineforge-4pass/pineforge-release:1.6.3@sha256:d13d9b785438b56151544f37cb1493449749d7cd4dcd56f8a210d7a0f1caceaf",
+    "package_version": "0.3.2"
   }
 }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1@sha256:87999aa3d42bdc6bea60565083ee17e86d1f3339802f543c0d03998580f9cb89
 
-ARG PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:1.6.3@sha256:d13d9b785438b56151544f37cb1493449749d7cd4dcd56f8a210d7a0f1caceaf
+ARG PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:1.16.0@sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60
 
 FROM python:3.11-slim-bookworm@sha256:f5cf0344c9886ff24d34797578d5d7dd6e8911ae0fe5962bb55d0f89603ec361 AS server-builder
 RUN python -m pip install --no-cache-dir --target /opt/pineforge-server-deps \
@@ -9,7 +9,7 @@ RUN python -m pip install --no-cache-dir --target /opt/pineforge-server-deps \
 
 FROM ${PINEFORGE_RELEASE_IMAGE}
 ARG PINEFORGE_RELEASE_IMAGE
-ARG PINEFORGE_HUB_COMMIT=8282f2414e26120dcbf130a3840989d62a2aaa1a
+ARG PINEFORGE_HUB_COMMIT=3edd1935c0d1760017597c412be4569129c6da6b
 
 USER root
 COPY --from=server-builder /opt/pineforge-server-deps /opt/pineforge-server-deps

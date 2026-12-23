@@ -87,7 +87,12 @@ The server accepts CPU- and memory-intensive work. Bind it to a private network,
 set an API key, enforce request-size and rate limits at the ingress, and do not
 expose it directly to the public internet. The container runs as UID 10001;
 deploy it with a read-only root filesystem, an executable `/tmp` tmpfs, dropped
-capabilities, `no-new-privileges`, and a writable cache volume.
+capabilities, `no-new-privileges`, a writable cache volume, and a folder on disk
+at `/var/tmp`. The engine puts there what outgrows memory and refuses a tmpfs
+for it. The image declares `/var/tmp` as a volume, so `docker run` provides it;
+elsewhere mount a disk folder yourself (`--mount type=volume,dst=/var/tmp`, or an
+`emptyDir` in Kubernetes). A container started without `--rm` leaves that volume
+behind when it is removed; `docker rm -v` takes it along.
 
 ## Release provenance
 

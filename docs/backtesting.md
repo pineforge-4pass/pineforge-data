@@ -10,8 +10,9 @@ transpilation, compilation, and deterministic execution stay in
 
 Without a server URL, the harness pulls and runs the pinned release image
 locally. The container has networking disabled, a read-only root filesystem,
-dropped capabilities, `no-new-privileges`, a read-only input mount, and an
-executable `/tmp` tmpfs required for strategy compilation.
+dropped capabilities, `no-new-privileges`, a read-only input mount, an
+executable `/tmp` tmpfs required for strategy compilation, and a volume without
+a name at `/var/tmp`, where the engine puts what outgrows memory.
 
 ### FastAPI server
 

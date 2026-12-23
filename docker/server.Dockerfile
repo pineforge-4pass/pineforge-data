@@ -35,7 +35,8 @@ LABEL org.opencontainers.image.title="pineforge-data-backtest-server" \
       org.opencontainers.image.source="https://github.com/pineforge-4pass/pineforge-data" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-VOLUME ["/cache"]
+# /var/tmp: the engine's disk folder, also writable under --read-only.
+VOLUME ["/cache", "/var/tmp"]
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2).read()"]

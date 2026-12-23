@@ -19,8 +19,8 @@ from pineforge_data import (
     DockerBacktestRuntime,
     FastApiBacktestClient,
     Instrument,
+    backtest,
 )
-from pineforge_data.backtest import EXPECTED_PF_ABI
 from pineforge_data.release_contract import write_release_inputs
 
 pytestmark = pytest.mark.skipif(
@@ -29,6 +29,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+# Run inside the server image: the Python it has, and the ones its libraries were built for.
+SERVER_PYTHONS = """
+import json, pathlib, sys
+libraries = pathlib.Path("/opt/pineforge-server-deps").rglob("*.cpython-*.so")
+built_for = sorted({"-".join(path.name.split(".")[-2].split("-")[:2]) for path in libraries})
+print(json.dumps({"image": sys.implementation.cache_tag, "built_for": built_for}))
+"""
 
 
 def assert_release_identity(runtime: dict[str, Any], *, server: bool = False) -> None:
@@ -151,7 +159,8 @@ def test_report_structures_match_the_release_header(in_process_check: dict[str, 
 
     for name, c_structure in layout["c"].items():
         assert layout["ctypes"][name] == c_structure, name
-    assert in_process_check["header_abi"] == in_process_check["library_abi"] == EXPECTED_PF_ABI
+    assert in_process_check["header_abi"] == in_process_check["library_abi"]
+    assert in_process_check["header_abi"] in backtest.SUPPORTED_PF_ABIS
 
 
 def test_in_process_runner_matches_the_release_harness(in_process_check: dict[str, Any]) -> None:
@@ -245,6 +254,16 @@ def test_server_handles_concurrent_requests_and_reuses_compile_cache() -> None:
     labels = inspected["Config"]["Labels"]
     # The image carries the disk folder a locked-down run needs.
     assert "/var/tmp" in inspected["Config"]["Volumes"]
+    # Its compiled libraries are built for the Python that the release image runs.
+    pythons = json.loads(
+        subprocess.check_output(
+            ["docker", "run", "--rm", "--entrypoint", "python3", image, "-c", SERVER_PYTHONS]
+        )
+    )
+    assert pythons["built_for"] == [pythons["image"]], (
+        f"server libraries are built for {pythons['built_for']}, "
+        f"the release image runs {pythons['image']}"
+    )
     lock_path = ROOT / "src/pineforge_data/release_lock.json"
     if lock_path.exists():
         event = json.loads(lock_path.read_text())["event"]

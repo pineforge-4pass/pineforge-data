@@ -33,7 +33,13 @@ and normalizing data does not use Docker.
 
 ### 1. Install an exchange provider
 
+Use a virtual environment: recent systems, Ubuntu 24.04 among them, have no
+`python` and refuse `pip` in the system's Python (`externally-managed-environment`).
+On Ubuntu and Debian first: `sudo apt install python3-venv`.
+
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install 'pineforge-data[ccxt]'
 ```
 
@@ -116,7 +122,8 @@ credentials remain on the host.
 
 PineForge does not require a fixed table definition. Local providers inspect
 headers or reflected database columns at runtime, infer common OHLCV names,
-and accept an explicit mapping when your schema uses different names.
+and accept an explicit mapping when your schema uses different names. Install
+into a virtual environment, as in the quick start.
 
 | Source | Install | Guide |
 |---|---|---|
@@ -148,9 +155,13 @@ Community providers are welcome. Keep vendor SDKs and schemas inside the
 adapter, resolve instruments through the upstream market catalog, normalize
 timestamps to Unix milliseconds, and add deterministic offline tests.
 
+On Ubuntu and Debian first: `sudo apt install python3-venv`.
+
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-data.git
 cd pineforge-data
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install -e '.[dev,ccxt,database-e2e,server,docs,release]'
 ruff check .
 mypy src

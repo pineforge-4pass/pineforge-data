@@ -9,9 +9,13 @@ without requiring ORM models or a PineForge-owned DDL.
 
 ## Install
 
-Install PineForge's database extra and the driver for the target dialect:
+Install PineForge's database extra and the driver for the target dialect, in a
+virtual environment (recent Linux systems refuse `pip` in the system's Python).
+On Ubuntu and Debian first: `sudo apt install python3-venv`.
 
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
 pip install 'pineforge-data[database]' 'psycopg[binary]'  # PostgreSQL
 pip install 'pineforge-data[database]' pymysql             # MySQL
 ```
@@ -172,9 +176,12 @@ rows before final normalization and `limit` application.
 
 Contributors can verify reflection, arbitrary column mapping, bound
 symbol/timeframe filters, timestamp pushdown, and normalization against SQLite,
-MySQL, and PostgreSQL with one command:
+MySQL, and PostgreSQL with one command. On Ubuntu and Debian first:
+`sudo apt install python3-venv`.
 
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
 python -m pip install -e '.[dev,database-e2e]'
 ./scripts/run_database_e2e.sh
 ```

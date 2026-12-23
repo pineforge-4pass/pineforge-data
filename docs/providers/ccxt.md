@@ -7,7 +7,12 @@ listings, confirmed historical OHLCV, and ordered public trade ticks.
 
 ## Install
 
+In a virtual environment (recent Linux systems refuse `pip` in the system's Python).
+On Ubuntu and Debian first: `sudo apt install python3-venv`.
+
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
 pip install 'pineforge-data[ccxt]'
 ```
 

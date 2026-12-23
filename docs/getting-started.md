@@ -12,7 +12,8 @@ No Git submodules, local C++ compiler, or engine checkout is required.
 
 ## Install
 
-Install CCXT support for crypto exchanges:
+Install CCXT support for crypto exchanges. On Ubuntu and Debian first:
+`sudo apt install python3-venv`.
 
 ```bash
 python3 -m venv .venv

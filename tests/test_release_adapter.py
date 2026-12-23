@@ -211,6 +211,18 @@ def test_update_changes_both_pins_and_independent_package_version(baseline, read
     assert (baseline / contract.MANIFEST).read_bytes() == manifest
 
 
+def test_the_package_middle_number_moves_with_the_engine_line(baseline, ready) -> None:
+    event, manifest = ready
+    apply(baseline, contract.update_files(baseline, event, manifest))
+    assert contract.package_version(baseline) == "0.4.0"  # engine 1.0.0 -> 1.6.0: middle
+    patched, patched_raw = next_ready(event)
+    apply(baseline, contract.update_files(baseline, patched, patched_raw))
+    assert contract.package_version(baseline) == "0.4.1"  # engine 1.6.0 -> 1.6.1: last only
+    major, major_raw = next_ready(patched, "2.0.0")
+    apply(baseline, contract.update_files(baseline, major, major_raw))
+    assert contract.package_version(baseline) == "0.5.0"  # engine 1.6.1 -> 2.0.0: first
+
+
 @pytest.mark.parametrize(
     "repository",
     [
@@ -1734,16 +1746,16 @@ def test_duplicate_open_pr_is_reused_without_a_new_commit(ready, baseline, monke
     assert report["pr"]["number"] == 7
 
 
-def next_ready(event):
+def next_ready(event, version="1.6.1"):
     manifest = {key: copy.deepcopy(event[key]) for key in contract.IDENTITY_FIELDS}
-    manifest["release_version"] = "1.6.1"
-    manifest["facts"]["release_key"] = "1.6.1"
+    manifest["release_version"] = version
+    manifest["facts"]["release_key"] = version
     for component in manifest["versions"].values():
         for key in ("version", "package_version", "pypi_version", "npm_version"):
             if key in component:
-                component[key] = "1.6.1"
+                component[key] = version
         if "tag" in component:
-            component["tag"] = "v1.6.1"
+            component["tag"] = f"v{version}"
     raw = contract.json_bytes(manifest)
     return contract.event_from_manifest(raw), raw
 

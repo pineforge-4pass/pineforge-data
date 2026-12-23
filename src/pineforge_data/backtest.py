@@ -18,7 +18,8 @@ from .models import Bar, Instrument
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = JsonScalar | list["JsonValue"] | dict[str, "JsonValue"]
 
-EXPECTED_PF_ABI = 4
+# The C ABI numbers of engine 1.x. Every record read here is the same in all four.
+SUPPORTED_PF_ABIS = (4, 5, 6, 7)
 # The engine releases behind each refused pre-1.0 C ABI, and the way forward.
 _REFUSED_ABI_HINTS = {
     2: (
@@ -324,9 +325,9 @@ def _decode(value: bytes | None) -> str:
 class PineForgeBacktestRunner:
     """Thin owner-safe wrapper around one compiled PineForge strategy library.
 
-    The library must report PineForge C ABI 4, which engine 1.x builds; like the
-    release image's own harness, the runner requires the exact ABI that
-    ``pineforge.h`` asks every caller to check. Libraries that report ABI 2
+    The library must report PineForge C ABI 4 to 7, which engine 1.x builds: the
+    records read here are the same in all four, and ``pineforge.h`` asks every
+    caller to check the number first. Libraries that report ABI 2
     (engine v0.10.2 to v0.12.3) or ABI 3 (engine v0.13.x) are refused with
     ``EngineBacktestError`` before any strategy call. An ABI 2 trade row lacks
     ``open_at_end`` and is 8 bytes shorter, so every row after the first would be
@@ -357,12 +358,10 @@ class PineForgeBacktestRunner:
                 "strategy library predates pf_abi_version (engine v0.10.1 or earlier); "
                 "rebuild it with engine 1.x"
             ) from exc
-        if actual != EXPECTED_PF_ABI:
-            message = (
-                f"PineForge ABI mismatch: strategy reports {actual}, expected {EXPECTED_PF_ABI}"
-            )
+        if actual not in SUPPORTED_PF_ABIS:
+            message = f"PineForge ABI mismatch: strategy reports {actual}, expected 4 to 7"
             hint = _REFUSED_ABI_HINTS.get(actual)
-            if hint is None and actual > EXPECTED_PF_ABI:
+            if hint is None and actual > SUPPORTED_PF_ABIS[-1]:
                 hint = "a newer engine built it: upgrade pineforge-data"
             raise EngineBacktestError(f"{message}; {hint}" if hint else message)
 

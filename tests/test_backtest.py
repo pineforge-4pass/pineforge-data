@@ -164,6 +164,28 @@ def test_runner_refuses_pre_1_0_libraries_with_a_rebuild_hint(abi: int, engine: 
     assert fake.strategy_create.calls == []
 
 
+@pytest.mark.parametrize("abi", [4, 5, 6, 7])
+def test_runner_reads_the_report_of_every_engine_1_abi(abi: int) -> None:
+    runner = PineForgeBacktestRunner(cast(ctypes.CDLL, FakeBacktestLibrary(abi=abi)))
+
+    report = runner.run(bars(), instrument=bars()[0].instrument)
+
+    assert report.summary["net_profit"] == 20.0
+    assert report.trades[0]["exit_price"] == 12.0
+    assert len(report.equity_curve) == 2
+
+
+@pytest.mark.parametrize("abi", [8, 10])
+def test_runner_refuses_an_abi_newer_than_engine_1(abi: int) -> None:
+    fake = FakeBacktestLibrary(abi=abi)
+    expected = f"strategy reports {abi}, expected 4 to 7; .*upgrade pineforge-data"
+
+    with pytest.raises(EngineBacktestError, match=expected):
+        PineForgeBacktestRunner(cast(ctypes.CDLL, fake))
+
+    assert fake.strategy_create.calls == []
+
+
 def test_report_structures_match_pineforge_abi_4_layout() -> None:
     # Offsets and sizes measured by the C compiler against engine v1.0.0's
     # include/pineforge/pineforge.h (LP64).

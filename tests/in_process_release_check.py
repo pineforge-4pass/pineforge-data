@@ -7,7 +7,7 @@ the entrypoint does, and prints one JSON document on stdout:
 
 - ``layout``: every structure ``pineforge_data`` mirrors, as the C compiler lays
   it out from the image's ``pineforge.h`` (``c``) and as ``ctypes`` does: each
-  member's name, offset, size and scalar kind;
+  member's name, offset, size and scalar kind, and all member names in order;
 - ``header_abi`` and ``library_abi``: ``PF_ABI_VERSION`` and the compiled
   library's ``pf_abi_version()``;
 - ``release``: the image's own report (``run_json.py``) for that library;
@@ -22,9 +22,11 @@ import csv
 import ctypes
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 
 from pineforge_data import (
@@ -102,12 +104,42 @@ def ctypes_layout() -> Layout:
     layout: Layout = {}
     for c_name, structure in MIRRORS:
         fields = []
+        names = []
         for name, member, field_type in _members(c_name, structure):
             descriptor = getattr(structure, name)
             kind = CTYPES_KINDS.get(field_type, "other")
             fields.append([member, descriptor.offset, descriptor.size, kind])
-        layout[c_name] = {"size": ctypes.sizeof(structure), "fields": fields}
+            names.append(member)
+        layout[c_name] = {"size": ctypes.sizeof(structure), "fields": fields, "names": names}
     return layout
+
+
+def header_members(work: Path, c_names: Sequence[str]) -> dict[str, list[str]]:
+    """Every member name of each structure in the image's header, in its order.
+
+    Offsets and sizes alone would miss a member added in padding.
+    """
+
+    source = work / "names.c"
+    source.write_text("#include <pineforge/pineforge.h>\n", encoding="utf-8")
+    text = subprocess.run(
+        ["gcc", "-std=c11", "-E", "-P", f"-I{PREFIX / 'include'}", str(source)],
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
+    members: dict[str, list[str]] = {}
+    for c_name in c_names:
+        end = re.search(rf"\}}\s*{c_name}\s*;", text)
+        assert end is not None, c_name
+        body = text[text.rindex("{", 0, end.start()) + 1 : end.start()]
+        members[c_name] = [
+            re.findall(r"[A-Za-z_]\w*", declarator.split("[")[0])[-1]
+            for declaration in body.split(";")
+            if declaration.strip()
+            for declarator in declaration.split(",")
+        ]
+    return members
 
 
 def c_layout(work: Path) -> tuple[int, Layout]:
@@ -149,6 +181,8 @@ def c_layout(work: Path) -> tuple[int, Layout]:
             fields = layout[c_name]["fields"]
             assert isinstance(fields, list)
             fields.append([member, int(offset), int(size), kind])
+    for c_name, names in header_members(work, tuple(layout)).items():
+        layout[c_name]["names"] = names
     return header_abi, layout
 
 

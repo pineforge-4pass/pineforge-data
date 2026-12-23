@@ -37,6 +37,7 @@ from pineforge_data import (
     PineForgeBacktestRunner,
 )
 from pineforge_data.backtest import (
+    _TRADE_ROWS,
     _PfEquityPoint,
     _PfEquityStats,
     _PfMetrics,
@@ -91,6 +92,7 @@ C_KIND = (
 )
 
 Layout = dict[str, dict[str, object]]
+Mirrors = tuple[tuple[str, type[ctypes.Structure]], ...]
 
 
 def _members(c_name: str, structure: type[ctypes.Structure]) -> list[tuple[str, str, object]]:
@@ -100,9 +102,18 @@ def _members(c_name: str, structure: type[ctypes.Structure]) -> list[tuple[str, 
     ]
 
 
-def ctypes_layout() -> Layout:
+def mirrors_for(header_abi: int) -> Mirrors:
+    """MIRRORS with the trade row that the runner reads for this header's ABI."""
+
+    trade = _TRADE_ROWS.get(header_abi, _PfTrade)
+    return tuple(
+        (name, trade if name == "pf_trade_t" else structure) for name, structure in MIRRORS
+    )
+
+
+def ctypes_layout(mirrors: Mirrors) -> Layout:
     layout: Layout = {}
-    for c_name, structure in MIRRORS:
+    for c_name, structure in mirrors:
         fields = []
         names = []
         for name, member, field_type in _members(c_name, structure):
@@ -142,7 +153,7 @@ def header_members(work: Path, c_names: Sequence[str]) -> dict[str, list[str]]:
     return members
 
 
-def c_layout(work: Path) -> tuple[int, Layout]:
+def c_layout(work: Path, mirrors: Mirrors) -> tuple[int, Layout]:
     lines = [
         "#include <stddef.h>",
         "#include <stdio.h>",
@@ -151,7 +162,7 @@ def c_layout(work: Path) -> tuple[int, Layout]:
         "int main(void) {",
         '    printf("abi %d\\n", PF_ABI_VERSION);',
     ]
-    for c_name, structure in MIRRORS:
+    for c_name, structure in mirrors:
         lines.append(f'    printf("size {c_name} %zu\\n", sizeof({c_name}));')
         for _, member, _ in _members(c_name, structure):
             lines.append(
@@ -285,9 +296,13 @@ def main() -> int:
         script_timeframe=args.script_tf,
         trade_start_time_ms=args.trade_start_ms,
     )
+    header = (PREFIX / "include/pineforge/pineforge.h").read_text(encoding="utf-8")
+    declared = re.search(r"^#define PF_ABI_VERSION (\d+)", header, re.MULTILINE)
+    assert declared is not None
+    mirrors = mirrors_for(int(declared[1]))
     with tempfile.TemporaryDirectory(prefix="pineforge-data-in-process-") as temporary:
         work = Path(temporary)
-        header_abi, c_structures = c_layout(work)
+        header_abi, c_structures = c_layout(work, mirrors)
         source, library = build_library(work)
         library_abi = int(ctypes.CDLL(str(library)).pf_abi_version())
         release = release_report(source, library, instrument, options)
@@ -303,7 +318,7 @@ def main() -> int:
         {
             "header_abi": header_abi,
             "library_abi": library_abi,
-            "layout": {"c": c_structures, "ctypes": ctypes_layout()},
+            "layout": {"c": c_structures, "ctypes": ctypes_layout(mirrors)},
             "release": release,
             "in_process": in_process,
             "in_process_error": in_process_error,

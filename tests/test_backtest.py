@@ -175,14 +175,58 @@ def test_runner_reads_the_report_of_every_engine_1_abi(abi: int) -> None:
     assert len(report.equity_curve) == 2
 
 
-@pytest.mark.parametrize("abi", [8, 10])
-def test_runner_refuses_an_abi_newer_than_engine_1(abi: int) -> None:
-    fake = FakeBacktestLibrary(abi=abi)
-    expected = f"strategy reports {abi}, expected 4 to 7; .*upgrade pineforge-data"
+class AbiNineTradeRow(ctypes.Structure):
+    """pf_trade_t from ABI 9 on: one more double at the end."""
 
-    with pytest.raises(EngineBacktestError, match=expected):
+    _fields_ = [*_PfTrade._fields_, ("entry_commission", ctypes.c_double)]
+
+
+class TwoRowLibrary(FakeBacktestLibrary):
+    """A report of two trades, each row laid out as its ABI number has it."""
+
+    def __init__(self, *, abi: int) -> None:
+        super().__init__(abi=abi)
+        row: type[ctypes.Structure] = AbiNineTradeRow if abi >= 9 else _PfTrade
+        first = (1_000, 2_000, 10.0, 12.0, 20.0, 20.0, 1, 25.0, 5.0, 10.0, 0.5, 0, 1, 0)
+        second = (2_000, 3_000, 12.0, 11.0, -10.0, -8.0, 0, 2.0, 12.0, 10.0, 0.5, 1, 2, 1)
+        if abi >= 9:
+            first, second = (*first, 0.25), (*second, 0.125)
+        self._rows = (row * 2)(row(*first), row(*second))
+
+    def _fill_report(self, *args: object) -> None:
+        super()._fill_report(*args)
+        native = ctypes.cast(args[-1], ctypes.POINTER(_PfReport)).contents
+        native.total_trades = 2
+        native.trades = ctypes.cast(self._rows, ctypes.POINTER(_PfTrade))
+        native.trades_len = 2
+
+
+@pytest.mark.parametrize("abi", [4, 7, 9, 10])
+def test_runner_reads_every_trade_row_of_its_abi(abi: int) -> None:
+    runner = PineForgeBacktestRunner(cast(ctypes.CDLL, TwoRowLibrary(abi=abi)))
+
+    report = runner.run(bars(), instrument=bars()[0].instrument)
+
+    first, second = report.trades
+    assert (first["entry_time"], second["entry_time"]) == (1_000, 2_000)
+    assert (second["exit_price"], second["pnl"], second["is_long"]) == (11.0, -10.0, False)
+    assert (second["entry_bar_index"], second["exit_bar_index"]) == (1, 2)
+    assert second["open_at_end"] is True
+    if abi >= 9:
+        assert [first["entry_commission"], second["entry_commission"]] == [0.25, 0.125]
+    else:
+        assert "entry_commission" not in first and "entry_commission" not in second
+
+
+@pytest.mark.parametrize("abi", [8, 11])
+def test_runner_refuses_abi_numbers_it_does_not_know(abi: int) -> None:
+    fake = FakeBacktestLibrary(abi=abi)
+    expected = f"strategy reports {abi}, expected 4 to 7, 9 or 10"
+
+    with pytest.raises(EngineBacktestError, match=expected) as error:
         PineForgeBacktestRunner(cast(ctypes.CDLL, fake))
 
+    assert ("upgrade pineforge-data" in str(error.value)) is (abi == 11)
     assert fake.strategy_create.calls == []
 
 

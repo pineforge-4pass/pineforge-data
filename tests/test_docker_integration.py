@@ -186,6 +186,10 @@ def test_in_process_runner_matches_the_release_harness(in_process_check: dict[st
         }
         for trade in release["trades"]
     ]
+    # From ABI 9 a row also carries entry_commission, in both reports.
+    if in_process_check["header_abi"] >= 9:
+        for expected, trade in zip(expected_trades, release["trades"], strict=True):
+            expected["entry_commission"] = trade["entry_commission"]
 
     assert len(expected_trades) >= 2
     assert in_process["trades"] == expected_trades

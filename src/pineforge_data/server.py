@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .backtest import BacktestOptions
 from .compile_cache import CompileCache
+from .docker_runtime import failure_text
 from .models import Bar, Instrument
 from .release_contract import (
     DEFAULT_RELEASE_IMAGE,
@@ -376,7 +377,12 @@ class BacktestService:
                 phase=phase,
             ) from exc
         if process.returncode != 0:
-            detail = stderr.decode("utf-8", "replace").strip() or "pineforge-release failed"
+            detail = (
+                failure_text(
+                    stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+                )
+                or "pineforge-release failed"
+            )
             raise BacktestServiceError(
                 f"{phase}_failed",
                 detail,

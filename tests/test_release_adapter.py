@@ -126,6 +126,9 @@ def test_ready_contract_rejects_unexpected_image_repository(ready, repository) -
         (("versions", "codegen", "npm_version"), "1.5.0"),
         (("versions", "hpo", "package_version"), "1.5.0"),
         (("versions", "engine", "commit"), 1234),
+        (("versions", "engine", "unknown"), "value"),
+        (("versions", "engine", "parity"), "not an object"),
+        (("versions", "codegen", "parity"), {}),
         (("manifest", "asset"), "other.json"),
     ],
 )
@@ -142,6 +145,14 @@ def test_malformed_or_contradictory_payload_is_rejected(ready, path, value) -> N
 def test_legacy_three_field_payload_cannot_authorize_a_release() -> None:
     with pytest.raises(ValueError, match=r"section 3\.2"):
         contract.validate_event({"release_version": "1.6.0", "prerelease": False, "run_id": 1})
+
+
+def test_manifest_whose_engine_entry_carries_a_parity_descriptor_is_accepted(ready) -> None:
+    # Hub releases from 1.11.0 add this object to the engine entry.
+    manifest = contract.object_json(ready[1])
+    manifest["versions"]["engine"]["parity"] = {"schema": "pineforge/parity-descriptor/v1"}
+    event = contract.event_from_manifest(contract.json_bytes(manifest))
+    assert event["versions"] == manifest["versions"]
 
 
 def test_valid_manifest_hash_cannot_hide_different_payload_identity(ready) -> None:

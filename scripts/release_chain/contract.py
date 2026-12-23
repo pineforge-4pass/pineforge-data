@@ -140,6 +140,10 @@ def validate_event(event: dict[str, Any]) -> None:
                 require(component is None, "HPO must be explicitly null before its cutoff")
                 continue
             require(component is not None, "HPO is required from 1.6.0-rc.1")
+        if name == "engine" and isinstance(component, dict) and "parity" in component:
+            # Hub releases from 1.11.0 add a parity descriptor; this package does not use it.
+            require(isinstance(component["parity"], dict), "invalid engine.parity")
+            component = {key: value for key, value in component.items() if key != "parity"}
         require(
             isinstance(component, dict) and set(component) == expected, f"invalid {name} identity"
         )

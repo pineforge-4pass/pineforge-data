@@ -186,7 +186,7 @@ python -m pip install -e '.[dev,database-e2e]'
 ./scripts/run_database_e2e.sh
 ```
 
-The three databases receive the same OHLCV slice from the PineForge validation
-corpus. The test constructs providers through the public registry API and
+The three databases receive the same one-minute bars, which the test makes up
+itself. The test constructs providers through the public registry API and
 requires every backend to return identical normalized bars. The containers and
 their volumes are removed when the command exits.

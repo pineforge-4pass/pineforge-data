@@ -27,9 +27,9 @@ from .main_proofs import validate_inventory as validate_proof_inventory
 # SHA256 of both reviewed CI definitions: no continue-on-error, matrix leg names = JOBS.
 # Edits must update the pin in the same PR after re-review: needs.<job>.result == "success" proves
 # every leg succeeded (2026-10-23, VP-145 review P0: a lexical test alone misses escaped YAML keys).
-REVIEWED_CI_WORKFLOW_SHA256 = "e2b41563fbb8ab32c3c16675fc3d411b9dade719593ab0157fd47d641062ea2a"
+REVIEWED_CI_WORKFLOW_SHA256 = "44f4ab700748fba6d9aba639a3a9864317ed51e6e3ff01971f15aec9dec399fb"
 REVIEWED_CI_POST_WORKFLOW_SHA256 = (
-    "b8d3d92bb4b106f8985f8bbe4d96f12bff67d4d2b71b5bbf07bb46c76f9a8d49"
+    "70469b5175fa180c2a8eea68be3ac996167f81494f13984c9122d512d38dd6c1"
 )
 
 JOBS = (
@@ -51,7 +51,7 @@ TESTS = {
         "test_server_handles_concurrent_requests_and_reuses_compile_cache",
     },
     "database": {
-        "test_bundled_corpus_sample_has_pinned_provenance",
+        "test_made_up_rows_are_well_formed_minutes",
         "test_public_database_provider_api_normalizes_corpus_across_backends",
     },
 }

@@ -169,7 +169,7 @@ pytest
 mkdocs build --strict
 ```
 
-Run `./scripts/run_database_e2e.sh` to seed corpus OHLCV into disposable
+Run `./scripts/run_database_e2e.sh` to put the same made-up bars into disposable
 SQLite, MySQL, and PostgreSQL databases and verify the public provider API
 against all three.
 

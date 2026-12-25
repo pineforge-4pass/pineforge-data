@@ -282,7 +282,6 @@ jobs:
     env:
       PF_CI_LABELS: '["ubuntu-24.04"]'
       PINEFORGE_DATABASE_E2E: "1"
-      PINEFORGE_CORPUS_OHLCV: tests/fixtures/corpus_ohlcv_ETH-USDT-USDT_1m_sample.csv
       PINEFORGE_MYSQL_URL: mysql+pymysql://pineforge:pineforge@127.0.0.1:3306/pineforge
       PINEFORGE_POSTGRES_URL: postgresql+psycopg://pineforge:pineforge@127.0.0.1:5432/pineforge
     steps:

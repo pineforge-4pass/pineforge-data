@@ -1,10 +1,9 @@
 # Pre-manifest pineforge-data 0.3.0
 
-Unlike the synthetic parent fixtures, these are the actual published 0.3.0 wheel
-and sdist. The base64 files preserve the bytes as text; tests decode them without
-extracting or executing their contents. CORE-TOP downloaded the PyPI files and
-read back the GitHub release assets on 2026-10-19. These copies came from that
-local `data-030/readback` directory, without another network request.
+Unlike the synthetic parent fixtures, the bootstrap tests use the actual published
+0.3.0 wheel and sdist. The wheel is kept here as base64 text. The tests load the
+sdist from PyPI and compare it with the SHA-256 below; without a connection they
+are skipped and say so. Neither is extracted or executed.
 
 | Distribution | Bytes | SHA-256 |
 | --- | ---: | --- |

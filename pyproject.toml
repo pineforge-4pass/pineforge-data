@@ -74,12 +74,13 @@ exclude = ["/native", "/tests/fixtures/release_chain/bootstrap"]
 
 [tool.pytest.ini_options]
 addopts = "-q"
-testpaths = ["tests"]
+testpaths = ["tests", "scripts"]
 pythonpath = ["src", "scripts"]
 markers = ["network: live public network checks (set PINEFORGE_NETWORK_TEST=1)"]
 
 [tool.ruff]
-extend-exclude = ["vendor"]
+# The download scripts run on Python 3.8 without this package and keep their own style and sums.
+extend-exclude = ["vendor", "scripts/*fetch_bars.py", "scripts/*fetch_prices.py"]
 line-length = 100
 target-version = "py311"
 

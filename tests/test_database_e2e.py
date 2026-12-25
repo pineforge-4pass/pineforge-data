@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hashlib
 import os
 from dataclasses import dataclass
 from decimal import Decimal
@@ -14,9 +13,7 @@ import pytest
 
 from pineforge_data import BarRequest, TabularBarProvider, create_provider
 
-ROOT = Path(__file__).resolve().parents[1]
-SAMPLE_PATH = ROOT / "tests/fixtures/corpus_ohlcv_ETH-USDT-USDT_1m_sample.csv"
-SAMPLE_SHA256 = "8ba4db0c669e47c11746361586cef8bce6371eeeab5af5e351107bd69451c6af"
+START_MS = 1_577_836_800_000  # 1 January 2020, 00:00 UTC
 TABLE_NAME = "corpus bars"
 SYMBOL = "ETH/USDT:USDT"
 TIMEFRAME = "1m"
@@ -51,6 +48,26 @@ class CorpusBar:
             float(self.close),
             float(self.volume),
         )
+
+
+def _made_up_rows(limit: int) -> list[CorpusBar]:
+    """One-minute bars that no market has traded, the same in every run."""
+    rows: list[CorpusBar] = []
+    close = 10_000
+    for minute in range(limit):
+        open_ = close
+        close = open_ + minute * 37 % 101 - 50
+        rows.append(
+            CorpusBar(
+                timestamp_ms=START_MS + minute * 60_000,
+                open=Decimal(open_) / 100,
+                high=Decimal(max(open_, close) + minute * 13 % 29) / 100,
+                low=Decimal(min(open_, close) - minute * 17 % 23) / 100,
+                close=Decimal(close) / 100,
+                volume=Decimal(minute * 104_729 % 999_983 + 1) / 1000,
+            )
+        )
+    return rows
 
 
 def _load_corpus_rows(path: Path, limit: int) -> list[CorpusBar]:
@@ -108,7 +125,7 @@ def _seed_database(url: str, rows: list[CorpusBar]) -> None:
                 MAPPING["volume"]: row.volume,
                 MAPPING["symbol"]: SYMBOL,
                 MAPPING["timeframe"]: TIMEFRAME,
-                "ignored note": "pineforge-corpus",
+                "ignored note": "source bar",
             }
             for row in rows
         ]
@@ -202,11 +219,12 @@ async def _exercise_public_api(
         await provider.close()
 
 
-def test_bundled_corpus_sample_has_pinned_provenance() -> None:
-    assert hashlib.sha256(SAMPLE_PATH.read_bytes()).hexdigest() == SAMPLE_SHA256
-    rows = _load_corpus_rows(SAMPLE_PATH, 256)
-    assert rows[0].timestamp_ms == 1_577_836_800_000
-    assert rows[-1].timestamp_ms == 1_577_852_100_000
+def test_made_up_rows_are_well_formed_minutes() -> None:
+    rows = _made_up_rows(256)
+    assert [row.timestamp_ms for row in rows] == [START_MS + i * 60_000 for i in range(256)]
+    assert all(0 < row.low <= min(row.open, row.close) for row in rows)
+    assert all(row.high >= max(row.open, row.close) and row.volume > 0 for row in rows)
+    assert len({row.normalized()[1:] for row in rows}) == 256
 
 
 @pytest.mark.skipif(
@@ -216,10 +234,10 @@ def test_bundled_corpus_sample_has_pinned_provenance() -> None:
 def test_public_database_provider_api_normalizes_corpus_across_backends(
     tmp_path: Path,
 ) -> None:
-    corpus_path = Path(os.environ.get("PINEFORGE_CORPUS_OHLCV", str(SAMPLE_PATH)))
+    corpus_path = os.environ.get("PINEFORGE_CORPUS_OHLCV")
     limit = int(os.environ.get("PINEFORGE_DATABASE_E2E_ROWS", "256"))
     assert limit >= 168, "database E2E requires at least 168 source bars"
-    rows = _load_corpus_rows(corpus_path, limit)
+    rows = _load_corpus_rows(Path(corpus_path), limit) if corpus_path else _made_up_rows(limit)
 
     mysql_url = os.environ["PINEFORGE_MYSQL_URL"]
     postgres_url = os.environ["PINEFORGE_POSTGRES_URL"]

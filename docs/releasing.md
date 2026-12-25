@@ -62,7 +62,7 @@ Actions job inventory and refuses failed, cancelled, missing or skipped jobs:
 | Python 3.11, 3.12, 3.13 | Existing Ruff, mypy and full unit suites; existing 3.13 distribution checks |
 | Release contract | Synchronized defaults, original hub manifest bytes, tag/source, facts and both OCI children |
 | Docker runtime | Existing real backtest, header/ctypes ABI comparison, harness parity, concurrent server/cache behavior; observed runtime and built server labels must agree with the manifest |
-| Database E2E | Existing corpus-backed SQLite/MySQL/Postgres provider E2E against disposable CI resources |
+| Database E2E | Existing SQLite/MySQL/Postgres provider E2E with made-up bars against disposable CI resources |
 | Distribution | Build wheel/sdist, strict metadata and native-feed exclusion checks; install each in an isolated environment and exercise a real Pine backtest without importing checkout source |
 
 Dedicated Docker and database jobs check a named, nonempty JUnit inventory and

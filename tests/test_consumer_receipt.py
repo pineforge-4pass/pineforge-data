@@ -2537,16 +2537,29 @@ def test_prepare_passes_adopter_lock_for_previous(
     }
 
 
-@pytest.fixture
-def bootstrap_observed(monkeypatch, bootstrap_identity):
-    # Literal archived bytes and a separately transcribed identity; no verifier,
-    # inventory, provenance or hash function is replaced.
-    files = {
-        name: base64.b64decode((FIXTURES / "bootstrap" / f"{name}.b64").read_bytes())
-        for name in (
-            "pineforge_data-0.3.0-py3-none-any.whl",
-            "pineforge_data-0.3.0.tar.gz",
+@pytest.fixture(scope="session")
+def published_sdist():
+    """The published 0.3.0 source package as PyPI serves it; skipped without a connection."""
+    try:
+        return contract.fetch(
+            "https://files.pythonhosted.org/packages/27/35/"
+            "f47445a87f25518f1ce9774a9b908d63cc0992d5a7af5bdbe93d39685011/"
+            "pineforge_data-0.3.0.tar.gz"
         )
+    except HTTPError:
+        raise
+    except OSError as error:
+        pytest.skip(f"PyPI can't be reached for the published 0.3.0 source package: {error}")
+
+
+@pytest.fixture
+def bootstrap_observed(monkeypatch, bootstrap_identity, published_sdist):
+    # Literal published bytes and a separately transcribed identity; no verifier,
+    # inventory, provenance or hash function is replaced.
+    wheel = "pineforge_data-0.3.0-py3-none-any.whl"
+    files = {
+        wheel: base64.b64decode((FIXTURES / "bootstrap" / f"{wheel}.b64").read_bytes()),
+        "pineforge_data-0.3.0.tar.gz": published_sdist,
     }
     observed = {
         "downloads": dict(files),

@@ -7,8 +7,9 @@ uses exactly audit section 3.2. Its event ID hashes the original bytes of
 child-manifest and index bytes have real SHA-256 links so tests can distinguish
 corrupt transport bytes from validly hashed but contradictory provenance.
 
-Network calls are replaced in the unit tests. CI Docker and distribution gates
-use the committed production default, never these synthetic digests.
+Network calls are replaced in the unit tests; only the bootstrap tests first load
+one published package. CI Docker and distribution gates use the committed
+production default, never these synthetic digests.
 
 The OCI version labels use the hub's exact `v1.6.0` spelling. Config, child,
 index and manifest digests have been recalculated together; no provenance check

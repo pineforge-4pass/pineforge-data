@@ -137,6 +137,29 @@ The same `pineforge-backtest` command supports `--provider csv`, `sqlite`, and
 for provider configuration, warmup behavior, strategy inputs, reports, and
 local versus remote execution.
 
+## Load price files with a script
+
+Two single files in this repository's
+[`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts)
+folder load bars from Binance's public archive straight to your computer. They
+run on Python 3.8 or newer, without this package, an account, or a key.
+
+`fetch_bars.py` writes the bars of any Binance market into one CSV file. Name
+the symbol as TradingView writes it, the timeframe, the first day, and the day
+after the last one. `pineforge-backtest` reads the file with `--provider csv`.
+
+```bash
+python3 scripts/fetch_bars.py BINANCE:ETHUSDT.P 15m 2025-01-01 2026-01-01 -o bars.csv
+```
+
+`fetch_prices.py` builds the eight price files that PineForge's checks,
+benchmarks, and tutorial read, the same to the byte everywhere. It loads about
+274 MB.
+
+```bash
+python3 scripts/fetch_prices.py prices
+```
+
 ## Documentation
 
 | I want to… | Read… |

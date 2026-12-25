@@ -13,8 +13,8 @@ from .backtest import BacktestOptions, JsonValue
 from .models import Bar, Instrument
 
 DEFAULT_RELEASE_IMAGE = (
-    "ghcr.io/pineforge-4pass/pineforge-release:1.16.0@"
-    "sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60"
+    "ghcr.io/pineforge-4pass/pineforge-release:2.0.2@"
+    "sha256:5d49216af2e32dbb990130c98359c11ec1f6a927fd9230bb56fe7108ffd88778"
 )
 RELEASE_ENTRYPOINT = "/opt/pineforge/bin/entrypoint.sh"
 RESPONSE_SCHEMA_VERSION = 1

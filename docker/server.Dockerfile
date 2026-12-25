@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1@sha256:87999aa3d42bdc6bea60565083ee17e86d1f3339802f543c0d03998580f9cb89
 
-ARG PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:1.16.0@sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60
+ARG PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:2.0.2@sha256:5d49216af2e32dbb990130c98359c11ec1f6a927fd9230bb56fe7108ffd88778
 
 # The server's libraries hold compiled code for one Python version, and the
 # release image chooses it: ask that image, and install for what it says.
@@ -16,7 +16,7 @@ RUN python -m pip install --no-cache-dir --target /opt/pineforge-server-deps \
 
 FROM ${PINEFORGE_RELEASE_IMAGE}
 ARG PINEFORGE_RELEASE_IMAGE
-ARG PINEFORGE_HUB_COMMIT=3edd1935c0d1760017597c412be4569129c6da6b
+ARG PINEFORGE_HUB_COMMIT=3b31fd2d158a39baacefe9818312b93e8cc80d13
 
 USER root
 COPY --from=server-builder /opt/pineforge-server-deps /opt/pineforge-server-deps

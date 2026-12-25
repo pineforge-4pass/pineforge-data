@@ -9,7 +9,8 @@
 ::: pineforge_data.backtest.BacktestReport
 
 `PineForgeBacktestRunner` runs a compiled strategy library in-process. It
-accepts libraries that report PineForge C ABI 4 to 7, which engine 1.x builds. It
+accepts libraries that report PineForge C ABI 4 to 7, which engine 1.x builds, and
+9 or 10, whose trade rows also carry `entry_commission`. It
 refuses any other library before any strategy call, with an
 `EngineBacktestError` that says what to do. Libraries without
 `pf_abi_version` (engine v0.10.1 or earlier), ABI 2 (engine v0.10.2 through

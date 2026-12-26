@@ -141,11 +141,11 @@ the [release gates](releasing.md) before publication. The `missing` pull
 policy downloads it only when absent; `never` supports offline runs; `always`
 refreshes a tag before running.
 
-The previous default, release 0.1.12 (engine 0.11.0, codegen 0.9.0), accepts the
-same inputs. To reproduce results made with it, pin it by digest:
+The default of `pineforge-data` 0.4.0, release 1.16.0, accepts the same inputs.
+To reproduce results made with it, pin it by digest:
 
 ```bash
---runtime-image ghcr.io/pineforge-4pass/pineforge-release:0.1.12@sha256:312b9d908390b828484617472c749d5815feb75507da87eae2f6902cfe3d47b1
+--runtime-image ghcr.io/pineforge-4pass/pineforge-release:1.16.0@sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60
 ```
 
 Results can differ between releases: the README quick start reports 89 trades

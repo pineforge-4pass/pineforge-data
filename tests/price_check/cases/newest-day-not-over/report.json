@@ -1,0 +1,30 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "8 bars of 1 day, from 3 March 2025 14:30 to 12 March 2025 13:30 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 8, "bar": "D", "first": "2025-03-03T14:30:00Z", "last": "2025-03-12T13:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "last_bar",
+      "grade": "look",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 9, "from": null, "to": null, "count": 1 }],
+      "more_places": 0,
+      "values": {},
+      "text": "The newest bar stands at another hour than the others: its day may not have been over when the file was made."
+    },
+    {
+      "kind": "days_moved",
+      "grade": "note",
+      "count": 8,
+      "of": 8,
+      "places": [{ "line": 2, "from": "2025-03-03T14:30:00Z", "to": "2025-03-12T13:30:00Z", "count": 8 }],
+      "more_places": 0,
+      "values": { "stand": "midnight_utc" },
+      "text": "The days in the file stand at midnight UTC, and this market's day begins at another hour; each bar opens when the trading hours open on the day that it names."
+    }
+  ],
+  "not_checked": []
+}

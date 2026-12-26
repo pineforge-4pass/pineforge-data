@@ -1,0 +1,23 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "12 bars of 60 minutes, from 6 January 2025 00:00 to 6 January 2025 11:00 UTC. Nothing was found that needs a look; 1 note.",
+  "data": { "rows": 12, "bar": "60", "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T11:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "zero_volume",
+      "grade": "note",
+      "count": 3,
+      "of": 12,
+      "places": [
+        { "line": 5, "from": "2025-01-06T03:00:00Z", "to": "2025-01-06T03:00:00Z", "count": 1, "column": "volume" },
+        { "line": 9, "from": "2025-01-06T07:00:00Z", "to": "2025-01-06T08:00:00Z", "count": 2, "column": "volume" }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "3 of 12 bars have a volume of zero."
+    }
+  ],
+  "not_checked": []
+}

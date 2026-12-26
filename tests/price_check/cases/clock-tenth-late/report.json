@@ -1,0 +1,110 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "19 bars of 60 minutes, from 6 January 2025 15:30 to 8 January 2025 21:30 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 19,
+    "bar": "60",
+    "first": "2025-01-06T15:30:00Z",
+    "last": "2025-01-08T21:30:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "other_time_zone",
+      "grade": "wrong",
+      "count": 19,
+      "of": 19,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-06T15:30:00Z",
+          "to": "2025-01-08T21:30:00Z",
+          "count": 19
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "move_minutes": -60,
+        "inside_now": 84.2,
+        "inside_moved": 100,
+        "openings_now": 16,
+        "openings_moved": 19
+      },
+      "text": "16 of 19 bars open when the market does. One hour earlier all 19 would. The gaps inside the trading hours stay as they are."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 4,
+      "of": 20,
+      "places": [
+        {
+          "line": 9,
+          "from": "2025-01-07T14:30:00Z",
+          "to": "2025-01-07T14:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 11,
+          "from": "2025-01-07T17:30:00Z",
+          "to": "2025-01-07T17:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 15,
+          "from": "2025-01-08T14:30:00Z",
+          "to": "2025-01-08T14:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 20,
+          "from": "2025-01-08T20:30:00Z",
+          "to": "2025-01-08T20:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 4 of 20 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 3,
+      "of": 19,
+      "places": [
+        {
+          "line": 8,
+          "from": "2025-01-06T21:30:00Z",
+          "to": "2025-01-06T21:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 14,
+          "from": "2025-01-07T21:30:00Z",
+          "to": "2025-01-07T21:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 20,
+          "from": "2025-01-08T21:30:00Z",
+          "to": "2025-01-08T21:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "3 of 19 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

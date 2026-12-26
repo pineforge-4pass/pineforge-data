@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "10 bars of 120 minutes, from 3 March 2025 14:30 to 4 March 2025 20:30 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 10, "bar": "120", "first": "2025-03-03T14:30:00Z", "last": "2025-03-04T20:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 2,
+      "of": 10,
+      "places": [{ "line": 6, "from": "2025-03-03T22:30:00Z", "to": "2025-03-04T00:30:00Z", "count": 2 }],
+      "more_places": 0,
+      "values": {},
+      "text": "2 of 10 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

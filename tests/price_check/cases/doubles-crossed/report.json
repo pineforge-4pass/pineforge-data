@@ -1,0 +1,10 @@
+{
+  "report": "price-check/1", "verdict": "stop",
+  "summary": "8 bars of 1 minute, from 6 January 2025 00:00 to 6 January 2025 00:04 UTC. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 8, "bar": "1", "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T00:04:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 1, "session_holidays": null },
+  "findings": [{ "kind": "doubles", "grade": "stop", "count": 3, "of": 8,
+    "places": [{ "line": 6, "from": "2025-01-06T00:01:00Z", "to": "2025-01-06T00:03:00Z", "count": 3 }],
+    "more_places": 0, "values": { "same": 3, "different": 0 }, "text": "3 bars have a time that was there before: 3 of them are the same bar once more, 0 are other bars at the same time.",
+    "engine": "bar[4].timestamp must be strictly increasing" }], "not_checked": []
+}

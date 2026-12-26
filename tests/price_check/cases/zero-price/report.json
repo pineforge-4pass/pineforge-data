@@ -1,0 +1,37 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "24 bars of 60 minutes, from 6 January 2025 00:00 to 6 January 2025 23:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": { "rows": 24, "bar": "60", "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T23:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "zero_price",
+      "grade": "wrong",
+      "count": 6,
+      "of": 24,
+      "places": [
+        { "line": 9, "from": "2025-01-06T07:00:00Z", "to": "2025-01-06T08:00:00Z", "count": 2 },
+        { "line": 16, "from": "2025-01-06T14:00:00Z", "to": "2025-01-06T14:00:00Z", "count": 1 },
+        { "line": 23, "from": "2025-01-06T21:00:00Z", "to": "2025-01-06T23:00:00Z", "count": 3 }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "6 of 24 bars have a price of zero. A run would take it for a real price."
+    },
+    {
+      "kind": "zero_volume",
+      "grade": "note",
+      "count": 5,
+      "of": 24,
+      "places": [
+        { "line": 9, "from": "2025-01-06T07:00:00Z", "to": "2025-01-06T08:00:00Z", "count": 2, "column": "volume" },
+        { "line": 23, "from": "2025-01-06T21:00:00Z", "to": "2025-01-06T23:00:00Z", "count": 3, "column": "volume" }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "5 of 24 bars have a volume of zero."
+    }
+  ],
+  "not_checked": []
+}

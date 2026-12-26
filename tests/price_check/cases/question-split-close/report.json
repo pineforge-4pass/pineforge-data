@@ -1,0 +1,25 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "The file leaves a question open. It can be read once that is answered.",
+  "data": { "rows": 0, "bar": null, "first": null, "last": null, "volume": false },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 1, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "question", "grade": "stop", "count": 1, "of": null,
+      "places": [{ "line": 2, "from": null, "to": null, "count": 1 }],
+      "more_places": 0, "values": { "ask": "day_stamp" },
+      "text": "Does the time on each daily bar mark the beginning or the end of that day (day_stamp)?"
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": [
+        "bar_size_unclear", "bar_size_changes", "missing_bars", "empty_days", "long_gaps", "outside_hours", "odd_hour", "closing_times",
+        "other_time_zone", "no_summer_time", "zero_price", "jumps", "splits", "volume_unit", "still", "off_step", "no_volume", "zero_volume"
+      ],
+      "needs": ["readable_file"],
+      "text": "The bars themselves: none of them could be read."
+    }
+  ]
+}

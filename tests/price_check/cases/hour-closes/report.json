@@ -1,0 +1,86 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "14 bars of 60 minutes, from 6 January 2025 15:00 to 7 January 2025 21:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 14,
+    "bar": "60",
+    "first": "2025-01-06T15:00:00Z",
+    "last": "2025-01-07T21:00:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "closing_times",
+      "grade": "wrong",
+      "count": 14,
+      "of": 14,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-06T15:00:00Z",
+          "to": "2025-01-07T21:00:00Z",
+          "count": 14
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "inside_now": 85.7,
+        "inside_moved": 100,
+        "openings_now": 12,
+        "openings_moved": 14,
+        "either_way": true
+      },
+      "text": "The times look like those at which the bars end: one bar earlier 100 percent of the bars would lie inside the hours, now 85.7 percent do. Or the clock is right, and the last bar of each day is from after the close. If so, say that the clock is right."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 1,
+      "of": 13,
+      "places": [
+        {
+          "line": 9,
+          "from": "2025-01-07T14:30:00Z",
+          "to": "2025-01-07T14:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 1 of 13 bars isn't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 2,
+      "of": 14,
+      "places": [
+        {
+          "line": 8,
+          "from": "2025-01-06T21:00:00Z",
+          "to": "2025-01-06T21:00:00Z",
+          "count": 1
+        },
+        {
+          "line": 15,
+          "from": "2025-01-07T21:00:00Z",
+          "to": "2025-01-07T21:00:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "2 of 14 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

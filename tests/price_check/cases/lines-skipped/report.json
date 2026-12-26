@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "6 bars of 60 minutes, from 3 March 2025 18:30 to 4 March 2025 16:30 UTC. Nothing was found that needs a look; 1 note.",
+  "data": { "rows": 6, "bar": "60", "first": "2025-03-03T18:30:00Z", "last": "2025-03-04T16:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "lines_skipped",
+      "grade": "note",
+      "count": 3,
+      "of": null,
+      "places": [{ "line": 5, "from": null, "to": null, "count": 3 }],
+      "more_places": 0,
+      "values": {},
+      "text": "3 lines give no bar, because there is no price in them."
+    }
+  ],
+  "not_checked": []
+}

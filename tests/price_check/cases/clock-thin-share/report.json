@@ -1,0 +1,200 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "520 bars of 1 minute, from 6 January 2025 15:30 to 7 January 2025 21:59 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 520,
+    "bar": "1",
+    "first": "2025-01-06T15:30:00Z",
+    "last": "2025-01-07T21:59:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "other_time_zone",
+      "grade": "wrong",
+      "count": 520,
+      "of": 520,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-06T15:30:00Z",
+          "to": "2025-01-07T21:59:00Z",
+          "count": 520
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "move_minutes": -60,
+        "inside_now": 84.6,
+        "inside_moved": 100,
+        "openings_now": 440,
+        "openings_moved": 520
+      },
+      "text": "440 of 520 bars open when the market does. One hour earlier all 520 would. The gaps inside the trading hours stay as they are."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 280,
+      "of": 720,
+      "places": [
+        {
+          "line": 3,
+          "from": "2025-01-06T15:31:00Z",
+          "to": "2025-01-06T15:31:00Z",
+          "count": 1
+        },
+        {
+          "line": 5,
+          "from": "2025-01-06T15:34:00Z",
+          "to": "2025-01-06T15:34:00Z",
+          "count": 1
+        },
+        {
+          "line": 7,
+          "from": "2025-01-06T15:37:00Z",
+          "to": "2025-01-06T15:37:00Z",
+          "count": 1
+        },
+        {
+          "line": 9,
+          "from": "2025-01-06T15:40:00Z",
+          "to": "2025-01-06T15:40:00Z",
+          "count": 1
+        },
+        {
+          "line": 11,
+          "from": "2025-01-06T15:43:00Z",
+          "to": "2025-01-06T15:43:00Z",
+          "count": 1
+        },
+        {
+          "line": 13,
+          "from": "2025-01-06T15:46:00Z",
+          "to": "2025-01-06T15:46:00Z",
+          "count": 1
+        },
+        {
+          "line": 15,
+          "from": "2025-01-06T15:49:00Z",
+          "to": "2025-01-06T15:49:00Z",
+          "count": 1
+        },
+        {
+          "line": 17,
+          "from": "2025-01-06T15:52:00Z",
+          "to": "2025-01-06T15:52:00Z",
+          "count": 1
+        },
+        {
+          "line": 19,
+          "from": "2025-01-06T15:55:00Z",
+          "to": "2025-01-06T15:55:00Z",
+          "count": 1
+        },
+        {
+          "line": 21,
+          "from": "2025-01-06T15:58:00Z",
+          "to": "2025-01-06T15:58:00Z",
+          "count": 1
+        },
+        {
+          "line": 23,
+          "from": "2025-01-06T16:01:00Z",
+          "to": "2025-01-06T16:01:00Z",
+          "count": 1
+        },
+        {
+          "line": 25,
+          "from": "2025-01-06T16:04:00Z",
+          "to": "2025-01-06T16:04:00Z",
+          "count": 1
+        },
+        {
+          "line": 27,
+          "from": "2025-01-06T16:07:00Z",
+          "to": "2025-01-06T16:07:00Z",
+          "count": 1
+        },
+        {
+          "line": 29,
+          "from": "2025-01-06T16:10:00Z",
+          "to": "2025-01-06T16:10:00Z",
+          "count": 1
+        },
+        {
+          "line": 31,
+          "from": "2025-01-06T16:13:00Z",
+          "to": "2025-01-06T16:13:00Z",
+          "count": 1
+        },
+        {
+          "line": 33,
+          "from": "2025-01-06T16:16:00Z",
+          "to": "2025-01-06T16:16:00Z",
+          "count": 1
+        },
+        {
+          "line": 35,
+          "from": "2025-01-06T16:19:00Z",
+          "to": "2025-01-06T16:19:00Z",
+          "count": 1
+        },
+        {
+          "line": 37,
+          "from": "2025-01-06T16:22:00Z",
+          "to": "2025-01-06T16:22:00Z",
+          "count": 1
+        },
+        {
+          "line": 39,
+          "from": "2025-01-06T16:25:00Z",
+          "to": "2025-01-06T16:25:00Z",
+          "count": 1
+        },
+        {
+          "line": 41,
+          "from": "2025-01-06T16:28:00Z",
+          "to": "2025-01-06T16:28:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 201,
+      "values": {
+        "longest": 60
+      },
+      "text": "Inside the trading hours 280 of 720 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 80,
+      "of": 520,
+      "places": [
+        {
+          "line": 222,
+          "from": "2025-01-06T21:00:00Z",
+          "to": "2025-01-06T21:59:00Z",
+          "count": 40
+        },
+        {
+          "line": 482,
+          "from": "2025-01-07T21:00:00Z",
+          "to": "2025-01-07T21:59:00Z",
+          "count": 40
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "80 of 520 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

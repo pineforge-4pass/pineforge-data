@@ -1,0 +1,26 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "10 bars of 60 minutes, from 6 January 2025 00:00 to 6 January 2025 09:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": { "rows": 10, "bar": "60", "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T09:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.5, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "off_step",
+      "grade": "wrong",
+      "count": 38,
+      "of": 40,
+      "places": [
+        { "line": 2, "from": "2025-01-06T00:00:00Z", "to": "2025-01-06T09:00:00Z", "count": 10, "column": "open" },
+        { "line": 2, "from": "2025-01-06T00:00:00Z", "to": "2025-01-06T09:00:00Z", "count": 10, "column": "high" },
+        { "line": 2, "from": "2025-01-06T00:00:00Z", "to": "2025-01-06T09:00:00Z", "count": 10, "column": "low" },
+        { "line": 2, "from": "2025-01-06T00:00:00Z", "to": "2025-01-06T04:00:00Z", "count": 5, "column": "close" },
+        { "line": 9, "from": "2025-01-06T07:00:00Z", "to": "2025-01-06T09:00:00Z", "count": 3, "column": "close" }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "38 of 40 prices are not a whole multiple of the market's smallest price step."
+    }
+  ],
+  "not_checked": []
+}

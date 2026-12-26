@@ -1,0 +1,26 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "5 bars of 1 day, from 3 March 2025 00:00 to 7 March 2025 00:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 5, "bar": "D", "first": "2025-03-03T00:00:00Z", "last": "2025-03-07T00:00:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": null, "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "dates_only",
+      "grade": "look",
+      "count": 5,
+      "of": 5,
+      "places": [{ "line": 2, "from": "2025-03-03T00:00:00Z", "to": "2025-03-07T00:00:00Z", "count": 5, "column": "date" }],
+      "more_places": 0,
+      "values": { "opens": "midnight_utc" },
+      "text": "The file has dates without a time; each bar is taken to open at midnight UTC."
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": ["missing_bars", "empty_days", "outside_hours", "odd_hour", "closing_times", "other_time_zone", "no_summer_time"],
+      "needs": ["session"],
+      "text": "Which bars should be there, and whether the clock is right: the trading hours (session) weren't given."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "20 bars of 1 day, from 1 January 2025 00:00 to 20 January 2025 00:00 UTC. Nothing was found.",
+  "data": {"rows": 20, "bar": "D", "first": "2025-01-01T00:00:00Z", "last": "2025-01-20T00:00:00Z", "volume": true},
+  "facts": {"timezone": "UTC", "session": "24x7", "mintick": 1, "session_holidays": null},
+  "findings": [],
+  "not_checked": []
+}

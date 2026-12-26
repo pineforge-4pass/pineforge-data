@@ -1,0 +1,33 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "13 bars of 120 minutes, from 3 March 2025 14:30 to 7 March 2025 20:30 UTC. Nothing was found that needs a look; 2 notes.",
+  "data": { "rows": 13, "bar": "120", "first": "2025-03-03T14:30:00Z", "last": "2025-03-07T20:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "missing_bars",
+      "grade": "note",
+      "count": 3,
+      "of": 16,
+      "places": [
+        { "line": 8, "from": "2025-03-04T18:30:00Z", "to": "2025-03-04T18:30:00Z", "count": 1 },
+        { "line": 14, "from": "2025-03-07T16:30:00Z", "to": "2025-03-07T18:30:00Z", "count": 2 }
+      ],
+      "more_places": 0,
+      "values": { "longest": 2, "reason": "no_trade" },
+      "text": "Inside the trading hours 3 of 16 bars aren't there, because nobody traded."
+    },
+    {
+      "kind": "empty_days",
+      "grade": "note",
+      "count": 1,
+      "of": 5,
+      "places": [{ "line": 9, "from": "2025-03-05T14:30:00Z", "to": "2025-03-05T20:30:00Z", "count": 1 }],
+      "more_places": 0,
+      "values": { "reason": "no_trade" },
+      "text": "On 1 trading day there is no bar at all, because nobody traded."
+    }
+  ],
+  "not_checked": []
+}

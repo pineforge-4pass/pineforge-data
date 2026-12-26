@@ -1,0 +1,9 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "20 bars of 240 minutes, from 3 February 2025 14:30 to 14 February 2025 18:30 UTC. Nothing was found.",
+  "data": { "rows": 20, "bar": "240", "first": "2025-02-03T14:30:00Z", "last": "2025-02-14T18:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [],
+  "not_checked": []
+}

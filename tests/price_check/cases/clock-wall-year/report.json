@@ -1,0 +1,309 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "1,764 bars of 60 minutes, from 2 January 2025 09:30 to 31 December 2025 15:30 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 1764,
+    "bar": "60",
+    "first": "2025-01-02T09:30:00Z",
+    "last": "2025-12-31T15:30:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": 9
+  },
+  "findings": [
+    {
+      "kind": "other_time_zone",
+      "grade": "wrong",
+      "count": 1764,
+      "of": 1764,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-02T09:30:00Z",
+          "to": "2025-12-31T15:30:00Z",
+          "count": 1764
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "move_minutes": 300,
+        "move_minutes_summer": 240,
+        "inside_now": 37.9,
+        "inside_moved": 100,
+        "openings_now": 670,
+        "openings_moved": 1764
+      },
+      "text": "The clock of this file goes with the market's summer time. 5 hours later in winter and 4 in summer, all 1,764 would open when the market does."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 1089,
+      "of": 1759,
+      "places": [
+        {
+          "line": 9,
+          "from": "2025-01-02T16:30:00Z",
+          "to": "2025-01-02T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 16,
+          "from": "2025-01-03T16:30:00Z",
+          "to": "2025-01-03T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 23,
+          "from": "2025-01-06T16:30:00Z",
+          "to": "2025-01-06T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 30,
+          "from": "2025-01-07T16:30:00Z",
+          "to": "2025-01-07T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 37,
+          "from": "2025-01-08T16:30:00Z",
+          "to": "2025-01-08T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 44,
+          "from": "2025-01-09T16:30:00Z",
+          "to": "2025-01-09T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 51,
+          "from": "2025-01-10T16:30:00Z",
+          "to": "2025-01-10T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 58,
+          "from": "2025-01-13T16:30:00Z",
+          "to": "2025-01-13T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 65,
+          "from": "2025-01-14T16:30:00Z",
+          "to": "2025-01-14T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 72,
+          "from": "2025-01-15T16:30:00Z",
+          "to": "2025-01-15T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 79,
+          "from": "2025-01-16T16:30:00Z",
+          "to": "2025-01-16T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 86,
+          "from": "2025-01-17T16:30:00Z",
+          "to": "2025-01-17T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 93,
+          "from": "2025-01-21T16:30:00Z",
+          "to": "2025-01-21T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 100,
+          "from": "2025-01-22T16:30:00Z",
+          "to": "2025-01-22T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 107,
+          "from": "2025-01-23T16:30:00Z",
+          "to": "2025-01-23T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 114,
+          "from": "2025-01-24T16:30:00Z",
+          "to": "2025-01-24T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 121,
+          "from": "2025-01-27T16:30:00Z",
+          "to": "2025-01-27T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 128,
+          "from": "2025-01-28T16:30:00Z",
+          "to": "2025-01-28T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 135,
+          "from": "2025-01-29T16:30:00Z",
+          "to": "2025-01-29T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 142,
+          "from": "2025-01-30T16:30:00Z",
+          "to": "2025-01-30T20:30:00Z",
+          "count": 5
+        }
+      ],
+      "more_places": 231,
+      "values": {
+        "longest": 5
+      },
+      "text": "Inside the trading hours 1,089 of 1,759 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 1094,
+      "of": 1764,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-02T09:30:00Z",
+          "to": "2025-01-02T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 9,
+          "from": "2025-01-03T09:30:00Z",
+          "to": "2025-01-03T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 16,
+          "from": "2025-01-06T09:30:00Z",
+          "to": "2025-01-06T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 23,
+          "from": "2025-01-07T09:30:00Z",
+          "to": "2025-01-07T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 30,
+          "from": "2025-01-08T09:30:00Z",
+          "to": "2025-01-08T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 37,
+          "from": "2025-01-09T09:30:00Z",
+          "to": "2025-01-09T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 44,
+          "from": "2025-01-10T09:30:00Z",
+          "to": "2025-01-10T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 51,
+          "from": "2025-01-13T09:30:00Z",
+          "to": "2025-01-13T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 58,
+          "from": "2025-01-14T09:30:00Z",
+          "to": "2025-01-14T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 65,
+          "from": "2025-01-15T09:30:00Z",
+          "to": "2025-01-15T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 72,
+          "from": "2025-01-16T09:30:00Z",
+          "to": "2025-01-16T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 79,
+          "from": "2025-01-17T09:30:00Z",
+          "to": "2025-01-17T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 86,
+          "from": "2025-01-21T09:30:00Z",
+          "to": "2025-01-21T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 93,
+          "from": "2025-01-22T09:30:00Z",
+          "to": "2025-01-22T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 100,
+          "from": "2025-01-23T09:30:00Z",
+          "to": "2025-01-23T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 107,
+          "from": "2025-01-24T09:30:00Z",
+          "to": "2025-01-24T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 114,
+          "from": "2025-01-27T09:30:00Z",
+          "to": "2025-01-27T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 121,
+          "from": "2025-01-28T09:30:00Z",
+          "to": "2025-01-28T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 128,
+          "from": "2025-01-29T09:30:00Z",
+          "to": "2025-01-29T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 135,
+          "from": "2025-01-30T09:30:00Z",
+          "to": "2025-01-30T13:30:00Z",
+          "count": 5
+        }
+      ],
+      "more_places": 232,
+      "values": {},
+      "text": "1,094 of 1,764 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

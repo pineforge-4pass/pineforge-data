@@ -1,0 +1,30 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "No bar could be read. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 0, "bar": null, "first": null, "last": null, "volume": false },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "empty",
+      "grade": "stop",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 1, "from": null, "to": null, "count": 1 }],
+      "more_places": 0,
+      "values": {},
+      "text": "There is no bar in this file.",
+      "engine": "no bars"
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": [
+        "bar_size_unclear", "bar_size_changes", "missing_bars", "empty_days", "long_gaps", "outside_hours", "odd_hour", "closing_times",
+        "other_time_zone", "no_summer_time", "zero_price", "jumps", "splits", "volume_unit", "still", "off_step", "no_volume", "zero_volume"
+      ],
+      "needs": ["readable_file"],
+      "text": "The bars themselves: none of them could be read."
+    }
+  ]
+}

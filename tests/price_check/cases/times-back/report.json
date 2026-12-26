@@ -1,0 +1,27 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "10 bars of 60 minutes, from 3 March 2025 00:00 to 3 March 2025 09:00 UTC. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 10, "bar": "60", "first": "2025-03-03T00:00:00Z", "last": "2025-03-03T09:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "times_back",
+      "grade": "stop",
+      "count": 2,
+      "of": 10,
+      "places": [{ "line": 7, "from": "2025-03-03T03:00:00Z", "to": "2025-03-03T04:00:00Z", "count": 2 }],
+      "more_places": 0,
+      "values": {},
+      "text": "2 bars stand behind a bar that is later than they are.",
+      "engine": "bar[5].timestamp must be strictly increasing"
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": ["bar_size_changes", "missing_bars", "empty_days", "jumps", "splits", "volume_unit", "still"],
+      "needs": ["readable_file"],
+      "text": "Which bars are missing, and how the price goes from bar to bar: that shows only once the bars stand in the order of their times."
+    }
+  ]
+}

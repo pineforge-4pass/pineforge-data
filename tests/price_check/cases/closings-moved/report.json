@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "10 bars of 60 minutes, from 6 March 2025 00:45 to 7 March 2025 04:45 UTC. Nothing was found that needs a look; 1 note.",
+  "data": { "rows": 10, "bar": "60", "first": "2025-03-06T00:45:00Z", "last": "2025-03-07T04:45:00Z", "volume": true },
+  "facts": { "timezone": "Asia/Taipei", "session": "0845-1345", "mintick": 1, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "closings_moved",
+      "grade": "note",
+      "count": 10,
+      "of": 10,
+      "places": [{ "line": 2, "from": "2025-03-06T00:45:00Z", "to": "2025-03-07T04:45:00Z", "count": 10 }],
+      "more_places": 0,
+      "values": { "bar": "60" },
+      "text": "The times were said to be those at which the bars end: each bar was moved to its opening, 60 minutes earlier."
+    }
+  ],
+  "not_checked": []
+}

@@ -1,0 +1,22 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "4 bars of 1 minute, from 1 January 2025 00:00 to 3 January 2025 00:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {"rows": 4, "bar": "1", "first": "2025-01-01T00:00:00Z", "last": "2025-01-03T00:00:00Z", "volume": true},
+  "facts": {"timezone": "UTC", "session": "24x7", "mintick": 1, "session_holidays": null},
+  "findings": [
+    {
+      "kind": "cut_short", "grade": "wrong", "count": 41759, "of": null,
+      "places": [{"line": null, "from": "2025-01-03T00:01:00Z", "to": "2025-01-31T23:59:00Z", "count": 41759}],
+      "more_places": 0, "values": {"bars": 41759, "side": "end"},
+      "text": "The file ends 41,759 bars before the time that was asked for."
+    },
+    {
+      "kind": "missing_bars", "grade": "look", "count": 2877, "of": 2881,
+      "places": [{"line": 4, "from": "2025-01-01T00:02:00Z", "to": "2025-01-02T23:58:00Z", "count": 2877}],
+      "more_places": 0, "values": {"longest": 2877},
+      "text": "Inside the trading hours 2,877 of 2,881 bars aren't there. Either nobody traded or the file has a hole."
+    }
+  ],
+  "not_checked": []
+}

@@ -1,0 +1,30 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "8 bars of 60 minutes, from 3 March 2025 08:00 to 3 March 2025 15:00 UTC. Nothing was found that needs a look; 2 notes.",
+  "data": { "rows": 8, "bar": "60", "first": "2025-03-03T08:00:00Z", "last": "2025-03-03T15:00:00Z", "volume": false },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.001, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "decimal_point",
+      "grade": "note",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 2, "from": null, "to": null, "count": 1 }],
+      "more_places": 0,
+      "values": {},
+      "text": "The numbers are read with a point before the decimals: 17.200 is 17.2. If 17200 is meant, say that the decimal sign is a comma."
+    },
+    {
+      "kind": "no_volume",
+      "grade": "note",
+      "count": 8,
+      "of": 8,
+      "places": [{ "line": 2, "from": "2025-03-03T08:00:00Z", "to": "2025-03-03T15:00:00Z", "count": 8 }],
+      "more_places": 0,
+      "values": {},
+      "text": "The file has no volume; a script that asks for it reads na."
+    }
+  ],
+  "not_checked": []
+}

@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "7 bars of 1 minute, from 3 March 2025 14:30 to 3 March 2025 14:36 UTC. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 7, "bar": "1", "first": "2025-03-03T14:30:00Z", "last": "2025-03-03T14:36:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "not_text",
+      "grade": "stop",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 9, "from": null, "to": null, "count": 1 }],
+      "more_places": 0,
+      "values": {},
+      "text": "This file isn't readable text (UTF-8)."
+    }
+  ],
+  "not_checked": []
+}

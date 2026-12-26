@@ -1,0 +1,9 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "57 bars of 60 minutes, from 6 March 2025 00:45 to 10 March 2025 20:00 UTC. Nothing was found.",
+  "data": { "rows": 57, "bar": "60", "first": "2025-03-06T00:45:00Z", "last": "2025-03-10T20:00:00Z", "volume": true },
+  "facts": { "timezone": "Asia/Taipei", "session": "1500-0500,0845-1345", "mintick": 0.1, "session_holidays": null },
+  "findings": [],
+  "not_checked": []
+}

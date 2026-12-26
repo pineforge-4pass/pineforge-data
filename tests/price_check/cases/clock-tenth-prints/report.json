@@ -1,0 +1,75 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "22 bars of 60 minutes, from 6 January 2025 14:30 to 8 January 2025 21:00 UTC. The file can be run; 2 things to look at.",
+  "data": {
+    "rows": 22,
+    "bar": "60",
+    "first": "2025-01-06T14:30:00Z",
+    "last": "2025-01-08T21:00:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 2,
+      "of": 21,
+      "places": [
+        {
+          "line": 12,
+          "from": "2025-01-07T16:30:00Z",
+          "to": "2025-01-07T16:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 22,
+          "from": "2025-01-08T19:30:00Z",
+          "to": "2025-01-08T19:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 2 of 21 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 3,
+      "of": 22,
+      "places": [
+        {
+          "line": 9,
+          "from": "2025-01-06T21:00:00Z",
+          "to": "2025-01-06T21:00:00Z",
+          "count": 1
+        },
+        {
+          "line": 16,
+          "from": "2025-01-07T21:00:00Z",
+          "to": "2025-01-07T21:00:00Z",
+          "count": 1
+        },
+        {
+          "line": 23,
+          "from": "2025-01-08T21:00:00Z",
+          "to": "2025-01-08T21:00:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "3 of 22 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

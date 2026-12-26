@@ -1,0 +1,12 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "2 bars of 60 minutes, from 6 January 2025 09:00 to 8 January 2025 13:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 2, "bar": "60", "first": "2025-01-06T09:00:00Z", "last": "2025-01-08T13:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "0900-1000,1300-1400", "mintick": 1, "session_holidays": null },
+  "findings": [{
+    "kind": "empty_days", "grade": "look", "count": 1, "of": 3,
+    "places": [{ "line": 3, "from": "2025-01-06T13:00:00Z", "to": "2025-01-08T09:00:00Z", "count": 1 }],
+    "more_places": 0, "values": {}, "text": "On 1 trading day there is no bar at all: a day off or a hole."
+  }],
+  "not_checked": []
+}

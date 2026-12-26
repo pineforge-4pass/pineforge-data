@@ -52,6 +52,16 @@ end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion
 of the provider timeframe, and `--script-timeframe` defaults to the engine
 timeframe.
 
+### Trading hours
+
+Name the weekdays (1 is Sunday). Without them the hours mean Monday to Friday, here
+and in the price check. A Saturday or Sunday that your bars have inside these hours
+still counts as a trading day in the backtest.
+
+For a market open Monday to Friday from 09:30 to 16:00 in New York, use
+`--timezone America/New_York --session 0930-1600:23456` for both the backtest
+and the [price check](price-check.md).
+
 ### Indicator warmup
 
 Use `--warmup-bars` to load source bars before `--start` without allowing the

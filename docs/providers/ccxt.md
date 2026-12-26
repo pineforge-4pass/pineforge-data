@@ -108,10 +108,24 @@ Historical behavior:
 
 Exchange gaps remain gaps. PineForge Data does not synthesize missing candles.
 
-The start may lie before the first day of a market. Until the first candle
-appears, that costs one question for every stretch that the exchange looks at.
-At Coinbase that is 300 candles, so a year of one-minute candles takes about
-1,750 questions.
+The start may lie before the first day of a market, and the end behind its last
+one. Such a stretch costs one question for every 100 candles, so a year of
+one-minute candles takes about 5,300 questions. At Coinbase and OKX one question
+covers 300 candles, at Binance and Bybit 1,000.
+
+### How many candles one question asks for
+
+`page_limit` is the most that one question asks for. Some exchanges give fewer
+candles than that at once, and some of these give the last ones: Bitget answers a
+question for 1,000 older candles with the last 200 of them. So the provider never
+asks for more than an exchange gives. The number comes from CCXT's own table, and
+it is 100 where the table has none. For Binance, Bitget, and HollaEx the
+exchange's answers decided.
+
+An exchange may refuse a download that takes many questions; CCXT then raises
+`RateLimitExceeded`. A longer pause between two questions helps, for example one
+second, in milliseconds: `config={"rateLimit": 1000}`, or `{"rateLimit": 1000}` in
+the file for `--provider-config`.
 
 ### When a long stretch stays empty
 
@@ -165,7 +179,7 @@ sequence, so the next emitted value is `start_sequence + 1`.
 | `exchange_id` | required | exact CCXT exchange ID and PineForge venue |
 | `config` | `{}` | CCXT exchange constructor options and credentials |
 | `exchange` | `None` | injected async CCXT-compatible exchange |
-| `page_limit` | `1000` | maximum bars or trades requested per REST page |
+| `page_limit` | `1000` | maximum bars or trades requested per REST page; fewer bars where the exchange gives fewer at once |
 | `poll_interval_ms` | `1000` | delay between public-trade polls |
 | `dedup_window` | `10000` | retained trade identities |
 | `reload_markets` | `False` | force CCXT catalog reloads |
@@ -208,7 +222,7 @@ Python class when endpoint-specific parameters or polling controls are needed.
 | Error | Meaning |
 |---|---|
 | `CcxtDependencyError` | the `ccxt` extra is not installed |
-| `CcxtCapabilityError` | the exchange lacks `fetchOHLCV` or `fetchTrades` |
+| `CcxtCapabilityError` | the exchange lacks `fetchOHLCV` or `fetchTrades`, or bitbank is asked for bars longer than one hour |
 | `CcxtDataError` | CCXT returned a record that cannot be normalized safely |
 | `MarketNotFoundError` | the exact unified symbol is absent |
 

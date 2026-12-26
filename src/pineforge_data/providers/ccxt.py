@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from decimal import Decimal
 from importlib import import_module
 from math import isfinite
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
 from ..coverage import IncompleteBarsWarning, bar_coverage
 from ..models import (
@@ -148,6 +148,32 @@ _CONTRACT_MARKET_TYPES = {MarketType.SWAP, MarketType.FUTURE, MarketType.OPTION}
 _SMALLEST_PAGE = 100
 # The bars of linear contracts were compared with these exchanges' own: the volume counts coins.
 _COIN_VOLUME_EXCHANGES = frozenset({"binance", "bybit", "okx"})
+
+
+class _Window(NamedTuple):
+    """Endpoint caps and how far an empty answer is known to reach."""
+
+    limit: int | None = None
+    compared: int = _SMALLEST_PAGE
+    max_days: int | None = None
+    by_date: bool = False
+    discard_later: bool = False
+
+
+_WINDOWS = {
+    "bitget": _Window(100, max_days=90),  # 2026-12-26: older coin futures, at most 90 days.
+    "hollaex": _Window(500, discard_later=True),  # 2026-12-26: also sends unrelated latest bars.
+    "bitbank": _Window(by_date=True),  # CCXT requests one UTC date, not a sliding window.
+    "binance": _Window(1_000, compared=1_000),  # 2026-12-26: also for contracts.
+    "binanceusdm": _Window(1_000, compared=1_000),  # 2026-12-26: not 500 as in the table.
+    "binancecoinm": _Window(1_000, compared=1_000),  # 2026-12-26: same for inverse contracts.
+    "bybit": _Window(compared=1_000),  # 2026-12-26: last opening after an empty stretch.
+    "weex": _Window(max_days=90),  # 2026-12-26: longer contract windows are refused.
+    "coinbase": _Window(compared=300),  # 2026-12-26: empty windows, not just full pages.
+    "coinbaseexchange": _Window(compared=300),  # 2026-12-26: empty windows.
+    "okx": _Window(compared=300),  # 2026-12-26: empty windows.
+}
+_DAY_MS = 86_400_000
 
 
 class CcxtProvider:
@@ -305,6 +331,24 @@ class CcxtProvider:
 
         observed_at_ms = min(request.end_ms, self._exchange.milliseconds())
         cursor = request.start_ms
+        window = _WINDOWS.get(self.exchange_id, _Window())
+        if window.by_date and request.timeframe not in ("1m", "5m", "15m", "30m", "1h"):
+            raise CcxtCapabilityError(
+                "bitbank gives bars longer than one hour by the year, and CCXT asks for "
+                "a single day. Ask for bars of 1h or shorter."
+            )
+        page = self.page_limit
+        if cursor < observed_at_ms:
+            await self._exchange.load_markets(False, self.market_params)
+            page = self._page(request.instrument.symbol, timeframe_ms, window)
+            if not window.by_date:
+                # The first question begins like all later ones, 1 ms behind a bar: some exchanges
+                # leave out a bar that begins exactly when asked. A start of zero means the latest
+                # bars at some, and none has bars from 1 January 1970. Only a request that ends on
+                # that day, as in somebody's own tests, begins there.
+                earliest = _DAY_MS if observed_at_ms > _DAY_MS else 0
+                cursor = max(earliest, request.start_ms - timeframe_ms + 1)
+        careful = _SMALLEST_PAGE if self.ohlcv_params else window.compared
         by_timestamp: dict[int, Bar] = {}
         in_a_pause = False
         while cursor < observed_at_ms:
@@ -312,11 +356,11 @@ class CcxtProvider:
             if remaining is not None and remaining <= 0:
                 break
             if in_a_pause:
-                batch_limit = max(self.page_limit, 2)
+                batch_limit = max(page, 2)
             elif remaining is None:
-                batch_limit = self.page_limit
+                batch_limit = page
             else:
-                batch_limit = min(self.page_limit, remaining)
+                batch_limit = min(page, remaining)
             raw_bars = await self._exchange.fetch_ohlcv(
                 request.instrument.symbol,
                 request.timeframe,
@@ -325,9 +369,11 @@ class CcxtProvider:
                 self.ohlcv_params,
             )
 
-            newest_ms = -1
+            newest_ms = cursor - 1
             for raw in raw_bars or ():
                 bar = self._normalize_bar(raw, request)
+                if window.discard_later and bar.timestamp_ms >= cursor + batch_limit * timeframe_ms:
+                    continue
                 newest_ms = max(newest_ms, bar.timestamp_ms)
                 if (
                     request.start_ms <= bar.timestamp_ms < request.end_ms
@@ -337,10 +383,12 @@ class CcxtProvider:
 
             # Nothing at or behind the cursor is no end: the market may pause or begin later.
             in_a_pause = newest_ms < cursor
-            if in_a_pause:
+            if in_a_pause and window.by_date:
+                cursor = (cursor // _DAY_MS + 1) * _DAY_MS
+            elif in_a_pause:
                 # The last bar that the exchange has looked at begins one bar less behind the
                 # cursor. So a question for a single bar leads nowhere; the next one is larger.
-                looked_at = self._bars_looked_at(request.instrument.symbol, batch_limit)
+                looked_at = min(batch_limit, careful)
                 cursor += (looked_at - 1) * timeframe_ms
             else:
                 cursor = newest_ms + 1
@@ -363,19 +411,16 @@ class CcxtProvider:
             )
         return bars
 
-    def _bars_looked_at(self, symbol: str, asked: int) -> int:
-        """Return for how many bars an empty answer speaks.
-
-        Many exchanges look at a stretch of fixed length and answer with the bars in it, even when
-        there are none. CCXT's own table names that length. Where it doesn't, and where the
-        caller's own parameters may lead to another endpoint, the smallest number in it holds.
-        """
-
-        known: object = None
+    def _page(self, symbol: str, timeframe_ms: int, window: _Window) -> int:
+        """Keep the first bars in reach even when the exchange gives only the last ones."""
         feature_value = getattr(self._exchange, "feature_value", None)
-        if callable(feature_value) and not self.ohlcv_params:
-            known = feature_value(symbol, "fetchOHLCV", "limit")
-        return min(asked, known if isinstance(known, int) and known > 1 else _SMALLEST_PAGE)
+        known = feature_value(symbol, "fetchOHLCV", "limit") if callable(feature_value) else None
+        cap = known if type(known) is int and known > 0 else _SMALLEST_PAGE
+        if window.limit is not None:
+            cap = min(cap, window.limit) if self.ohlcv_params else window.limit
+        if window.max_days is not None:
+            cap = min(cap, max(1, window.max_days * _DAY_MS // timeframe_ms))
+        return min(cap, self.page_limit)
 
     def _trade_key(self, raw: Mapping[str, object], tick: TradeTick) -> tuple[object, ...]:
         trade_id = raw.get("id")

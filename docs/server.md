@@ -65,17 +65,23 @@ and `generated_cpp_sha256`.
 ## Runtime channel
 
 The Dockerfile defaults to a semver-and-digest-pinned release image, the same as
-`pineforge_data.DEFAULT_RELEASE_IMAGE`. Override it at build time for a rolling
-development server:
+`pineforge_data.DEFAULT_RELEASE_IMAGE`. In a checkout of this repository, this
+builds the server on that default:
+
+```bash
+docker build -f docker/server.Dockerfile -t pineforge-data-server .
+```
+
+Override the image at build time for a rolling development server:
 
 ```bash
 docker build -f docker/server.Dockerfile \
   --build-arg PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:latest \
-  -t pineforge-data-server:latest .
+  -t pineforge-data-server:rolling .
 ```
 
-To build on 1.16.0, the default of `pineforge-data` 0.4.0, name that image and the
-hub commit that made it:
+To reproduce results made with 1.16.0, the default of `pineforge-data` 0.4.0,
+name that image and the hub commit that made it:
 
 ```bash
 docker build -f docker/server.Dockerfile \
@@ -101,12 +107,12 @@ elsewhere mount a disk folder yourself (`--mount type=volume,dst=/var/tmp`, or a
 `emptyDir` in Kubernetes). A container started without `--rm` leaves that volume
 behind when it is removed; `docker rm -v` takes it along.
 
-On one computer, reachable only from there, with the image built above:
+On one computer, reachable only from there, with the default image built above:
 
 ```bash
 docker run -d --read-only --tmpfs /tmp:exec --cap-drop ALL \
   --security-opt no-new-privileges -v pineforge-cache:/cache \
-  -p 127.0.0.1:8000:8000 pineforge-data-server:1.16.0
+  -p 127.0.0.1:8000:8000 pineforge-data-server
 ```
 
 `pineforge-backtest` then takes `--server-url http://127.0.0.1:8000`.

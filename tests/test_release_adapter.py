@@ -2013,6 +2013,26 @@ def assert_saved_recovery_verification_order(state):
     assert state["processes"] == []
 
 
+def test_tagged_source_in_a_shallow_checkout_without_tags(tmp_path, monkeypatch):
+    # What the report job has: main alone, one commit deep, no tags.
+    def run(directory, *args):
+        identity = ("-c", "user.name=test", "-c", "user.email=test@example.com")
+        return subprocess.check_output(["git", *identity, *args], cwd=directory, text=True).strip()
+
+    origin, checkout = tmp_path / "origin", tmp_path / "checkout"
+    origin.mkdir()
+    run(origin, "init", "--quiet", "--initial-branch=main")
+    run(origin, "commit", "--quiet", "--allow-empty", "--message=the release")
+    run(origin, "tag", "v0.4.0")
+    released = run(origin, "rev-parse", "HEAD")
+    run(origin, "commit", "--quiet", "--allow-empty", "--message=a later change")
+    run(tmp_path, "clone", "--quiet", "--depth=1", "--no-tags", origin.as_uri(), str(checkout))
+    assert run(checkout, "tag") == ""
+
+    monkeypatch.chdir(checkout)
+    assert publishing.tagged_source("v0.4.0") == released
+
+
 def test_recovery_saved_receipt_refuses_missing_installed_lock(saved_recovery_transport):
     state = saved_recovery_transport
     assert contract.verify_local(state["root"]) is None

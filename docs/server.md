@@ -101,6 +101,16 @@ elsewhere mount a disk folder yourself (`--mount type=volume,dst=/var/tmp`, or a
 `emptyDir` in Kubernetes). A container started without `--rm` leaves that volume
 behind when it is removed; `docker rm -v` takes it along.
 
+On one computer, reachable only from there, with the image built above:
+
+```bash
+docker run -d --read-only --tmpfs /tmp:exec --cap-drop ALL \
+  --security-opt no-new-privileges -v pineforge-cache:/cache \
+  -p 127.0.0.1:8000:8000 pineforge-data-server:1.16.0
+```
+
+`pineforge-backtest` then takes `--server-url http://127.0.0.1:8000`.
+
 ## Release provenance
 
 The server and local Docker runtime share the digest in

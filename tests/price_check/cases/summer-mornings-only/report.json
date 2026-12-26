@@ -1,0 +1,177 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "14 bars of 60 minutes, from 14 February 2025 14:30 to 26 November 2025 14:30 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 14,
+    "bar": "60",
+    "first": "2025-02-14T14:30:00Z",
+    "last": "2025-11-26T14:30:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 1,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "no_summer_time",
+      "grade": "wrong",
+      "count": 7,
+      "of": 14,
+      "no_rule": true,
+      "places": [
+        {
+          "line": 6,
+          "from": "2025-03-10T14:30:00Z",
+          "to": "2025-10-31T14:30:00Z",
+          "count": 7
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "The first bar of the day moves by an hour in spring and autumn: these times don't follow the market's summer time."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 64,
+      "of": 78,
+      "places": [
+        {
+          "line": 4,
+          "from": "2025-02-14T16:30:00Z",
+          "to": "2025-02-14T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 5,
+          "from": "2025-02-21T15:30:00Z",
+          "to": "2025-02-21T20:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 6,
+          "from": "2025-03-07T15:30:00Z",
+          "to": "2025-03-10T13:30:00Z",
+          "count": 7
+        },
+        {
+          "line": 7,
+          "from": "2025-03-10T15:30:00Z",
+          "to": "2025-03-11T13:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 8,
+          "from": "2025-03-11T15:30:00Z",
+          "to": "2025-03-13T13:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 9,
+          "from": "2025-03-13T15:30:00Z",
+          "to": "2025-03-19T13:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 11,
+          "from": "2025-03-19T16:30:00Z",
+          "to": "2025-04-01T13:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 12,
+          "from": "2025-04-01T15:30:00Z",
+          "to": "2025-10-31T13:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 13,
+          "from": "2025-10-31T15:30:00Z",
+          "to": "2025-10-31T19:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 14,
+          "from": "2025-11-03T15:30:00Z",
+          "to": "2025-11-03T20:30:00Z",
+          "count": 6
+        },
+        {
+          "line": 15,
+          "from": "2025-11-11T15:30:00Z",
+          "to": "2025-11-11T20:30:00Z",
+          "count": 6
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 7
+      },
+      "text": "Inside the trading hours 64 of 78 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "empty_days",
+      "grade": "look",
+      "count": 192,
+      "of": 204,
+      "places": [
+        {
+          "line": 4,
+          "from": "2025-02-17T14:30:00Z",
+          "to": "2025-02-20T20:30:00Z",
+          "count": 4
+        },
+        {
+          "line": 5,
+          "from": "2025-02-24T14:30:00Z",
+          "to": "2025-03-06T20:30:00Z",
+          "count": 9
+        },
+        {
+          "line": 8,
+          "from": "2025-03-12T13:30:00Z",
+          "to": "2025-03-12T19:30:00Z",
+          "count": 1
+        },
+        {
+          "line": 9,
+          "from": "2025-03-14T13:30:00Z",
+          "to": "2025-03-18T19:30:00Z",
+          "count": 3
+        },
+        {
+          "line": 11,
+          "from": "2025-03-20T13:30:00Z",
+          "to": "2025-03-31T19:30:00Z",
+          "count": 8
+        },
+        {
+          "line": 12,
+          "from": "2025-04-02T13:30:00Z",
+          "to": "2025-10-30T19:30:00Z",
+          "count": 152
+        },
+        {
+          "line": 14,
+          "from": "2025-11-04T14:30:00Z",
+          "to": "2025-11-10T20:30:00Z",
+          "count": 5
+        },
+        {
+          "line": 15,
+          "from": "2025-11-12T14:30:00Z",
+          "to": "2025-11-25T20:30:00Z",
+          "count": 10
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "On 192 trading days there is no bar at all: a day off or a hole."
+    }
+  ],
+  "not_checked": []
+}

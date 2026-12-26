@@ -1,0 +1,16 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "5 bars of 1 day, from 7 March 2025 00:00 to 11 March 2025 00:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 5, "bar": "D", "first": "2025-03-07T00:00:00Z", "last": "2025-03-11T00:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 1, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "day_unclear", "grade": "look", "count": 5, "of": 5,
+      "places": [{ "line": 2, "from": "2025-03-07T00:00:00Z", "to": "2025-03-11T00:00:00Z", "count": 5 }],
+      "more_places": 0, "values": {},
+      "text": "The file does not tell whether each day stands at its beginning or at its end. If it is the end, every bar here comes one day late."
+    }
+  ],
+  "not_checked": []
+}

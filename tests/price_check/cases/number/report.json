@@ -1,0 +1,25 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "6 bars of 60 minutes, from 3 March 2025 00:00 to 3 March 2025 05:00 UTC. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 6, "bar": "60", "first": "2025-03-03T00:00:00Z", "last": "2025-03-03T05:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.1, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "number",
+      "grade": "stop",
+      "count": 3,
+      "of": null,
+      "places": [
+        { "line": 8, "from": null, "to": null, "count": 1, "column": "high" },
+        { "line": 8, "from": null, "to": null, "count": 1, "column": "close" },
+        { "line": 9, "from": null, "to": null, "count": 1, "column": "volume" }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "3 cells that should hold a number don't.",
+      "engine": "line 8: not a number"
+    }
+  ],
+  "not_checked": []
+}

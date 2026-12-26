@@ -1,0 +1,13 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "26 bars of 1 day, from 1 January 2025 00:00 to 26 January 2025 00:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 26, "bar": "D", "first": "2025-01-01T00:00:00Z", "last": "2025-01-26T00:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 1, "session_holidays": null },
+  "findings": [{
+    "kind": "volume_unit", "grade": "look", "count": 1, "of": null,
+    "places": [{ "line": 18, "from": "2025-01-17T00:00:00Z", "to": "2025-01-26T00:00:00Z", "count": 10, "ratio": "100:1", "measured": 100 }],
+    "more_places": 0, "values": { "times": 100, "larger": "behind" },
+    "text": "From one day on the volume counts about 100 times as much as before and stays there: the file seems to be put together from two that count it in different units."
+  }],
+  "not_checked": []
+}

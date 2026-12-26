@@ -1,0 +1,30 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "No bar could be read. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 0, "bar": null, "first": null, "last": null, "volume": false },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "time_zone_letters",
+      "grade": "stop",
+      "count": 3,
+      "of": null,
+      "places": [{ "line": 2, "from": null, "to": null, "count": 3, "column": "time" }],
+      "more_places": 0,
+      "values": {},
+      "text": "3 times name their zone by letters that mean more than one zone. Write UTC, or an offset from it.",
+      "engine": "line 2: time is not a date with a time and an offset, such as 2024-01-02T09:30:00-05:00"
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": [
+        "bar_size_unclear", "bar_size_changes", "missing_bars", "empty_days", "long_gaps", "outside_hours", "odd_hour", "closing_times",
+        "other_time_zone", "no_summer_time", "zero_price", "jumps", "splits", "volume_unit", "still", "off_step", "no_volume", "zero_volume"
+      ],
+      "needs": ["readable_file"],
+      "text": "The bars themselves: none of them could be read."
+    }
+  ]
+}

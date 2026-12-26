@@ -1,0 +1,55 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "28 bars of 120 minutes, from 3 February 2025 09:30 to 11 February 2025 15:30 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": { "rows": 28, "bar": "120", "first": "2025-02-03T09:30:00Z", "last": "2025-02-11T15:30:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "other_time_zone",
+      "grade": "wrong",
+      "count": 28,
+      "of": 28,
+      "places": [{ "line": 2, "from": "2025-02-03T09:30:00Z", "to": "2025-02-11T15:30:00Z", "count": 28 }],
+      "more_places": 0,
+      "values": { "move_minutes": 300, "inside_now": 50, "inside_moved": 100, "openings_now": 0, "openings_moved": 28 },
+      "text": "0 of 28 bars open when the market does. 5 hours later all 28 would, and nothing would be missing."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 12,
+      "of": 26,
+      "places": [
+        { "line": 6, "from": "2025-02-03T17:30:00Z", "to": "2025-02-03T19:30:00Z", "count": 2 },
+        { "line": 10, "from": "2025-02-04T17:30:00Z", "to": "2025-02-04T19:30:00Z", "count": 2 },
+        { "line": 14, "from": "2025-02-05T17:30:00Z", "to": "2025-02-05T19:30:00Z", "count": 2 },
+        { "line": 18, "from": "2025-02-06T17:30:00Z", "to": "2025-02-06T19:30:00Z", "count": 2 },
+        { "line": 22, "from": "2025-02-07T17:30:00Z", "to": "2025-02-07T19:30:00Z", "count": 2 },
+        { "line": 26, "from": "2025-02-10T17:30:00Z", "to": "2025-02-10T19:30:00Z", "count": 2 }
+      ],
+      "more_places": 0,
+      "values": { "longest": 2 },
+      "text": "Inside the trading hours 12 of 26 bars aren't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 14,
+      "of": 28,
+      "places": [
+        { "line": 2, "from": "2025-02-03T09:30:00Z", "to": "2025-02-03T11:30:00Z", "count": 2 },
+        { "line": 6, "from": "2025-02-04T09:30:00Z", "to": "2025-02-04T11:30:00Z", "count": 2 },
+        { "line": 10, "from": "2025-02-05T09:30:00Z", "to": "2025-02-05T11:30:00Z", "count": 2 },
+        { "line": 14, "from": "2025-02-06T09:30:00Z", "to": "2025-02-06T11:30:00Z", "count": 2 },
+        { "line": 18, "from": "2025-02-07T09:30:00Z", "to": "2025-02-07T11:30:00Z", "count": 2 },
+        { "line": 22, "from": "2025-02-10T09:30:00Z", "to": "2025-02-10T11:30:00Z", "count": 2 },
+        { "line": 26, "from": "2025-02-11T09:30:00Z", "to": "2025-02-11T11:30:00Z", "count": 2 }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "14 of 28 bars open outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

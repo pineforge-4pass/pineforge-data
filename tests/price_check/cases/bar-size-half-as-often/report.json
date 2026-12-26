@@ -1,0 +1,26 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "7 bars, from 6 January 2025 00:00 to 6 January 2025 07:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 7, "bar": null, "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T07:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "bar_size_unclear",
+      "grade": "look",
+      "count": 7,
+      "of": 7,
+      "places": [{ "line": 2, "from": "2025-01-06T00:00:00Z", "to": "2025-01-06T07:00:00Z", "count": 7 }],
+      "more_places": 0,
+      "values": {},
+      "text": "The distances between the bars don't tell how long a bar is."
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": ["missing_bars", "closing_times"],
+      "needs": ["bar"],
+      "text": "Which bars are missing: the file doesn't show how long a bar is, and it wasn't given (bar)."
+    }
+  ]
+}

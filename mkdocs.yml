@@ -71,6 +71,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Getting started: getting-started.md
+  - Check a price file: price-check.md
   - Concepts:
       - Data model: data-model.md
       - Provider contract: provider-contract.md

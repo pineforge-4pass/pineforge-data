@@ -1,0 +1,64 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "6 bars of 240 minutes, from 10 January 2025 01:00 to 12 January 2025 21:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 6,
+    "bar": "240",
+    "first": "2025-01-10T01:00:00Z",
+    "last": "2025-01-12T21:00:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "1700-1700",
+    "mintick": 0.01,
+    "session_holidays": 2
+  },
+  "findings": [
+    {
+      "kind": "other_time_zone",
+      "grade": "wrong",
+      "count": 6,
+      "of": 6,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-10T01:00:00Z",
+          "to": "2025-01-12T21:00:00Z",
+          "count": 6
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "move_minutes": 60,
+        "inside_now": 100,
+        "inside_moved": 100,
+        "openings_now": 0,
+        "openings_moved": 6,
+        "either_way": true
+      },
+      "text": "0 of 6 bars open when the market does. One hour later all 6 would, and nothing would be missing. Or the clock is right, the bars are cut at full hours, and only 1 is missing. If so, say that the clock is right."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 1,
+      "of": 7,
+      "places": [
+        {
+          "line": 7,
+          "from": "2025-01-10T21:00:00Z",
+          "to": "2025-01-10T21:00:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 1 of 7 bars isn't there. Either nobody traded or the file has a hole."
+    }
+  ],
+  "not_checked": []
+}

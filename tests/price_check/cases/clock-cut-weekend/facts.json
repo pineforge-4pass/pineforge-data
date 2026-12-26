@@ -1,0 +1,9 @@
+{
+  "timezone": "America/New_York",
+  "session": "1700-1700",
+  "mintick": 0.01,
+  "session_holidays": [
+    20241225,
+    20250101
+  ]
+}

@@ -1,0 +1,386 @@
+"""Check a price file without changing it."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from itertools import chain
+from pathlib import Path
+from typing import BinaryIO, TextIO
+
+from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
+from ..price_check._bars import size_named
+from ..price_check.hours import is_timezone, read_session
+from ..price_check.names import PRICES, SPACE, Layout, chosen, plain
+from ..price_check.reader import _Reader
+from ..price_check.times import FileClock, TimeColumn, closing_length
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MILLISECOND = timedelta(milliseconds=1)
+_END = (datetime(2100, 1, 1, tzinfo=UTC) - _EPOCH) // _MILLISECOND
+# What a backtest reads from the same market file and a check has no use for.
+_OTHER_FACTS = frozenset((
+    "basecurrency", "country", "currency", "currency_rates", "description", "extended_hours",
+    "mincontract", "minmove", "pointvalue", "pricescale", "pro_name", "qty_step",
+    "regular_hours", "root", "series_origin_ms", "session_kind", "ticker", "tickerid", "type",
+    "variable_tick_size", "volumetype",
+))
+
+
+def _timestamp(text: str) -> int:
+    if re.fullmatch(r"[0-9]+", text):
+        if len(text) < 12:  # Seconds, or a date without its dashes; both would land in 1970.
+            raise argparse.ArgumentTypeError(
+                "milliseconds have 13 digits; for seconds add 000, or write a time such as "
+                "2025-01-01T00:00:00Z"
+            )
+        value = int(text)
+    else:
+        try:
+            stamp = datetime.fromisoformat(text)
+        except ValueError:
+            raise argparse.ArgumentTypeError("expected a zoned time or milliseconds") from None
+        if stamp.tzinfo is None:
+            raise argparse.ArgumentTypeError("include Z or a UTC offset with the time")
+        value = (stamp - _EPOCH) // _MILLISECOND
+    if not 0 <= value <= _END:
+        raise argparse.ArgumentTypeError("expected a time from 1970-01-01 to 2100-01-01 UTC")
+    return value
+
+
+def _mintick(text: str) -> float:
+    if not re.fullmatch(r"[+]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        raise argparse.ArgumentTypeError("expected a positive price step")
+    return float(text)
+
+
+def _holiday(value: object) -> int:
+    if not isinstance(value, int) or not 10_000_000 <= value <= 99_999_999:
+        raise ValueError("expected dates as YYYYMMDD numbers")
+    date.fromisoformat(str(value))
+    return value
+
+
+def _holidays(text: str) -> list[int]:
+    if not re.fullmatch(r"[0-9]{8}(?:,[0-9]{8})*", text):
+        raise argparse.ArgumentTypeError("expected YYYYMMDD dates separated by commas")
+    try:
+        return [_holiday(int(day)) for day in text.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected valid YYYYMMDD dates") from None
+
+
+def _scaled_step(value: Mapping[str, object]) -> float | None:
+    """The price step of a record that gives it as a scale, such as 25 / 100 for 0.25."""
+    scale, move = value.get("pricescale"), value.get("minmove")
+    if scale is None or move is None:
+        return None
+    for part in (scale, move):
+        if isinstance(part, bool) or not isinstance(part, int | float) or not 0 < part < 1e300:
+            raise ValueError("pricescale and minmove must be positive numbers")
+    assert isinstance(scale, int | float) and isinstance(move, int | float)
+    return move / scale
+
+
+def _market(value: Mapping[str, object]) -> Facts:
+    zone = value.get("timezone")
+    session = value.get("session")
+    tick = value.get("mintick")
+    days = value.get("session_holidays")
+    if zone is not None and (not isinstance(zone, str) or not is_timezone(zone.strip())):
+        raise ValueError("--timezone must name a known time zone")
+    if session is not None and (not isinstance(session, str) or not read_session(session)):
+        raise ValueError("--session must give valid trading hours")
+    if tick is not None and (
+        isinstance(tick, bool)
+        or not isinstance(tick, int | float)
+        or not 0 < tick <= sys.float_info.max
+    ):
+        raise ValueError("--mintick must be a positive finite number")
+    if tick is None:
+        tick = _scaled_step(value)
+    if value.get("variable_tick_size") is not None:
+        tick = None  # The step changes with the price, so one step alone would accuse right prices.
+    if days is not None:
+        if not isinstance(days, list):
+            raise ValueError("session_holidays must be a list of YYYYMMDD dates")
+        days = [_holiday(day) for day in days]
+    corrections = value.get("session_corrections")
+    changes: list[tuple[int, str]] = []
+    if corrections is not None:
+        if not isinstance(corrections, list):
+            raise ValueError("session_corrections must be a list of dates and hours")
+        for pair in corrections:
+            if not isinstance(pair, list) or len(pair) != 2:
+                raise ValueError("each session correction needs a date and hours")
+            day, replacement = pair
+            if not isinstance(replacement, str) or not read_session(replacement):
+                raise ValueError("each session correction needs valid hours")
+            changes.append((_holiday(day), replacement))
+    return {
+        "timezone": zone, "session": session, "mintick": tick, "session_holidays": days,
+        "session_corrections": changes,
+    }
+
+
+def _facts(args: argparse.Namespace) -> tuple[Facts, list[str], bool]:
+    """Market facts, the names that a check has no use for, and whether the step changes."""
+    fields = {
+        "timezone": args.timezone, "session": args.session, "mintick": args.mintick,
+        "session_holidays": args.holidays,
+    }
+    if args.facts is None:
+        return _market(fields), [], False
+    if any(field is not None for field in fields.values()):
+        raise ValueError("use --facts or individual market options, not both")
+    try:
+        value = json.loads(args.facts.read_bytes())
+        if isinstance(value, dict):
+            value = value.get("syminfo", value)
+        if not isinstance(value, dict):
+            raise ValueError("expected an object with market facts")
+        passed_over = sorted(value.keys() - Facts.__annotations__.keys() - _OTHER_FACTS)
+        return _market(value), passed_over, value.get("variable_tick_size") is not None
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValueError(f"--facts {args.facts}: {exc}") from None
+
+
+def _answers(args: argparse.Namespace) -> dict[str, object]:
+    told: dict[str, object] = {}
+    if args.clock is not None:
+        try:
+            FileClock(args.clock)
+        except ValueError:
+            raise ValueError("--clock must name a known clock") from None
+        told["clock"] = args.clock
+    if args.closing is not None:
+        try:
+            closing_length(args.closing)
+        except ValueError:
+            raise ValueError("--closing must give a valid bar size") from None
+        told["closing"] = args.closing
+    if args.day_first is not None:
+        told["day_first"] = args.day_first
+    if args.day_stamp is not None:
+        told["dayStamp"] = args.day_stamp
+    if args.decimal is not None:
+        told["decimal"] = {"comma": ",", "point": "."}.get(args.decimal, args.decimal)
+    columns: dict[str, str | int] = {}
+    for assignment in args.column:
+        role, _, name = assignment.partition("=")
+        if role not in ("date", "time", *PRICES, "volume") or not name.strip():
+            raise ValueError("--column expects a role and a column name or number, joined by =")
+        if role in columns:
+            raise ValueError(f"--column specifies {role} more than once")
+        if name.lstrip("+-").isdecimal():
+            if not re.fullmatch(r"[1-9][0-9]*", name):
+                raise ValueError("--column numbers start at 1")
+            columns[role] = int(name) - 1
+        else:
+            columns[role] = name
+    if columns:
+        told["columns"] = columns
+    return told
+
+
+def _answer_line(values: Values) -> str:
+    match values["ask"]:
+        case "clock":
+            return "Say it with --clock, for example --clock UTC or --clock America/New_York."
+        case "day_first":
+            return "Say it with --day-first or --month-first."
+        case "day_stamp":
+            return "Say it with --day-stamp beginning, --day-stamp end or --day-stamp unknown."
+        case "decimal":
+            return "Say it with --decimal comma or --decimal point."
+        case "column":
+            role, choices = values["role"], values["columns"]
+            if isinstance(choices, list):
+                options = " or ".join(f"--column {role}={number}" for number in choices)
+                return f"Say it with {options}."
+    return (
+        "Give the column numbers starting at 1, for example --column time=1 --column open=2 "
+        "--column high=3 --column low=4 --column close=5 --column volume=6. "
+        "If date and time stand in two columns, name both, as date and as time."
+    )
+
+
+def _hints(report: Report, args: argparse.Namespace) -> Iterator[str]:
+    """Name the option, or the way to write the file, that answers a finding."""
+    for finding in report["findings"]:
+        match finding["kind"]:
+            case "question":
+                yield _answer_line(finding["values"])
+            case "bar_size_unclear" if args.bar is None:
+                yield ("If you know how long a bar is, name it with --bar, "
+                       "for example --bar 240 for four hours.")
+            case "closing_times" if args.closing is None and report["data"]["bar"]:
+                yield ("If these are the times at which the bars end, read the file with "
+                       f"--closing {report['data']['bar']}.")
+            case "time_form":
+                yield ("Times can be written like 2025-03-03 09:30, 03/13/2025 09:30:00 or "
+                       "20250303 093000, or as seconds or milliseconds since 1970.")
+            case "not_text":
+                yield 'Save the file as UTF-8. In Excel that is the file type "CSV UTF-8".'
+
+
+class _Silent:
+    """An observer for a look at the columns alone."""
+
+    def row(self, bar: Row, /) -> None: ...
+    def fault(self, fault: Fault, /) -> None: ...
+    def read(self, bar: Row, /) -> None: ...
+
+
+def _first_look(
+    sample: bytes | str, facts: Facts, told: Mapping[str, object], bar: str | None,
+) -> tuple[Layout | None, TimeColumn | None]:
+    """Find the columns in the beginning of a file, and refuse a choice that isn't there."""
+    reader = _Reader(_Silent(), facts, told, 0, None, bar)
+    reader.run(sample)
+    layout, wanted = reader.layout, told.get("columns")
+    if layout is not None and isinstance(wanted, Mapping):
+        found = chosen(told, layout.names, layout.width)
+        for role, choice in wanted.items():
+            if role in found:
+                continue
+            shown = choice + 1 if isinstance(choice, int) else choice
+            columns = f"it has {layout.width} columns without names"
+            if layout.names:
+                columns = "its columns are " + ", ".join(
+                    f"{number} {name.strip(SPACE)}" for number, name in enumerate(layout.names, 1)
+                )
+            raise ValueError(f"--column {role}={shown}: the file has no such column; {columns}")
+    return layout, reader.column
+
+
+def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
+    """Show which columns were read unless their names already say so."""
+    places = {"time": column.index}
+    if column.other is not None:
+        places = {"date": column.index, "time": column.other}
+    places.update(layout.prices)
+    if layout.volume >= 0:
+        places["volume"] = layout.volume
+    if not layout.names:
+        words = ", ".join(f"{role} = {place + 1}" for role, place in places.items())
+        return f"The columns have no names. They were read like this: {words}."
+    titles = {role: layout.names[place].strip(SPACE) for role, place in places.items()}
+    dates = {"date", "time", "timestamp", "datetime"}
+    if all(plain(title) in (dates if role in dates else {role}) for role, title in titles.items()):
+        return None
+    words = ", ".join(f"{role} = {title}" for role, title in titles.items())
+    return f"The columns were read like this: {words}."
+
+
+def _say(text: str) -> None:
+    """Print a column's name in another form where the console can't write it."""
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
+@contextmanager
+def _source(path: str) -> Iterator[BinaryIO | TextIO]:
+    if path == "-":
+        yield getattr(sys.stdin, "buffer", sys.stdin)
+    else:
+        with Path(path).open("rb") as stream:
+            yield stream
+
+
+def _pieces(stream: BinaryIO | TextIO) -> Iterator[bytes | str]:
+    while piece := stream.read(65_536):
+        yield piece
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Describe the file, the market and the answers the reader can use."""
+    parser = argparse.ArgumentParser(
+        prog="pineforge-check", allow_abbrev=False,
+        description="Check a price file without changing it.",
+        epilog="Exit status: 0 for clean or look, 1 for stop or wrong, 2 for a command error.",
+    )
+    parser.add_argument("file", help="price file, or - for standard input")
+    parser.add_argument("--json", action="store_true", help="print the price-check/1 JSON report")
+    market = parser.add_argument_group("market facts")
+    market.add_argument("--facts", type=Path, help="read the market facts from a JSON file "
+                                                   "instead, such as a backtest's market.json")
+    market.add_argument("--timezone", help="time zone of the market")
+    market.add_argument("--session", help="trading hours and weekdays (1 is Sunday), such as "
+                                          "0930-1600:23456, or 24x7")
+    market.add_argument("--mintick", type=_mintick, help="smallest price step")
+    market.add_argument("--holidays", type=_holidays, help="YYYYMMDD dates separated by commas")
+    reader = parser.add_argument_group("how to read the file")
+    reader.add_argument("--bar", help="bar size in minutes, or with S, D, W or M for other units")
+    reader.add_argument("--clock", help="clock for times without a zone")
+    order = reader.add_mutually_exclusive_group()
+    order.add_argument("--day-first", action="store_true", default=None, help="day before month")
+    order.add_argument("--month-first", action="store_false", dest="day_first",
+                       help="month before day")
+    reader.add_argument("--day-stamp", choices=("beginning", "end", "unknown"),
+                        help="use beginning for the day starting at midnight, end for the previous "
+                             "calendar day, or unknown if unsure")
+    reader.add_argument("--decimal", choices=("comma", "point", ",", "."), metavar="SIGN",
+                        help="comma or point, the sign before the decimals")
+    reader.add_argument("--column", action="append", default=[], metavar="ROLE=COLUMN",
+                        help="match date, time, open, high, low, close or volume to a name or "
+                             "number (from 1); repeat for more columns")
+    reader.add_argument("--closing", help="bar size when times mark the end of each bar")
+    source = parser.add_argument_group("what is known about the download")
+    source.add_argument("--gaps", choices=("no-trade",), help="only bars without trades are absent")
+    source.add_argument("--prices", choices=("proven",), help="every price has been verified")
+    limit = "as Unix milliseconds or an ISO time with Z or a UTC offset"
+    source.add_argument("--asked-from", type=_timestamp, help=f"requested start {limit}")
+    source.add_argument("--asked-to", type=_timestamp, help=f"requested end (exclusive) {limit}")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Write the report, or the help when asked, to standard output and return the exit status."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    start, end = args.asked_from, args.asked_to
+    if start is not None and end is not None and start >= end:
+        parser.error("--asked-from must be earlier than --asked-to")
+    if args.bar is not None and size_named(args.bar) is None:
+        parser.error("--bar must give a valid bar size")
+    try:
+        facts, passed_over, steps_change = _facts(args)
+        told = _answers(args)
+        with _source(args.file) as stream:
+            pieces = _pieces(stream)
+            sample = next(pieces, b"")
+            layout, column = _first_look(sample, facts, told, args.bar)
+            report = check_file(
+                chain((sample,), pieces), facts=facts, told=told, bar=args.bar,
+                gaps="no_trade" if args.gaps else None, prices=args.prices,
+                asked={"from": start, "to": end} if start is not None or end is not None else None,
+            )
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if passed_over:
+        print(f"pineforge-check: passed over in {args.facts}: {', '.join(passed_over)}",
+              file=sys.stderr)
+    for item in report["not_checked"]:
+        if steps_change and item["kinds"] == ["off_step"]:
+            item["text"] = ("Whether the prices lie on the market's price steps: here the step "
+                            "changes with the price (variable_tick_size).")
+    if args.json:
+        print(json.dumps(report))
+    else:
+        print(report_text(report, told=told))
+        for hint in _hints(report, args):
+            print(hint)
+        asked = any(finding["kind"] == "question" for finding in report["findings"])
+        if layout and column and not asked and (line := _columns_line(layout, column)):
+            _say(line)
+    return int(report["verdict"] in ("stop", "wrong"))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

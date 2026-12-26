@@ -22,6 +22,7 @@ exchange / CSV / database
 | Goal | Guide |
 |---|---|
 | Install the package and run a first backtest | [Getting started](getting-started.md) |
+| Check a price file before a backtest | [Check a price file](price-check.md) |
 | Understand instruments, contracts, bars, trades, and macro vintages | [Data model](data-model.md) |
 | Choose a provider and open its API guide | [Provider catalog](providers.md) |
 | Configure local and remote raw-Pine backtests | [Backtesting](backtesting.md) |

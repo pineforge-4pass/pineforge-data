@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "34 bars of 60 minutes, from 6 January 2025 00:00 to 7 January 2025 09:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 34, "bar": "60", "first": "2025-01-06T00:00:00Z", "last": "2025-01-07T09:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "still",
+      "grade": "look",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 12, "from": "2025-01-06T10:00:00Z", "to": "2025-01-06T23:00:00Z", "count": 14 }],
+      "more_places": 0,
+      "values": { "longest": 14 },
+      "text": "In 1 stretch the price doesn't move at all, 14 bars at most."
+    }
+  ],
+  "not_checked": []
+}

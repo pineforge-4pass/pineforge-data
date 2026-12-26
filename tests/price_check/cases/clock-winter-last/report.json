@@ -1,0 +1,58 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "6 bars of 60 minutes, from 1 November 2024 15:30 to 4 November 2024 13:30 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 6,
+    "bar": "60",
+    "first": "2024-11-01T15:30:00Z",
+    "last": "2024-11-04T13:30:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "no_summer_time",
+      "grade": "wrong",
+      "count": 1,
+      "of": 6,
+      "places": [
+        {
+          "line": 7,
+          "from": "2024-11-04T13:30:00Z",
+          "to": "2024-11-04T13:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "openings_now": 5,
+        "openings_moved": 6
+      },
+      "text": "The first bar of the day moves by an hour in spring and autumn: these times don't follow the market's summer time. On 4 November 2024 the bar is an hour early; the rest opens with the market."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 1,
+      "of": 6,
+      "places": [
+        {
+          "line": 7,
+          "from": "2024-11-04T13:30:00Z",
+          "to": "2024-11-04T13:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "1 of 6 bars opens outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

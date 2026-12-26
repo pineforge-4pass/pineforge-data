@@ -1,0 +1,9 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "25 bars of 60 minutes, from 23 December 2024 14:30 to 27 December 2024 20:00 UTC. Nothing was found.",
+  "data": { "rows": 25, "bar": "60", "first": "2024-12-23T14:30:00Z", "last": "2024-12-27T20:00:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": 1 },
+  "findings": [],
+  "not_checked": []
+}

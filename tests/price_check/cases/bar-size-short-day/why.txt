@@ -1,0 +1,1 @@
+Four trading days of a US share in hours, cut at full hours, the first bar of each day stamped at the opening; the 24th of December closes at 13:00, the 25th has no trading. Distances: 60 x17, 30 x4, 1,110 x2 and one longer than a day. 1,110 is no multiple of 60 but stands far less than half as often: no question, nothing found.

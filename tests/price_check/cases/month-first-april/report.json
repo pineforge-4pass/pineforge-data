@@ -1,0 +1,40 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "2 bars of 1 month, from 3 March 2025 14:30 to 1 May 2025 13:30 UTC. The file can be run; 1 thing to look at.",
+  "data": {
+    "rows": 2,
+    "bar": "M",
+    "first": "2025-03-03T14:30:00Z",
+    "last": "2025-05-01T13:30:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 1,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 1,
+      "of": 3,
+      "places": [
+        {
+          "line": 3,
+          "from": "2025-04-01T13:30:00Z",
+          "to": "2025-04-01T13:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 1 of 3 bars isn't there. Either nobody traded or the file has a hole."
+    }
+  ],
+  "not_checked": []
+}

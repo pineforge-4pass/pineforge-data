@@ -20,9 +20,10 @@ classifiers = [
     "Programming Language :: Python :: 3.13",
     "Typing :: Typed",
 ]
-dependencies = []
+dependencies = ['tzdata; sys_platform == "win32"']
 
 [project.scripts]
+pineforge-check = "pineforge_data.cli.check:main"
 pineforge-backtest = "pineforge_data.cli.backtest:main"
 pineforge-backtest-server = "pineforge_data.server:main"
 

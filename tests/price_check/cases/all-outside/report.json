@@ -1,0 +1,9 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "2 bars of 60 minutes, from 6 January 2025 17:00 to 6 January 2025 18:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 2, "bar": "60", "first": "2025-01-06T17:00:00Z", "last": "2025-01-06T18:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "0900-1300", "mintick": 1, "session_holidays": null },
+  "findings": [{ "kind": "outside_hours", "grade": "look", "count": 2, "of": 2,
+    "places": [{ "line": 2, "from": "2025-01-06T17:00:00Z", "to": "2025-01-06T18:00:00Z", "count": 2 }],
+    "more_places": 0, "values": {}, "text": "2 of 2 bars open outside the trading hours." }], "not_checked": []
+}

@@ -1,0 +1,80 @@
+{
+  "report": "price-check/1",
+  "verdict": "wrong",
+  "summary": "6 bars of 30 minutes, from 6 January 2025 20:00 to 7 January 2025 16:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": {
+    "rows": 6,
+    "bar": "30",
+    "first": "2025-01-06T20:00:00Z",
+    "last": "2025-01-07T16:00:00Z",
+    "volume": true
+  },
+  "facts": {
+    "timezone": "America/New_York",
+    "session": "0930-1600",
+    "mintick": 0.01,
+    "session_holidays": null
+  },
+  "findings": [
+    {
+      "kind": "closing_times",
+      "grade": "wrong",
+      "count": 6,
+      "of": 6,
+      "places": [
+        {
+          "line": 2,
+          "from": "2025-01-06T20:00:00Z",
+          "to": "2025-01-07T16:00:00Z",
+          "count": 6
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "inside_now": 83.3,
+        "inside_moved": 100,
+        "openings_now": 5,
+        "openings_moved": 6,
+        "either_way": true
+      },
+      "text": "The times look like those at which the bars end: one bar earlier 100 percent of the bars would lie inside the hours, now 83.3 percent do. Or the clock is right, and the last bar of each day is from after the close. If so, say that the clock is right."
+    },
+    {
+      "kind": "missing_bars",
+      "grade": "look",
+      "count": 1,
+      "of": 6,
+      "places": [
+        {
+          "line": 5,
+          "from": "2025-01-07T14:30:00Z",
+          "to": "2025-01-07T14:30:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {
+        "longest": 1
+      },
+      "text": "Inside the trading hours 1 of 6 bars isn't there. Either nobody traded or the file has a hole."
+    },
+    {
+      "kind": "outside_hours",
+      "grade": "look",
+      "count": 1,
+      "of": 6,
+      "places": [
+        {
+          "line": 4,
+          "from": "2025-01-06T21:00:00Z",
+          "to": "2025-01-06T21:00:00Z",
+          "count": 1
+        }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "1 of 6 bars opens outside the trading hours."
+    }
+  ],
+  "not_checked": []
+}

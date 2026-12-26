@@ -1,0 +1,22 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "20 bars of 1 day, from 6 January 2025 08:00 to 31 January 2025 08:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 20, "bar": "D", "first": "2025-01-06T08:00:00Z", "last": "2025-01-31T08:00:00Z", "volume": true },
+  "facts": { "timezone": "Europe/London", "session": "0800-1630", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "splits",
+      "grade": "look",
+      "count": 1,
+      "of": null,
+      "places": [
+        { "line": 12, "from": "2025-01-20T08:00:00Z", "to": "2025-01-20T08:00:00Z", "count": 1, "percent": 9900, "ratio": "1:100" }
+      ],
+      "more_places": 0,
+      "values": {},
+      "text": "In 1 place the price changes by a whole ratio from one bar to the next and stays there, as after a split."
+    }
+  ],
+  "not_checked": []
+}

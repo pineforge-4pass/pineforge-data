@@ -1,0 +1,20 @@
+{
+  "report": "price-check/1",
+  "verdict": "stop",
+  "summary": "4 bars of 60 minutes, from 9 March 2025 05:00 to 9 March 2025 08:00 UTC. The file can't be run as it is: 1 thing has to be repaired first.",
+  "data": { "rows": 4, "bar": "60", "first": "2025-03-09T05:00:00Z", "last": "2025-03-09T08:00:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "24x7", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "time_skipped",
+      "grade": "stop",
+      "count": 1,
+      "of": null,
+      "places": [{ "line": 4, "from": null, "to": null, "count": 1, "column": "time" }],
+      "more_places": 0,
+      "values": {},
+      "text": "1 time doesn't exist on the clock that was given, because it skips an hour there: the file most likely follows another clock."
+    }
+  ],
+  "not_checked": []
+}

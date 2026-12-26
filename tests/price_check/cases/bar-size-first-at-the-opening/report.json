@@ -1,0 +1,26 @@
+{
+  "report": "price-check/1",
+  "verdict": "look",
+  "summary": "30 bars, from 3 February 2025 14:30 to 14 February 2025 20:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 30, "bar": null, "first": "2025-02-03T14:30:00Z", "last": "2025-02-14T20:00:00Z", "volume": true },
+  "facts": { "timezone": "America/New_York", "session": "0930-1600", "mintick": 0.01, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "bar_size_unclear",
+      "grade": "look",
+      "count": 30,
+      "of": 30,
+      "places": [{ "line": 2, "from": "2025-02-03T14:30:00Z", "to": "2025-02-14T20:00:00Z", "count": 30 }],
+      "more_places": 0,
+      "values": {},
+      "text": "The distances between the bars don't tell how long a bar is."
+    }
+  ],
+  "not_checked": [
+    {
+      "kinds": ["missing_bars", "closing_times"],
+      "needs": ["bar"],
+      "text": "Which bars are missing: the file doesn't show how long a bar is, and it wasn't given (bar)."
+    }
+  ]
+}

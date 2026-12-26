@@ -1,0 +1,13 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "40 bars of 720 minutes, from 1 January 2025 00:00 to 20 January 2025 12:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 40, "bar": "720", "first": "2025-01-01T00:00:00Z", "last": "2025-01-20T12:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": 1, "session_holidays": null },
+  "findings": [{
+    "kind": "volume_unit", "grade": "look", "count": 1, "of": null,
+    "places": [{ "line": 22, "from": "2025-01-11T00:00:00Z", "to": "2025-01-20T12:00:00Z", "count": 20, "ratio": "20:1", "measured": 20 }],
+    "more_places": 0, "values": { "times": 20, "larger": "behind" },
+    "text": "From one day on the volume counts about 20 times as much as before and stays there: the file seems to be put together from two that count it in different units."
+  }],
+  "not_checked": []
+}

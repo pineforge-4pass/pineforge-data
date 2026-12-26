@@ -1,72 +1,75 @@
 """Provider-neutral market and macro data contracts for PineForge."""
 
-from .backtest import (
-    BacktestOptions,
-    BacktestReport,
-    EngineBacktestError,
-    MagnifierDistribution,
-    PineForgeBacktestRunner,
-)
-from .compile_cache import CompileCache
-from .coverage import IncompleteBarsWarning
-from .docker_runtime import (
-    DockerBacktestRuntime,
-    DockerExecutionError,
-    DockerPrerequisiteError,
-)
-from .engine import EngineStreamSink, PfBar, PfTradeTick, pack_bars, pack_trade_ticks
-from .errors import EngineStreamError
-from .models import (
-    AssetClass,
-    Bar,
-    ContractSpec,
-    Instrument,
-    MacroObservation,
-    MarketListing,
-    MarketType,
-    OptionType,
-    TradeTick,
-)
-from .providers import (
-    BarColumnMapping,
-    CcxtCapabilityError,
-    CcxtDataError,
-    CcxtDependencyError,
-    CcxtError,
-    CcxtProvider,
-    CsvBarProvider,
-    FxMacroDataAccessWarning,
-    FxMacroDataDataError,
-    FxMacroDataError,
-    FxMacroDataHTTPError,
-    FxMacroDataProvider,
-    FxMacroDataResponse,
-    FxMacroDataTransport,
-    HistoricalBarProvider,
-    LiveTradeProvider,
-    MacroDataProvider,
-    MarketCatalogProvider,
-    MarketDataProvider,
-    MarketNotFoundError,
-    ProviderFactory,
-    ProviderNotFoundError,
-    ProviderRegistry,
-    ProviderRegistryError,
-    SchemaMappingError,
-    SourceColumn,
-    SqlAlchemyBarProvider,
-    SqlAlchemyDependencyError,
-    SqliteBarProvider,
-    TabularBarProvider,
-    TabularDataError,
-    TabularSchema,
-    TimestampUnit,
-    create_provider,
-    default_registry,
-)
-from .release_contract import DEFAULT_RELEASE_IMAGE, ReleaseContractError
-from .requests import BarRequest, MacroRequest, MarketQuery, TradeSubscription
-from .server_client import BacktestServerError, FastApiBacktestClient
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+
+if _TYPE_CHECKING:
+    from .backtest import (
+        BacktestOptions,
+        BacktestReport,
+        EngineBacktestError,
+        MagnifierDistribution,
+        PineForgeBacktestRunner,
+    )
+    from .compile_cache import CompileCache
+    from .coverage import IncompleteBarsWarning
+    from .docker_runtime import (
+        DockerBacktestRuntime,
+        DockerExecutionError,
+        DockerPrerequisiteError,
+    )
+    from .engine import EngineStreamSink, PfBar, PfTradeTick, pack_bars, pack_trade_ticks
+    from .errors import EngineStreamError
+    from .models import (
+        AssetClass,
+        Bar,
+        ContractSpec,
+        Instrument,
+        MacroObservation,
+        MarketListing,
+        MarketType,
+        OptionType,
+        TradeTick,
+    )
+    from .providers import (
+        BarColumnMapping,
+        CcxtCapabilityError,
+        CcxtDataError,
+        CcxtDependencyError,
+        CcxtError,
+        CcxtProvider,
+        CsvBarProvider,
+        FxMacroDataAccessWarning,
+        FxMacroDataDataError,
+        FxMacroDataError,
+        FxMacroDataHTTPError,
+        FxMacroDataProvider,
+        FxMacroDataResponse,
+        FxMacroDataTransport,
+        HistoricalBarProvider,
+        LiveTradeProvider,
+        MacroDataProvider,
+        MarketCatalogProvider,
+        MarketDataProvider,
+        MarketNotFoundError,
+        ProviderFactory,
+        ProviderNotFoundError,
+        ProviderRegistry,
+        ProviderRegistryError,
+        SchemaMappingError,
+        SourceColumn,
+        SqlAlchemyBarProvider,
+        SqlAlchemyDependencyError,
+        SqliteBarProvider,
+        TabularBarProvider,
+        TabularDataError,
+        TabularSchema,
+        TimestampUnit,
+        create_provider,
+        default_registry,
+    )
+    from .release_contract import DEFAULT_RELEASE_IMAGE, ReleaseContractError
+    from .requests import BarRequest, MacroRequest, MarketQuery, TradeSubscription
+    from .server_client import BacktestServerError, FastApiBacktestClient
 
 __all__ = [
     "DEFAULT_RELEASE_IMAGE",
@@ -138,3 +141,91 @@ __all__ = [
     "pack_bars",
     "pack_trade_ticks",
 ]
+
+if not _TYPE_CHECKING:
+    from importlib import import_module as _import_module
+
+    _SOURCES = {
+        "DEFAULT_RELEASE_IMAGE": "release_contract",
+        "AssetClass": "models",
+        "BacktestOptions": "backtest",
+        "BacktestReport": "backtest",
+        "BacktestServerError": "server_client",
+        "Bar": "models",
+        "BarColumnMapping": "providers",
+        "BarRequest": "requests",
+        "CcxtCapabilityError": "providers",
+        "CcxtDataError": "providers",
+        "CcxtDependencyError": "providers",
+        "CcxtError": "providers",
+        "CcxtProvider": "providers",
+        "CompileCache": "compile_cache",
+        "ContractSpec": "models",
+        "CsvBarProvider": "providers",
+        "DockerBacktestRuntime": "docker_runtime",
+        "DockerExecutionError": "docker_runtime",
+        "DockerPrerequisiteError": "docker_runtime",
+        "EngineBacktestError": "backtest",
+        "EngineStreamError": "errors",
+        "EngineStreamSink": "engine",
+        "FastApiBacktestClient": "server_client",
+        "FxMacroDataAccessWarning": "providers",
+        "FxMacroDataDataError": "providers",
+        "FxMacroDataError": "providers",
+        "FxMacroDataHTTPError": "providers",
+        "FxMacroDataProvider": "providers",
+        "FxMacroDataResponse": "providers",
+        "FxMacroDataTransport": "providers",
+        "HistoricalBarProvider": "providers",
+        "IncompleteBarsWarning": "coverage",
+        "Instrument": "models",
+        "LiveTradeProvider": "providers",
+        "MacroDataProvider": "providers",
+        "MacroObservation": "models",
+        "MacroRequest": "requests",
+        "MagnifierDistribution": "backtest",
+        "MarketCatalogProvider": "providers",
+        "MarketDataProvider": "providers",
+        "MarketListing": "models",
+        "MarketNotFoundError": "providers",
+        "MarketQuery": "requests",
+        "MarketType": "models",
+        "OptionType": "models",
+        "PfBar": "engine",
+        "PfTradeTick": "engine",
+        "PineForgeBacktestRunner": "backtest",
+        "ProviderFactory": "providers",
+        "ProviderNotFoundError": "providers",
+        "ProviderRegistry": "providers",
+        "ProviderRegistryError": "providers",
+        "ReleaseContractError": "release_contract",
+        "SchemaMappingError": "providers",
+        "SourceColumn": "providers",
+        "SqlAlchemyBarProvider": "providers",
+        "SqlAlchemyDependencyError": "providers",
+        "SqliteBarProvider": "providers",
+        "TabularBarProvider": "providers",
+        "TabularDataError": "providers",
+        "TabularSchema": "providers",
+        "TimestampUnit": "providers",
+        "TradeSubscription": "requests",
+        "TradeTick": "models",
+        "create_provider": "providers",
+        "default_registry": "providers",
+        "pack_bars": "engine",
+        "pack_trade_ticks": "engine",
+    }
+
+    def __getattr__(name: str) -> object:
+        """Load only the requested export, leaving native ABI checks to native callers."""
+        source = _SOURCES.get(name)
+        if source is None:
+            if name in _SOURCES.values():
+                return _import_module(f".{name}", __name__)
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(_import_module(f".{source}", __name__), name)
+        globals()[name] = value
+        return value
+
+    def __dir__() -> list[str]:
+        return sorted(set(globals()).union(__all__, _SOURCES.values()))

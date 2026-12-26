@@ -1,0 +1,16 @@
+{
+  "report": "price-check/1",
+  "verdict": "clean",
+  "summary": "5 bars of 1 day, from 3 March 2025 09:00 to 7 March 2025 09:00 UTC. Nothing was found that needs a look; 1 note.",
+  "data": { "rows": 5, "bar": "D", "first": "2025-03-03T09:00:00Z", "last": "2025-03-07T09:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "0900-1600", "mintick": 1, "session_holidays": null },
+  "findings": [
+    {
+      "kind": "days_moved", "grade": "note", "count": 5, "of": 5,
+      "places": [{ "line": 2, "from": "2025-03-03T09:00:00Z", "to": "2025-03-07T09:00:00Z", "count": 5 }],
+      "more_places": 0, "values": { "stand": "day_before" },
+      "text": "The days in the file stand on the day before the one they describe. Each bar was moved to the opening of its day."
+    }
+  ],
+  "not_checked": []
+}

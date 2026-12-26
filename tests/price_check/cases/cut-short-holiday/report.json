@@ -1,0 +1,13 @@
+{
+  "report": "price-check/1", "verdict": "wrong",
+  "summary": "2 bars of 60 minutes, from 6 January 2025 09:00 to 6 January 2025 10:00 UTC. The file can be run, but its results would most likely be false: 1 thing is wrong.",
+  "data": { "rows": 2, "bar": "60", "first": "2025-01-06T09:00:00Z", "last": "2025-01-06T10:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "0900-1100", "mintick": 1, "session_holidays": 1 },
+  "findings": [{
+    "kind": "cut_short", "grade": "wrong", "count": 3, "of": null,
+    "places": [{ "line": 2, "from": "2025-01-02T09:00:00Z", "to": "2025-01-03T09:00:00Z", "count": 3 }],
+    "more_places": 0, "values": { "bars": 3, "side": "beginning" },
+    "text": "The file begins 3 bars after the time that was asked for."
+  }],
+  "not_checked": []
+}

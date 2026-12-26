@@ -1,0 +1,10 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "9 bars of 60 minutes, from 6 January 2025 00:00 to 6 January 2025 08:00 UTC. The file can be run; 1 thing to look at.",
+  "data": { "rows": 9, "bar": "60", "first": "2025-01-06T00:00:00Z", "last": "2025-01-06T08:00:00Z", "volume": true },
+  "facts": { "timezone": "Etc/UTC", "session": "24x7", "mintick": null, "session_holidays": null },
+  "findings": [{ "kind": "splits", "grade": "look", "count": 1, "of": null,
+    "places": [{ "line": 6, "from": "2025-01-06T04:00:00Z", "to": "2025-01-06T04:00:00Z", "count": 1, "percent": -87.5, "ratio": "8:1" }],
+    "more_places": 0, "values": { "decimals": 5 }, "text": "In 1 place the price changes by a whole ratio from one bar to the next and stays there, as after a split." }],
+  "not_checked": [{ "kinds": ["off_step"], "needs": ["mintick"], "text": "Whether the prices lie on the market's price step: the price step (mintick) wasn't given." }]
+}

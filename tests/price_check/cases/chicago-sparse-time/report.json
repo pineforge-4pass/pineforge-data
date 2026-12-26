@@ -1,0 +1,17 @@
+{
+  "report": "price-check/1", "verdict": "look",
+  "summary": "2 bars, from 6 January 2025 22:00 to 8 January 2025 22:00 UTC. The file can be run; 3 things to look at.",
+  "data": { "rows": 2, "bar": null, "first": "2025-01-06T22:00:00Z", "last": "2025-01-08T22:00:00Z", "volume": true },
+  "facts": { "timezone": "America/Chicago", "session": "1700-1600", "mintick": 1, "session_holidays": null },
+  "findings": [
+    { "kind": "bar_size_unclear", "grade": "look", "count": 2, "of": 2,
+      "places": [{ "line": 2, "from": "2025-01-06T22:00:00Z", "to": "2025-01-08T22:00:00Z", "count": 2 }],
+      "more_places": 0, "values": {}, "text": "The distances between the bars don't tell how long a bar is." },
+    { "kind": "empty_days", "grade": "look", "count": 2, "of": 2,
+      "places": [{ "line": 3, "from": "2025-01-06T23:00:00Z", "to": "2025-01-07T23:00:00Z", "count": 2 }],
+      "more_places": 0, "values": {}, "text": "On 2 trading days there is no bar at all: a day off or a hole." },
+    { "kind": "outside_hours", "grade": "look", "count": 2, "of": 2,
+      "places": [{ "line": 2, "from": "2025-01-06T22:00:00Z", "to": "2025-01-08T22:00:00Z", "count": 2 }],
+      "more_places": 0, "values": {}, "text": "2 of 2 bars open outside the trading hours." }
+  ], "not_checked": [{ "kinds": ["missing_bars", "closing_times"], "needs": ["bar"], "text": "Which bars are missing: the file doesn't show how long a bar is, and it wasn't given (bar)." }]
+}

@@ -107,6 +107,7 @@ pineforge-backtest \
 ```
 
 The first run pulls the exact release and digest in `DEFAULT_RELEASE_IMAGE`.
+Each report names the release that it ran with, as `runtime.release_version`.
 The runtime and server defaults advance together through a tested release PR;
 the [release guide](docs/releasing.md) describes the automated gates.
 Results can differ between releases, notably for scripts

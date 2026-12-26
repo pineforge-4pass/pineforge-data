@@ -76,8 +76,9 @@ class BacktestReport:
     Each trade's ``max_runup`` and ``max_drawdown`` are the whole-trade favorable
     and adverse excursions in account currency, net of entry fees. A trade whose
     ``open_at_end`` is true closes a position that was still open after the final
-    bar, at that bar's close rounded to the tick size, without slippage;
-    ``summary["total_trades"]`` counts it.
+    bar, at that bar's close rounded to the tick size, without slippage.
+    ``summary["total_trades"]`` counts as the release's own report does: up to
+    release 1.16.0 with such a trade, from 2.0.0 on closed trades alone.
     """
 
     summary: Mapping[str, JsonValue]
@@ -512,7 +513,9 @@ class PineForgeBacktestRunner:
 
     def _copy_report(self, report: _PfReport) -> BacktestReport:
         summary: dict[str, JsonValue] = {
-            "total_trades": report.total_trades,
+            # The release's report agrees with this statistic in every version. The report
+            # structure's own total_trades is the number of rows, open trades among them.
+            "total_trades": report.metrics.all.num_trades,
             "net_profit": _json_number(report.net_profit),
             "input_bars_processed": report.input_bars_processed,
             "script_bars_processed": report.script_bars_processed,

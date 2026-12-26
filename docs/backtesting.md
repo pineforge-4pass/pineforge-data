@@ -149,8 +149,11 @@ same inputs. To reproduce results made with it, pin it by digest:
 ```
 
 Results can differ between releases: the README quick start reports 89 trades
-on 1.0.0 and 88 on 0.1.12. The first 88 are the same trades; 1.0.0 adds the
-close of the position still open after the last bar, marked `open_at_end`.
+on 1.0.0 and 1.16.0, and 88 on 0.1.12 and 2.0.2. Releases 1.0.0 to 1.16.0 count
+a position that is still open after the last bar as a trade, with its result in
+the net profit. From 2.0.0 on `total_trades` counts closed trades alone, and the
+net profit has nothing of the open position but the entry fee already paid. The
+position still stands in `trades`, marked `open_at_end`.
 
 Order sizes differ too when a script omits `initial_capital`,
 `default_qty_type` or `default_qty_value`. Codegen 1.0 gives them TradingView's

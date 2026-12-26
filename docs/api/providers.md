@@ -36,6 +36,8 @@
 
 ::: pineforge_data.providers.ccxt.CcxtProvider
 
+::: pineforge_data.coverage.IncompleteBarsWarning
+
 ::: pineforge_data.providers.local.CsvBarProvider
 
 ::: pineforge_data.providers.local.SqliteBarProvider

@@ -98,13 +98,41 @@ Historical behavior:
 
 - requires the exchange's unified `fetchOHLCV` capability;
 - translates the requested timeframe with the exchange parser;
-- paginates by timestamp up to the requested limit;
+- paginates by timestamp up to the requested end or limit;
+- goes on behind an empty answer: some exchanges send no candle for a minute
+  without a trade, so a quiet market looks as if it had ended;
 - deduplicates repeated candle timestamps;
 - sorts bars in ascending order;
 - includes only timestamps in `[start_ms, end_ms)`;
 - excludes a candle whose close time is later than the observation time.
 
 Exchange gaps remain gaps. PineForge Data does not synthesize missing candles.
+
+The start may lie before the first day of a market. Until the first candle
+appears, that costs one question for every stretch that the exchange looks at.
+At Coinbase that is 300 candles, so a year of one-minute candles takes about
+1,750 questions.
+
+### When a long stretch stays empty
+
+If no bars came for a long stretch at the beginning or the end of the request,
+`fetch_bars()` warns with `IncompleteBarsWarning`. The text names the stretch,
+how many bars came, the first and the last one, and the longest gap between two
+of them. The market may be younger than the start or closed by now, or the
+exchange keeps no older candles. Kraken, for example, serves only its most
+recent 720 candles per timeframe.
+
+An ordinary pause gives no warning. The empty stretch has to be more than twice
+as long as the longest gap between two bars, longer than three bars, and longer
+than an hour.
+
+### What the volume counts
+
+`Instrument.volume_unit` is `base` where one unit is one coin: for spot
+markets, and for linear contracts of Binance, Bybit, and OKX, whose bars were
+compared with the exchanges' own answers. Public trades of these contracts are
+turned into coins too, with the contract size of the listing. For contracts
+elsewhere it is `unknown`.
 
 ## Stream public trades
 
@@ -185,6 +213,6 @@ Python class when endpoint-specific parameters or polling controls are needed.
 | `MarketNotFoundError` | the exact unified symbol is absent |
 
 Public trades currently use REST polling, not CCXT Pro WebSockets. Availability,
-history depth, pagination semantics, and rate limits still depend on the
-selected exchange. For example, Kraken serves only its most recent 720 candles
-per timeframe, so an older 15-minute window returns no bars.
+history depth, and rate limits still depend on the selected exchange.
+`IncompleteBarsWarning` (see above) is a warning, not an error: the bars that
+came are returned.

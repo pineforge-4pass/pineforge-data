@@ -5,8 +5,6 @@
 [![CI](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml/badge.svg)](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://pineforge-4pass.github.io/pineforge-data/)
 
-> **Known fault, fix due on Monday, 28 December 2026:** a download from a market with long pauses can end too early without saying so. Compare its last bar with the end that you asked for; [#210](https://github.com/pineforge-4pass/pineforge-data/issues/210) names the markets and shows how to get all bars until then.
-
 Fetch normalized market data and run raw PineScript strategies through
 PineForge.
 

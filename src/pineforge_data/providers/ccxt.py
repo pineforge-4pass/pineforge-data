@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
+from decimal import Decimal
 from importlib import import_module
 from math import isfinite
 from typing import Protocol, cast
 
+from ..coverage import IncompleteBarsWarning, bar_coverage
 from ..models import (
     AssetClass,
     Bar,
@@ -141,6 +144,10 @@ _CCXT_MARKET_TYPES = {
     "option": MarketType.OPTION,
 }
 _CONTRACT_MARKET_TYPES = {MarketType.SWAP, MarketType.FUTURE, MarketType.OPTION}
+# No exchange in CCXT's table of features gives fewer bars than this for one question.
+_SMALLEST_PAGE = 100
+# The bars of linear contracts were compared with these exchanges' own: the volume counts coins.
+_COIN_VOLUME_EXCHANGES = frozenset({"binance", "bybit", "okx"})
 
 
 class CcxtProvider:
@@ -232,11 +239,14 @@ class CcxtProvider:
             except ValueError as exc:
                 raise CcxtDataError(f"invalid contract metadata for {symbol}: {exc}") from exc
 
+        counts_coins = contract is None or (
+            contract.linear is True and self.exchange_id in _COIN_VOLUME_EXCHANGES
+        )
         return MarketListing(
             instrument=Instrument(
                 symbol=symbol,
                 venue=self.venue,
-                volume_unit="contracts" if is_contract else "base",
+                volume_unit="base" if counts_coins else "unknown",
                 asset_class=AssetClass.CRYPTO,
                 market_type=market_type,
                 base=_optional_text(raw.get("base"), "market.base"),
@@ -296,11 +306,17 @@ class CcxtProvider:
         observed_at_ms = min(request.end_ms, self._exchange.milliseconds())
         cursor = request.start_ms
         by_timestamp: dict[int, Bar] = {}
-        while cursor < request.end_ms:
+        in_a_pause = False
+        while cursor < observed_at_ms:
             remaining = None if request.limit is None else request.limit - len(by_timestamp)
             if remaining is not None and remaining <= 0:
                 break
-            batch_limit = self.page_limit if remaining is None else min(self.page_limit, remaining)
+            if in_a_pause:
+                batch_limit = max(self.page_limit, 2)
+            elif remaining is None:
+                batch_limit = self.page_limit
+            else:
+                batch_limit = min(self.page_limit, remaining)
             raw_bars = await self._exchange.fetch_ohlcv(
                 request.instrument.symbol,
                 request.timeframe,
@@ -308,26 +324,58 @@ class CcxtProvider:
                 batch_limit,
                 self.ohlcv_params,
             )
-            if not raw_bars:
-                break
 
-            max_timestamp = cursor - 1
-            for raw in raw_bars:
+            newest_ms = -1
+            for raw in raw_bars or ():
                 bar = self._normalize_bar(raw, request)
-                max_timestamp = max(max_timestamp, bar.timestamp_ms)
+                newest_ms = max(newest_ms, bar.timestamp_ms)
                 if (
                     request.start_ms <= bar.timestamp_ms < request.end_ms
                     and bar.timestamp_ms + timeframe_ms <= observed_at_ms
                 ):
                     by_timestamp[bar.timestamp_ms] = bar
 
-            next_cursor = max_timestamp + 1
-            if next_cursor <= cursor:
-                break
-            cursor = next_cursor
+            # Nothing at or behind the cursor is no end: the market may pause or begin later.
+            in_a_pause = newest_ms < cursor
+            if in_a_pause:
+                # The last bar that the exchange has looked at begins one bar less behind the
+                # cursor. So a question for a single bar leads nowhere; the next one is larger.
+                looked_at = self._bars_looked_at(request.instrument.symbol, batch_limit)
+                cursor += (looked_at - 1) * timeframe_ms
+            else:
+                cursor = newest_ms + 1
 
-        bars = sorted(by_timestamp.values(), key=lambda bar: bar.timestamp_ms)
-        return bars if request.limit is None else bars[: request.limit]
+        bars = sorted(by_timestamp.values(), key=lambda bar: bar.timestamp_ms)[: request.limit]
+        coverage = bar_coverage(
+            bars,
+            timeframe_ms=timeframe_ms,
+            start_ms=request.start_ms,
+            end_ms=observed_at_ms,
+            cut_by_limit=len(bars) == request.limit,
+        )
+        if coverage.warning:
+            warnings.warn(
+                IncompleteBarsWarning(
+                    f"{self.name} {request.instrument.symbol} {request.timeframe}: "
+                    f"{coverage.warning}"
+                ),
+                stacklevel=2,
+            )
+        return bars
+
+    def _bars_looked_at(self, symbol: str, asked: int) -> int:
+        """Return for how many bars an empty answer speaks.
+
+        Many exchanges look at a stretch of fixed length and answer with the bars in it, even when
+        there are none. CCXT's own table names that length. Where it doesn't, and where the
+        caller's own parameters may lead to another endpoint, the smallest number in it holds.
+        """
+
+        known: object = None
+        feature_value = getattr(self._exchange, "feature_value", None)
+        if callable(feature_value) and not self.ohlcv_params:
+            known = feature_value(symbol, "fetchOHLCV", "limit")
+        return min(asked, known if isinstance(known, int) and known > 1 else _SMALLEST_PAGE)
 
     def _trade_key(self, raw: Mapping[str, object], tick: TradeTick) -> tuple[object, ...]:
         trade_id = raw.get("id")
@@ -341,12 +389,21 @@ class CcxtProvider:
         subscription: TradeSubscription,
         sequence: int,
     ) -> TradeTick:
+        quantity = _number(raw.get("amount"), "amount")
+        contract = subscription.instrument.contract
+        if (
+            contract is not None
+            and contract.contract_size is not None
+            and subscription.instrument.volume_unit == "base"
+        ):
+            # CCXT counts contracts in a trade also where the same market's bars count coins.
+            quantity = float(Decimal(str(quantity)) * Decimal(str(contract.contract_size)))
         return TradeTick(
             instrument=subscription.instrument,
             timestamp_ms=_timestamp(raw.get("timestamp")),
             sequence=sequence,
             price=_number(raw.get("price"), "price"),
-            quantity=_number(raw.get("amount"), "amount"),
+            quantity=quantity,
             source=self.name,
         )
 

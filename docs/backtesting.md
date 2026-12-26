@@ -201,6 +201,9 @@ The harness combines provider provenance with the release report:
     "last_bar_ms": 1751931900000,
     "bars": 1172,
     "requested_bars": 672,
+    "longest_gap_bars": 0,
+    "longest_gap_after_ms": null,
+    "warning": null,
     "warmup_bars_requested": 500,
     "warmup_bars_loaded": 500,
     "trade_start_time_ms": 1751328000000
@@ -223,6 +226,14 @@ The harness combines provider provenance with the release report:
   }
 }
 ```
+
+`data` says what the backtest had to work with. `longest_gap_bars` is the number
+of bars missing in the longest gap between two requested bars, and
+`longest_gap_after_ms` the bar in front of it. `warning` is a sentence if no bars
+came for a long stretch at the beginning or the end of the request, for example
+because the market is younger than `--start`. The command prints the same
+sentence before the engine starts. An ordinary pause of a quiet market gives none,
+and neither does a night or a weekend where `--session` names trading hours.
 
 Remote responses include a request ID. Server runtime provenance also includes
 the generated C++ digest, compile-cache key/hit, and engine/codegen/release

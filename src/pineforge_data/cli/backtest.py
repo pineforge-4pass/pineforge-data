@@ -8,12 +8,15 @@ import json
 import os
 import re
 import sys
+import time
+import warnings
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import cast
 
 from ..backtest import BacktestOptions, JsonValue
+from ..coverage import BarCoverage, IncompleteBarsWarning, bar_coverage
 from ..docker_runtime import DockerBacktestRuntime
 from ..models import MarketListing
 from ..providers import create_provider
@@ -57,20 +60,14 @@ def source_timeframe_to_pine(timeframe: str) -> str:
     return f"{count}{unit.upper() if unit != 'M' else unit}"
 
 
-def warmup_request_start_ms(start_ms: int, timeframe: str, warmup_bars: int) -> int:
-    """Return an inclusive provider start that can contain ``warmup_bars`` bars."""
+def _timeframe_ms(timeframe: str) -> int | None:
+    """Return the length of one bar, or ``None`` for a spelling that has none here."""
 
-    if warmup_bars < 0:
-        raise ValueError("warmup_bars must be non-negative")
-    if warmup_bars == 0:
-        return start_ms
     match = re.fullmatch(r"([1-9][0-9]*)([smhdwM])", timeframe)
     if match is None:
-        raise ValueError(f"cannot calculate warmup for source timeframe: {timeframe}")
-    count = int(match.group(1))
-    unit = match.group(2)
+        return None
     # A calendar month has no fixed duration. Thirty-one days deliberately
-    # over-fetches; run_harness trims the result to the requested bar count.
+    # over-fetches warmup; run_harness trims the result to the requested bar count.
     unit_ms = {
         "s": 1_000,
         "m": 60_000,
@@ -78,9 +75,21 @@ def warmup_request_start_ms(start_ms: int, timeframe: str, warmup_bars: int) -> 
         "d": 86_400_000,
         "w": 604_800_000,
         "M": 2_678_400_000,
-    }[unit]
-    duration_ms = count * unit_ms * warmup_bars
-    return max(0, start_ms - duration_ms)
+    }[match.group(2)]
+    return int(match.group(1)) * unit_ms
+
+
+def warmup_request_start_ms(start_ms: int, timeframe: str, warmup_bars: int) -> int:
+    """Return an inclusive provider start that can contain ``warmup_bars`` bars."""
+
+    if warmup_bars < 0:
+        raise ValueError("warmup_bars must be non-negative")
+    if warmup_bars == 0:
+        return start_ms
+    timeframe_ms = _timeframe_ms(timeframe)
+    if timeframe_ms is None:
+        raise ValueError(f"cannot calculate warmup for source timeframe: {timeframe}")
+    return max(0, start_ms - timeframe_ms * warmup_bars)
 
 
 # Backward-compatible import for callers of the CCXT-only bootstrap API.
@@ -242,6 +251,22 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     requested_bars = [bar for bar in fetched_bars if bar.timestamp_ms >= args.start]
     if not requested_bars:
         raise RuntimeError("provider returned no confirmed bars at or after --start")
+    coverage: BarCoverage | None = None
+    warning: str | None = None
+    timeframe_ms = _timeframe_ms(args.timeframe)
+    if timeframe_ms is not None:
+        coverage = bar_coverage(
+            requested_bars,
+            timeframe_ms=timeframe_ms,
+            start_ms=args.start,
+            end_ms=min(args.end, int(time.time() * 1_000)),
+            cut_by_limit=len(fetched_bars) == request_limit,
+            closes=args.session != "24x7",
+        )
+    if coverage is not None and coverage.warning:
+        # Said before the engine starts: a run can take minutes, and it can fail.
+        warning = f"{provider_name} {instrument.symbol} {args.timeframe}: {coverage.warning}"
+        print(f"warning: {warning}", file=sys.stderr)
     warmup_candidates = [bar for bar in fetched_bars if bar.timestamp_ms < args.start]
     warmup = warmup_candidates[-args.warmup_bars :] if args.warmup_bars else []
     bars = [*warmup, *requested_bars]
@@ -315,6 +340,9 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             "last_bar_ms": bars[-1].timestamp_ms,
             "bars": len(bars),
             "requested_bars": len(requested_bars),
+            "longest_gap_bars": coverage.longest_gap_bars if coverage else None,
+            "longest_gap_after_ms": coverage.longest_gap_after_ms if coverage else None,
+            "warning": warning,
             "warmup_bars_requested": args.warmup_bars,
             "warmup_bars_loaded": len(warmup),
             "trade_start_time_ms": options.trade_start_time_ms,
@@ -332,6 +360,8 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # run_harness says the same for every provider, in one line and in the report.
+    warnings.simplefilter("ignore", IncompleteBarsWarning)
     try:
         payload = asyncio.run(run_harness(args))
         rendered = json.dumps(

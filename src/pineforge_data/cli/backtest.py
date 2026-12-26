@@ -360,10 +360,11 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    # run_harness says the same for every provider, in one line and in the report.
-    warnings.simplefilter("ignore", IncompleteBarsWarning)
     try:
-        payload = asyncio.run(run_harness(args))
+        with warnings.catch_warnings():
+            # run_harness says the same for every provider, in one line and in the report.
+            warnings.simplefilter("ignore", IncompleteBarsWarning)
+            payload = asyncio.run(run_harness(args))
         rendered = json.dumps(
             payload,
             indent=2 if args.pretty else None,

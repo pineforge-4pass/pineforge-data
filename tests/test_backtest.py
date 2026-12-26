@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
+import warnings
 from math import nan
 from pathlib import Path
 from typing import cast
@@ -13,6 +14,7 @@ from pineforge_data import (
     BacktestOptions,
     Bar,
     EngineBacktestError,
+    IncompleteBarsWarning,
     Instrument,
     PineForgeBacktestRunner,
 )
@@ -410,6 +412,17 @@ def test_report_is_silent_when_the_bars_reach_the_end(
     assert (data["longest_gap_bars"], data["longest_gap_after_ms"]) == (0, None)
     assert data["warning"] is None
     assert capsys.readouterr().err == ""
+
+
+def test_the_command_leaves_later_warnings_of_its_caller_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        report_on_csv(tmp_path, monkeypatch, [0])
+        warnings.warn("later", IncompleteBarsWarning, stacklevel=1)
+
+    assert [str(w.message) for w in said if w.category is IncompleteBarsWarning] == ["later"]
 
 
 def test_report_does_not_miss_the_nights_of_a_market_that_closes(

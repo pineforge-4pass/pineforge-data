@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -180,6 +180,138 @@ def test_numeric_grammar_and_decimal_answers() -> None:
     assert [item["column"] for item in large.faults] == ["open", "high", "low", "close"]
 
 
+@pytest.mark.parametrize(("row", "thousands", "decimals"), [
+    # Taiwan's index out of Excel: the prices have commas, the volume has none.
+    ('"23,412","23,431","23,337","23,350",8070', (23412, 8070), (23.412, 8070)),
+    ('23412,23431,23337,23350,"8,070"', (23412, 8070), (23412, 8.07)),
+    ('"23,412","23,431","23,337","23,350","8,070"', (23412, 8070), (23.412, 8.07)),
+])
+def test_a_number_without_a_comma_does_not_say_what_the_others_mean(
+    row: str, thousands: tuple[float, float], decimals: tuple[float, float]
+) -> None:
+    file = "time,open,high,low,close,volume\n" + "".join(
+        f"{1740960000 + 3600 * hour},{row}\n" for hour in range(50)
+    )
+    assert events(file).faults[0]["values"] == {"ask": "decimal"}
+    for sign, wanted in ((".", thousands), (",", decimals)):
+        read = events(file, decimal=sign)
+        assert not read.faults and len(read.rows) == 50
+        assert (read.rows[0]["open"], read.rows[0]["volume"]) == wanted
+
+
+@pytest.mark.parametrize(("proof", "opening"), [
+    ('"1,234,567"', 23412), ('"8,070.5"', 23412), ('"12,5"', 23.412),
+])
+def test_one_number_that_proves_its_sign_answers_for_all(proof: str, opening: float) -> None:
+    prices = '"23,412","23,431","23,337","23,350"'
+    file = "time,open,high,low,close,volume\n" + "".join(
+        f"{1740960000 + 3600 * hour},{prices},{8070 if hour < 30 else proof}\n"
+        for hour in range(50)
+    )
+    read = events(file)
+    assert not read.faults and {bar["open"] for bar in read.rows} == {opening}
+
+
+GERMAN = """"Datum","Zuletzt","Er\u00f6ffn.","Hoch","Tief","Vol.","+/- %"
+"04.03.2025","301","299","301","299","0,06K","-0,45%"
+"03.03.2025","299","302","302","299","0,62K","-0,45%"
+"28.02.2025","302","305","305","302","0,04K","-0,45%"
+"""
+BY_NUMBER = {"time": 0, "open": 2, "high": 3, "low": 4, "close": 1}
+BY_NAME = {
+    "time": "Datum", "open": "Er\u00f6ffn.", "high": "Hoch", "low": "Tief", "close": "Zuletzt",
+}
+
+
+@pytest.mark.parametrize("columns", [BY_NUMBER, BY_NAME], ids=["by number", "by name"])
+def test_a_first_price_that_looks_like_a_time_does_not_lose_its_row(
+    columns: Mapping[str, object]
+) -> None:
+    """301 could be one minute past three."""
+    seen = events(GERMAN, columns=columns, day_first=True)
+    read = [(bar["line"], bar["open"], bar["close"]) for bar in seen.rows]
+    assert read == [(4, 305, 302), (3, 302, 299), (2, 299, 301)]  # Turned round, oldest first.
+    assert [fault["kind"] for fault in seen.faults] == ["dates_only"]
+
+
+@pytest.mark.parametrize("words", ["", "my prices\n"])
+def test_a_first_row_that_is_no_bar_is_asked_about_and_not_dropped(words: str) -> None:
+    """Without names, and with a high below its low, line 1 looks like no row of prices."""
+    rows = "2025-03-04;930;925;935;931\n2025-03-05;931;935;925;930\n2025-03-06;930;936;926;935\n"
+    seen = events(words + rows)
+    assert not seen.rows
+    assert [fault["values"] for fault in seen.faults] == [{"ask": "columns"}]
+    named = {"time": 0, "open": 1, "high": 2, "low": 3, "close": 4}
+    assert len(events(words + rows, columns=named).rows) == 3
+
+
+def test_quoted_points_between_commas_are_named_too() -> None:
+    """Investing.com's German page, whole prices above a thousand."""
+    file = GERMAN.replace('"301"', '"2.301"').replace('"299"', '"2.299"').replace(
+        '"302"', '"2.302"').replace('"305"', '"2.305"')
+    seen = events(file, columns=BY_NUMBER, day_first=True)
+    assert [fault["kind"] for fault in seen.faults] == ["decimal_point", "dates_only"]
+    # The volume proves the sign, if it is read.
+    for more, told in ({}, {"decimal": ","}), ({"volume": 5}, {}):
+        right = events(file, columns=BY_NUMBER | more, day_first=True, **told)
+        assert [bar["close"] for bar in right.rows] == [2302, 2299, 2301]
+        assert [fault["kind"] for fault in right.faults] == ["dates_only"]
+
+
+def test_a_point_that_may_mean_thousands_is_named_beside_a_plain_volume_too() -> None:
+    """Germany's index out of Excel, whose whole points are grouped with a point."""
+    file = "time;open;high;low;close;volume\n1740960000;23.412;23.431;23.337;23.350;8070\n"
+    assert events(file).order == ["decimal_point", "row"]
+    assert events(file, decimal=",").rows[0]["open"] == 23412
+
+
+FULL = "time,open,high,low,close,volume\n"
+
+
+@pytest.mark.parametrize("rows", [
+    "2025-01-06T09:30:00Z,10,13,9,12,7\n2025-01-06T09:31:00Z,11,14,10,13,75,8\n",
+    "2025-01-06T09:30:00Z,10,13,9,12,50,7\n2025-01-06T09:31:00Z,11,14,10,13,75,8\n",
+])
+def test_a_row_wider_than_its_heading_is_not_read(rows: str) -> None:
+    """13,75 is one price with a decimal comma. It must not become a close and a volume."""
+    seen = events(FULL + rows)
+    assert not any(bar["volume"] in (50, 75) for bar in seen.rows)
+    assert ("separator", 3) in [(fault["kind"], fault["line"]) for fault in seen.faults]
+    empty = FULL + "2025-01-06T09:30:00Z,10,13,9,12,7,\n2025-01-06T09:31:00Z,11,14,10,13,8,  \n"
+    assert len(events(empty).rows) == 2 and not events(empty).faults
+
+
+def test_characters_behind_a_closing_quote_are_no_number() -> None:
+    rows = "2025-01-06T09:30:00Z,10,13,9,12,\"7\"50\n2025-01-06T09:31:00Z,11,14,10,13,\"8\" \n"
+    seen = events(FULL + rows)
+    assert [(fault["kind"], fault["line"]) for fault in seen.faults] == [("number", 2)]
+    assert [bar["volume"] for bar in seen.rows] == [8]
+
+
+@pytest.mark.parametrize(("heading", "opens"), [
+    ("time UTC\u221205:00", "2025-01-06T14:30"), ("time (UTC\u20135)", "2025-01-06T14:30"),
+    ("time (UTC-05:00)", "2025-01-06T14:30"), ("time (GMT+8)", "2025-01-06T01:30"),
+    ("time (UTC+05:45)", "2025-01-06T03:45"), ("time (UTC)", "2025-01-06T09:30"),
+    ("time (GMT+08:90)", None), ("time UTC+8:30:15", None), ("time (UTC+25)", None),
+    ("time (UTC+8.5)", None),
+])
+def test_an_offset_in_a_heading_is_read_whole_or_asked_about(
+    heading: str, opens: str | None
+) -> None:
+    seen = events(FULL.replace("time", heading) + "2025-01-06T09:30,10,13,9,12,7\n")
+    if opens is None:
+        assert [fault["values"] for fault in seen.faults] == [{"ask": "clock"}]
+    else:
+        assert [bar["time"] for bar in seen.rows] == [utc_ms(opens)]
+
+
+def test_an_answer_on_one_column_does_not_settle_another() -> None:
+    file = FULL.replace("volume", "volume,close") + "2025-01-06T09:30:00Z,10,13,9,12,7,11\n"
+    assert events(file).faults[0]["values"]["ask"] == "column"
+    assert events(file, columns={"open": 1}).faults[0]["values"]["ask"] == "column"
+    assert events(file, columns={"close": 6}).rows[0]["close"] == 11
+
+
 def test_dates_with_two_readings_and_a_separate_clock() -> None:
     text = "Date;Time (UTC);Open;High;Low;Close\n03/04/2025;08:30;12;15;10;13\n"
     assert events(text).faults[0]["values"] == {"ask": "day_first"}
@@ -188,7 +320,10 @@ def test_dates_with_two_readings_and_a_separate_clock() -> None:
     assert events(text, day_first=True).rows[0]["time"] == april
     assert events(text, dayFirst=False).rows[0]["time"] == march
     certain = text + "14/04/2025;08:30;13;17;10;16\n"
-    assert events(certain, day_first=False).rows[0]["time"] == april
+    assert events(certain).rows[0]["time"] == april
+    said = events(certain, day_first=False)  # An answer holds; the line that contradicts it stops.
+    assert said.rows[0]["time"] == march and len(said.rows) == 1
+    assert [(item["kind"], item["line"]) for item in said.faults] == [("time_mixed", 3)]
 
 
 def test_a_date_with_a_colon_and_a_skipped_or_repeated_hour() -> None:

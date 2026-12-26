@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shlex
 import sys
 from collections.abc import Callable
@@ -100,6 +101,24 @@ def test_the_decimal_sign_can_be_named(run: Run, name: str) -> None:
     command = "prices.csv --mintick 1 --json --decimal"
     assert json.loads(run(f'{command} "{name}"', 1)[0]) == comma
     assert json.loads(run(f"{command} point", 0)[0]) == point
+
+
+def test_commas_that_may_mean_thousands_are_asked_about(run: Run) -> None:
+    rows = ['Date,Open,High,Low,Close,Volume']
+    for number in range(40):
+        day = datetime(2025, 3, 3, tzinfo=UTC) + timedelta(number)
+        price = 23_300 + number * 7 % 60
+        prices = (price, price + 80, price - 70, price + 11)
+        if day.weekday() < 5:
+            rows.append(f"{day:%Y/%m/%d}," + ",".join(f'"{part:,}"' for part in prices) + ",8070")
+    Path("prices.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    market = "--timezone Asia/Taipei --session 0845-1345:23456 --mintick 1"
+    for facts in ("", market):
+        out, _ = run(f"prices.csv {facts}", 1)
+        assert "The comma in the numbers can mean thousands or decimals" in out
+        assert out.splitlines()[-1] == "Say it with --decimal comma or --decimal point."
+    assert "Nothing was found" in run(f"prices.csv {market} --decimal point", 0)[0]
+    assert "120 of 120 prices" in run(f"prices.csv {market} --decimal comma", 1)[0]
 
 
 @pytest.mark.parametrize(("header", "words"), [
@@ -301,6 +320,16 @@ def test_unknown_columns_name_two_columns_for_date_and_time(run: Run) -> None:
     assert out.endswith("If date and time stand in two columns, name both, as date and as time.\n")
 
 
+def test_missing_columns_say_how_to_name_them(run: Run) -> None:
+    """Prices such as 203 look like times of day, so nothing here looks like a row of prices."""
+    rows = "".join(f"{day:02}.01.2026,203,201,203,200\n" for day in range(12, 24))
+    Path("prices.csv").write_text("Datum,Zuletzt,Beginn,Hoch,Tief\n" + rows, encoding="utf-8")
+    out, _ = run("prices.csv", 1)
+    assert "stop: " in out and "--column time=1 --column open=2" in out.splitlines()[-1]
+    named = "--column time=1 --column open=3 --column high=4 --column low=5 --column close=2"
+    assert run(f"prices.csv {named}", 0)[0].startswith("12 bars")
+
+
 def test_the_market_file_of_the_lessons_is_taken(run: Run) -> None:
     text = _file(_rows())
     Path("prices.csv").write_text(text, encoding="utf-8")
@@ -352,6 +381,60 @@ def test_facts_that_a_check_has_no_use_for_are_named_and_passed_over(run: Run) -
     assert out == report_text(check_file(text, facts=SHARES)) + "\n" and err == said
     out, err = run("prices.csv --facts market.json --json", 0)
     assert json.loads(out) == check_file(text, facts=SHARES) and err == said
+
+
+def test_the_question_for_a_clock_names_metatrader_s(run: Run) -> None:
+    rows = "2025.03.03 01:00,1.05,1.06,1.04,1.05\n2025.03.03 02:00,1.05,1.06,1.04,1.05\n"
+    Path("prices.csv").write_text("time,open,high,low,close\n" + rows, encoding="utf-8")
+    assert run("prices.csv", 1)[0].splitlines()[-1] == (
+        "Say it with --clock, for example --clock UTC or --clock America/New_York. "
+        "MetaTrader's times are often --clock America/New_York+7."
+    )
+
+
+@pytest.mark.parametrize("option", [True, False])
+def test_hours_joined_by_a_u_are_refused_with_the_way_to_write_them(
+    run: Run, option: bool
+) -> None:
+    Path("prices.csv").write_text(_file(_rows()), encoding="utf-8")
+    hours = "1900-0745U0830-1320:23456"
+    Path("market.json").write_text(json.dumps({"syminfo": {
+        "timezone": "America/Chicago", "session": hours,
+    }}), encoding="utf-8")
+    told = f"--timezone America/Chicago --session {hours}" if option else "--facts market.json"
+    out, err = run(f"prices.csv {told}", 2)
+    assert not out
+    assert "write a comma in place of the U" in err
+    assert "1900F-0745,0830-1320:23456" in err
+
+
+def test_a_week_that_was_counted_from_monday_is_named(run: Run) -> None:
+    Path("prices.csv").write_text(_file(_rows(), "time,open,high,low,close"), encoding="utf-8")
+    words = "In trading hours 1 is Sunday: Monday to Friday is :23456, not :12345."
+    market = MARKET.replace(":23456", ":12345")
+    assert words in run(f"prices.csv {market}", 0)[0].splitlines()
+    assert words not in run(f"prices.csv {MARKET}", 0)[0]
+
+
+def test_the_guide_s_early_close_is_taken(run: Run) -> None:
+    guide = Path(__file__).resolve().parents[1] / "docs" / "price-check.md"
+    named = re.search(r'`"session_corrections": (\[\[.*?\]\])`', guide.read_text(encoding="utf-8"))
+    assert named and json.loads(named[1]) == [[20241129, "0930-1300"]]
+    rows = []
+    for number in range(12):
+        day = datetime(2024, 11, 25, 9, 30, tzinfo=NEW_YORK) + timedelta(number)
+        if day.weekday() < 5 and number != 3:
+            opens = [day + timedelta(minutes=30 * bar) for bar in range(7 if number == 4 else 13)]
+            rows += [(at.astimezone(UTC), "50,51,49,50" if at.minute else "50,52,49,51")
+                     for at in opens]
+    Path("prices.csv").write_text(_file(rows), encoding="utf-8")
+    market = {"timezone": "America/New_York", "session": "0930-1600:23456", "mintick": 0.01,
+              "session_holidays": [20241128]}
+    Path("before.json").write_text(json.dumps(market), encoding="utf-8")
+    market["session_corrections"] = json.loads(named[1])
+    Path("market.json").write_text(json.dumps(market), encoding="utf-8")
+    assert "6 of 117 bars aren't there" in run("prices.csv --facts before.json", 0)[0]
+    assert "Nothing was found" in run("prices.csv --facts market.json", 0)[0]
 
 
 def test_the_clock_of_a_broker_can_be_named(run: Run) -> None:

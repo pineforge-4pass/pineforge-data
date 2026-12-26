@@ -60,7 +60,8 @@ These checks look for holes, times that run hours off, bars twice or out of orde
 
 `--timezone` is the clock of the market and `--session` its hours on that clock.
 `0930-1600:23456` means 09:30 to 16:00, Monday to Friday. `24x7` means every day,
-all day.
+all day. Name the clock by its place, such as `America/New_York`: `EST` is New York's
+winter time and stays so in summer.
 
 - Always name the weekdays, from 1 for Sunday to 7 for Saturday. Without them the
   hours mean Monday to Friday, here and in a backtest. A Saturday or Sunday that your
@@ -70,7 +71,9 @@ all day.
   `1700-1600:23456` opens on Sunday evening for Monday. In hours of several stretches,
   such as `1500-0500,0845-1345:23456`, the night begins on the day that is named. If it
   belongs to the day after, as with corn in Chicago, put an F behind its beginning:
-  `1900F-0745,0830-1320:23456` opens on Sunday evening for Monday.
+  `1900F-0745,0830-1320:23456` opens on Sunday evening for Monday. TradingView and the
+  Docker image join such hours with a U, `1900-0745U0830-1320:23456`. The check doesn't
+  read that form yet: write the comma and the F here.
 - `--holidays 20250101,20250704` names days off, year first.
 
 A small file can hold these facts together, here `facts.json`:
@@ -84,10 +87,12 @@ pineforge-check prices.csv --facts facts.json
 pineforge-check prices.csv --facts facts.json --json
 ```
 
-In such a file, `session_holidays` is the list of days off. The `market.json` that
+In such a file, `session_holidays` is the list of days off, and
+`"session_corrections": [[20241129, "0930-1300"]]` names days with other hours, here an
+early close. The `market.json` that
 [the Docker image reads](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)
-works here, too. What a check has no use for is passed over, and names that it doesn't
-know are printed, so a slip shows.
+works here, too, but for hours with a U. What a check has no use for is passed over, and
+names that it doesn't know are printed, so a slip shows.
 
 ## How to read a report
 
@@ -117,7 +122,9 @@ forms than a backtest does:
 ## Tell the check what the file doesn't say
 
 Where the file leaves something open, the report asks or says so, and one of these
-options answers:
+options answers. An answer is taken at its word: numbers or dates that don't fit it are
+reported with their lines. If the file itself says something else, such as a time zone
+beside each time, the command names the answer that it didn't use.
 
 | Your file | Say |
 |---|---|
@@ -149,6 +156,9 @@ milliseconds since 1970.
 - A clock that is an hour off for some weeks in the middle of a file, as when Europe's
   change of the clock is used for a share in New York. It shows only as missing bars
   and as bars outside the hours.
+- Points between thousands where no price has decimals: 23.412 is read as a little more
+  than 23. If it means 23412, say `--decimal comma`. The report has a note on it, but
+  not for a file that is separated by commas and has no quotes.
 - A day that was copied over another one.
 - In a market that never closes, whether the clock runs hours off.
 

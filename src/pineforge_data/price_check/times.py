@@ -518,11 +518,11 @@ class Evidence:
     def month_first(self, told: Mapping[str, object]) -> bool | None:
         if not self.ambiguous:
             return False
+        first = told.get("day_first", told.get("dayFirst"))
+        if first is not None:  # Dates that contradict the answer are reported with their lines.
+            return not first
         if self.day.broken != self.month.broken:
             return self.day.broken
-        first = told.get("day_first", told.get("dayFirst"))
-        if first is not None:
-            return not first
         return False if self.day.broken else None
 
 

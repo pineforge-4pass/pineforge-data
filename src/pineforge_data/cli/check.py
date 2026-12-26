@@ -10,15 +10,17 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from itertools import chain
+from math import isclose
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
-from ..price_check._bars import size_named
+from ..price_check._bars import _duration, size_named, usual
 from ..price_check.hours import is_timezone, read_session
-from ..price_check.names import PRICES, SPACE, Layout, chosen, plain
-from ..price_check.reader import _Reader
-from ..price_check.times import FileClock, TimeColumn, closing_length
+from ..price_check.names import PRICES, SPACE, Layout, chosen, is_beginning, plain
+from ..price_check.reader import _Reader, read_into
+from ..price_check.report import _size_words as size_words
+from ..price_check.times import DAY, FileClock, TimeColumn, closing_length
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -95,6 +97,11 @@ def _market(value: Mapping[str, object]) -> Facts:
     if zone is not None and (not isinstance(zone, str) or not is_timezone(zone.strip())):
         raise ValueError("--timezone must name a known time zone")
     if session is not None and (not isinstance(session, str) or not read_session(session)):
+        if isinstance(session, str) and "U" in session:
+            raise ValueError(
+                "--session: write a comma in place of the U, and an F behind an opening on the "
+                "evening before: 1900F-0745,0830-1320:23456 for 1900-0745U0830-1320:23456"
+            )
         raise ValueError("--session must give valid trading hours")
     if tick is not None and (
         isinstance(tick, bool)
@@ -102,8 +109,11 @@ def _market(value: Mapping[str, object]) -> Facts:
         or not 0 < tick <= sys.float_info.max
     ):
         raise ValueError("--mintick must be a positive finite number")
+    scaled = _scaled_step(value)
     if tick is None:
-        tick = _scaled_step(value)
+        tick = scaled
+    elif scaled is not None and not isclose(tick, scaled):
+        raise ValueError(f"mintick is {tick:g}, but minmove / pricescale is {scaled:g}")
     if value.get("variable_tick_size") is not None:
         tick = None  # The step changes with the price, so one step alone would accuse right prices.
     if days is not None:
@@ -160,9 +170,12 @@ def _answers(args: argparse.Namespace) -> dict[str, object]:
         told["clock"] = args.clock
     if args.closing is not None:
         try:
-            closing_length(args.closing)
+            length = closing_length(args.closing)
         except ValueError:
             raise ValueError("--closing must give a valid bar size") from None
+        if length is None:
+            raise ValueError(f"--closing {args.closing}: this option is for bars that are shorter "
+                             "than a day. For days that stand at their end, say --day-stamp end")
         told["closing"] = args.closing
     if args.day_first is not None:
         told["day_first"] = args.day_first
@@ -191,7 +204,8 @@ def _answers(args: argparse.Namespace) -> dict[str, object]:
 def _answer_line(values: Values) -> str:
     match values["ask"]:
         case "clock":
-            return "Say it with --clock, for example --clock UTC or --clock America/New_York."
+            return ("Say it with --clock, for example --clock UTC or --clock America/New_York. "
+                    "MetaTrader's times are often --clock America/New_York+7.")
         case "day_first":
             return "Say it with --day-first or --month-first."
         case "day_stamp":
@@ -216,12 +230,23 @@ def _hints(report: Report, args: argparse.Namespace) -> Iterator[str]:
         match finding["kind"]:
             case "question":
                 yield _answer_line(finding["values"])
+            case "columns":
+                yield _answer_line({"ask": "columns"})
             case "bar_size_unclear" if args.bar is None:
                 yield ("If you know how long a bar is, name it with --bar, "
                        "for example --bar 240 for four hours.")
             case "closing_times" if args.closing is None and report["data"]["bar"]:
                 yield ("If these are the times at which the bars end, read the file with "
                        f"--closing {report['data']['bar']}.")
+            case "decimal_point":
+                yield "If a point stands between thousands here, say --decimal comma."
+            case "number" if args.decimal is not None:
+                yield ("If these numbers have the other decimal sign, leave out "
+                       f"--decimal {args.decimal}: the file may answer by itself.")
+            case "time_form" | "time_mixed" if args.day_first is not None:
+                option = "--day-first" if args.day_first else "--month-first"
+                yield ("If day and month stand the other way round here, leave out "
+                       f"{option}: the file may answer by itself.")
             case "time_form":
                 yield ("Times can be written like 2025-03-03 09:30, 03/13/2025 09:30:00 or "
                        "20250303 093000, or as seconds or milliseconds since 1970.")
@@ -237,9 +262,82 @@ class _Silent:
     def read(self, bar: Row, /) -> None: ...
 
 
+def _too_long(
+    sample: bytes | str, told: Mapping[str, object], args: argparse.Namespace
+) -> Iterator[str]:
+    """Hold a named length against the distances of the first hundred bars.
+
+    Where one distance makes up two thirds of them, a longer bar is refused. Elsewhere the hours
+    may cut the first or the last bar of a day short, so the answer is believed and named.
+    """
+    times: list[int] = []
+    others = {name: answer for name, answer in told.items() if name != "closing"}
+    read_into(_Silent(), sample, told=others, hear=lambda bar, _: times.append(bar["time"]))
+    ms, counts = usual(times[:101])
+    own = _duration(ms) if ms else None
+    if own is None:
+        return
+    clear = counts[ms] >= 3 and 3 * counts[ms] >= 2 * counts.total()
+    apart, named = size_words(own.name), size_named(args.bar)
+    if args.closing is not None and own.ms >= DAY and (named is None or named.ms >= DAY) and clear:
+        raise ValueError(f"--closing {args.closing}: the bars in this file begin {apart} apart. "
+                         "For days that stand at their end, say --day-stamp end")
+    for option, name in (("--bar", args.bar), ("--closing", args.closing)):
+        size = size_named(name)
+        if size is None or size.ms <= own.ms:
+            continue
+        if clear:
+            raise ValueError(f"{option} {name}: the bars in this file begin {apart} apart, "
+                             "so they can't be that long")
+        yield (f"Most bars in this file begin {apart} apart, which is less than {option} {name}. "
+               "That is right if the trading hours cut the first or the last bar of a day short.")
+
+
+def _not_followed(
+    args: argparse.Namespace, reader: _Reader, bar: str | None
+) -> Iterator[str]:
+    """Name each answer that wasn't used, because the file says it by itself."""
+    column, mark = reader.column, reader.mark
+    if column is None:
+        return
+    if (
+        args.clock is not None and not column.clockless and mark is None
+        and not reader.result.dated and not (column.offset == 0 and args.clock == "UTC")
+    ):
+        yield (f"--clock {args.clock} wasn't used: the times in this file carry their own zone, "
+               "or count from 1970 in UTC.")
+    answer = args.day_stamp
+    if answer in (None, "unknown") or reader.day_answer is not None:
+        return
+    said = f"--day-stamp {answer} wasn't"
+    if bar != "D" or not (reader.midnight or (mark and mark.name != "close")):
+        yield f"{said} used: it is for bars of one day that stand at a midnight."
+        return
+    ends = mark is not None and mark.name == "day_end"
+    title = reader.layout.names[column.index] if reader.layout and reader.layout.names else ""
+    if mark and mark.newest is not None:
+        yield f"{said} used: the newest bar in this file doesn't stand at a midnight."
+    elif ends == (answer == "end"):
+        return
+    elif is_beginning(title):
+        yield f"{said} followed: the column is called {title.strip(SPACE)}."
+    else:
+        yield (f"{said} followed: by the weekdays or the other columns of this file each "
+               f"midnight {'ends' if ends else 'begins'} its day.")
+
+
+def _outside_the_period(report: Report, start: int | None, end: int | None) -> bool:
+    first, last = report["data"]["first"], report["data"]["last"]
+    if not first or not last:
+        return False
+    return (start is not None and _timestamp(first) < start) or (
+        end is not None and _timestamp(last) >= end
+    )
+
+
 def _first_look(
     sample: bytes | str, facts: Facts, told: Mapping[str, object], bar: str | None,
-) -> tuple[Layout | None, TimeColumn | None]:
+) -> _Reader:
     """Find the columns in the beginning of a file, and refuse a choice that isn't there."""
     reader = _Reader(_Silent(), facts, told, 0, None, bar)
     reader.run(sample)
@@ -247,6 +345,11 @@ def _first_look(
     if layout is not None and isinstance(wanted, Mapping):
         found = chosen(told, layout.names, layout.width)
         for role, choice in wanted.items():
+            same = [str(number) for number, name in enumerate(layout.names or [], 1)
+                    if isinstance(choice, str) and name.strip(SPACE) == choice.strip(SPACE)]
+            if len(same) > 1:
+                raise ValueError(f"--column {role}={choice}: columns {' and '.join(same)} have "
+                                 "this name; say the number")
             if role in found:
                 continue
             shown = choice + 1 if isinstance(choice, int) else choice
@@ -256,7 +359,7 @@ def _first_look(
                     f"{number} {name.strip(SPACE)}" for number, name in enumerate(layout.names, 1)
                 )
             raise ValueError(f"--column {role}={shown}: the file has no such column; {columns}")
-    return layout, reader.column
+    return reader
 
 
 def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
@@ -355,7 +458,8 @@ def main(argv: list[str] | None = None) -> int:
         with _source(args.file) as stream:
             pieces = _pieces(stream)
             sample = next(pieces, b"")
-            layout, column = _first_look(sample, facts, told, args.bar)
+            reader = _first_look(sample, facts, told, args.bar)
+            lengths = list(_too_long(sample, told, args)) if args.bar or args.closing else []
             report = check_file(
                 chain((sample,), pieces), facts=facts, told=told, bar=args.bar,
                 gaps="no_trade" if args.gaps else None, prices=args.prices,
@@ -370,15 +474,26 @@ def main(argv: list[str] | None = None) -> int:
         if steps_change and item["kinds"] == ["off_step"]:
             item["text"] = ("Whether the prices lie on the market's price steps: here the step "
                             "changes with the price (variable_tick_size).")
+    asked = any(finding["kind"] == "question" for finding in report["findings"])
+    passed_by = [] if asked else [
+        *lengths, *_not_followed(args, reader, report["data"]["bar"])
+    ]
+    if _outside_the_period(report, start, end):
+        passed_by.append("The file has bars outside the period that you named with --asked-from "
+                         "and --asked-to.")
     if args.json:
         print(json.dumps(report))
+        for line in passed_by:
+            print("pineforge-check: " + line, file=sys.stderr)
     else:
         print(report_text(report, told=told))
         for hint in _hints(report, args):
             print(hint)
-        asked = any(finding["kind"] == "question" for finding in report["findings"])
-        if layout and column and not asked and (line := _columns_line(layout, column)):
+        for line in passed_by:
             _say(line)
+        layout, column = reader.layout, reader.column
+        if layout and column and not asked and (columns := _columns_line(layout, column)):
+            _say(columns)
     return int(report["verdict"] in ("stop", "wrong"))
 
 

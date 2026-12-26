@@ -18,7 +18,7 @@ def split_cells(text: str, separator: str) -> list[str] | None:
     if "\"" not in text:
         return text.split(separator)
     cells: list[str] = []
-    start = 0
+    start = opened = 0
     while True:
         prefix = ""
         if text.startswith("\"", start):
@@ -32,12 +32,14 @@ def split_cells(text: str, separator: str) -> list[str] | None:
                     break
                 end += 2
             prefix = text[start:end].replace("\"\"", "\"")
-            start = end + 1
+            opened, start = start - 1, end + 1
         end = text.find(separator, start)
+        behind = text[start:] if end == -1 else text[start:end]
+        if prefix and behind.strip(SPACE):  # "7"50 isn't 750. Keep it as it stands.
+            prefix, behind = "", text[opened:start] + behind
+        cells.append(prefix + behind)
         if end == -1:
-            cells.append(prefix + text[start:])
             return cells
-        cells.append(prefix + text[start:end])
         start = end + 1
 
 
@@ -102,11 +104,15 @@ def is_clock(name: str) -> bool:
 
 
 def zone(name: str) -> int | None:
+    """The offset that a heading names. One that can't be read whole is none."""
+    name = name.replace("\u2212", "-").replace("\u2013", "-")
     match = _OFFSET.search(name)
-    if match is None:
+    if match is None or re.match(rf"[{SPACE}]*[+-]|[0-9:.]", name[match.end():]):
         return None
-    minutes = int(match[2] or 0) * 60 + int(match[3] or 0)
-    return minutes * (-60_000 if match[1] == "-" else 60_000)
+    hours, minutes = int(match[2] or 0), int(match[3] or 0)
+    if hours > 14 or minutes > 59:
+        return None
+    return (hours * 60 + minutes) * (-60_000 if match[1] == "-" else 60_000)
 
 
 def missing(names: list[str], marked: bool) -> str | None:
@@ -219,7 +225,7 @@ def named_layout(found: Header, line: int, told: Mapping[str, object]) -> Layout
     """A choice among duplicate prices also selects the corresponding other columns."""
     names, matches = found.names, found.matches
     selected = chosen(told, names, len(names))
-    choice = any(role in selected for role in PRICES)
+    choice = any(role in selected and len(matches[role]) > 1 for role in PRICES)
     group = max(
         (matches[role].index(selected[role]) for role in PRICES
          if selected.get(role) in matches[role]),

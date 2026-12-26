@@ -274,7 +274,8 @@ def _volume(text: str, sign: str | None) -> str | None:
     return None
 
 
-def _sign(text: str, separator: str) -> str:
+def _sign(text: str) -> str:
+    """The sign before the decimals. In front of exactly three digits it may group thousands."""
     text = _bare(text)
     if text.startswith(("+", "-")):
         text = text[1:]
@@ -284,15 +285,14 @@ def _sign(text: str, separator: str) -> str:
         return ""
     commas, points = text.count(","), text.count(".")
     if not commas and not points:
-        return "plain" if len(text) > 3 else ""
+        return ""  # 8070 as a volume says nothing on prices such as 23,412.
     if commas and points:
         return "," if text.rfind(",") > text.rfind(".") else "."
     if commas + points > 1:
         return "." if commas else ","
     sign = "," if commas else "."
     whole, fraction = text.split(sign)
-    if (len(fraction) == 3 and 0 < len(whole) <= 3 and whole[0] != "0"
-            and (sign == "," or separator != ",")):
+    if len(fraction) == 3 and 0 < len(whole) <= 3 and whole[0] != "0":
         return "?" + sign
     return sign
 
@@ -397,12 +397,32 @@ class _Problem(NamedTuple):
     missing: list[str] | None = None
 
 
+def _dated(cells: list[str], place: int, prices: Iterable[int], dates: Dates) -> bool:
+    """Whether a line has a time here and numbers there, so that it is a row of the file."""
+    stamp = cell(cells, place).strip(SPACE)
+    return (
+        dates.parse(stamp) is not None
+        or (len(stamp) >= 9 and times.count(stamp, allow_serial=True) is not None)
+    ) and all(_numeric(cell(cells, pos)) for pos in prices)
+
+
 def _unnamed(
     text: str, line: int, previous: str, dates: Dates, told: Mapping[str, object]
 ) -> tuple[Layout, list[str], bool] | None:
-    """Look for a date, optionally a time, and four consecutive prices."""
+    """Take the columns that were named, or look for a date and four consecutive prices."""
     for separator in SEPARATORS:
         cells = split_cells(text, separator) or []
+        above = split_cells(previous, separator) or []
+        titles = above if len(above) == len(cells) and not any(map(_numeric, above)) else None
+        selected = names.chosen(told, titles, len(cells))
+        places = [selected[role] for role in ("date", "time") if selected.get(role, -1) >= 0]
+        prices = {role: selected[role] for role in PRICES if selected.get(role, -1) >= 0}
+        if places and len(prices) == len(PRICES):
+            if _dated(cells, places[0], prices.values(), dates):
+                layout = Layout(separator, titles, line, prices, selected.get("volume", -1),
+                                places, width=len(cells))
+                return layout, cells, False
+            continue
         filled = len(cells)
         while filled and not cells[filled - 1].strip(SPACE):
             filled -= 1
@@ -429,9 +449,6 @@ def _unnamed(
             ):
                 difference = float(end) - float(stamp)
                 kline = difference > 0 and (difference + 1) % 1000 == 0
-            above = split_cells(previous, separator) or []
-            titles = above if len(above) == len(cells) and not any(map(_numeric, above)) else None
-            selected = names.chosen(told, titles, len(cells))
             guessed = not all(role in selected for role in PRICES)
             prices = {role: selected.get(role, first + pos) for pos, role in enumerate(PRICES)}
             volume = selected.get("volume", first + 4 if guessed and filled > first + 4 else -1)
@@ -499,9 +516,9 @@ class _Reader:
         self.day_answer: str | None = None
         self.late: int | None = None
         self.noted = False
-        self.decimal: str | None = None
-        self.unsure: tuple[str, _Record] | None = None
-        self.plain = False
+        sign = told.get("decimal")
+        self.decimal: str | None = str(sign) if sign in (",", ".") else None
+        self.unsure: dict[str, _Record] = {}
         self.active: list[int] = []
         self.last: int | None = None
         self.ended: int | None = None
@@ -593,8 +610,14 @@ class _Reader:
                 self.quotable = False
                 if unclear:
                     self._ask("columns", line)
-                else:
-                    self._cells(cells, text, line, line)
+                    return
+                for number, passed in enumerate(self.before, 1):  # No row is dropped unseen.
+                    row = split_cells(passed, self.layout.separator) or []
+                    if len(row) == len(cells) and _dated(
+                        row, self.layout.times[0], self.layout.prices.values(), self.dates
+                    ):
+                        self._cells(row, passed, number, number)
+                self._cells(cells, text, line, line)
                 return
         self.before.append(text)
         if len(self.before) > 5:
@@ -681,16 +704,12 @@ class _Reader:
 
     def _look_at_numbers(self, row: _Record, layout: Layout) -> None:
         for pos in layout.numeric():
-            sign = _sign(cell(row.cells, pos), layout.separator)
+            sign = _sign(cell(row.cells, pos))
             if sign in (".", ","):
                 self.decimal = sign
                 return
-            if sign == "plain":
-                self.plain = True
-            elif sign and not self.unsure:
-                self.unsure = (sign[1], row)
-        if self.plain and self.unsure:
-            self.decimal = self.unsure[0]
+            if sign:
+                self.unsure.setdefault(sign[1], row)
 
     def _resolve_time(
         self, pending: list[_Record | _Problem], column: TimeColumn, complete: bool,
@@ -880,15 +899,12 @@ class _Reader:
             if self.done:
                 return
         if not self.decimal and self.unsure:
-            sign, row = self.unsure
-            answer = self.told.get("decimal")
-            if answer is None:
-                if sign == ",":
-                    self._ask("decimal", row.end)
-                    return
-                self.check.fault({"kind": "decimal_point", "line": self._line(row.start),
-                                  "column": None})
-            self.decimal = "," if answer == "," else "."
+            if "," in self.unsure:
+                self._ask("decimal", self.unsure[","].end)
+                return
+            self.check.fault({"kind": "decimal_point", "column": None,
+                              "line": self._line(self.unsure["."].start)})
+            self.decimal = "."
         self.waiting = None
         current = self.quotable
         for item in pending:
@@ -1001,6 +1017,8 @@ class _Reader:
             self._note(_Problem("time_order", line, column.name))
 
         problems: list[_Problem] = []
+        if any(text.strip(SPACE) for text in cells[layout.width:]):
+            problems.append(_Problem("separator", line))  # A decimal comma may have split a cell.
         prices: list[float] = []
         for role, pos in layout.prices.items():
             text = cell(cells, pos)

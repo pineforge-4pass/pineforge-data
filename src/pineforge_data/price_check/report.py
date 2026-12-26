@@ -767,8 +767,14 @@ def _what_clean_means(report: Report) -> str:
     )
 
 
-def _doubt_of_clock(clock: object, market: str | None) -> str:
+def _doubt_of_clock(clock: object, closing: object, market: str | None) -> str:
     """A wrong word about the file looks like a wrong file. Start with the likeliest one."""
+    if closing is not None:  # Doubt this first: other hours would only hide bars that open early.
+        return (
+            "If the file is right, look first at the closing times that you named, "
+            f"{_size_words(str(closing))} behind each opening: the times in the file may be "
+            "openings already. Another clock, time zone or trading hours look the same."
+        )
     if clock is None:
         return (
             "If the file is right, the time zone or the trading hours that you gave are wrong: "
@@ -791,7 +797,12 @@ def _doubts(report: Report, told: Mapping[str, object]) -> list[str]:
     doubts = []
     wrong = {finding["kind"] for finding in report["findings"] if finding["grade"] == "wrong"}
     if wrong & {"other_time_zone", "no_summer_time"}:
-        doubts.append(_doubt_of_clock(told.get("clock"), facts["timezone"]))
+        doubts.append(
+            _doubt_of_clock(told.get("clock"), told.get("closing"), facts["timezone"])
+        )
+    kinds = {finding["kind"] for finding in report["findings"]}
+    if kinds & {"outside_hours", "empty_days"} and (facts["session"] or "").endswith(":12345"):
+        doubts.append("In trading hours 1 is Sunday: Monday to Friday is :23456, not :12345.")
     if "off_step" in wrong:
         doubts.append(
             "Prices that were adjusted for dividends or splits lie between the steps, too. "

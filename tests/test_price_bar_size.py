@@ -79,4 +79,4 @@ def test_the_command_says_how_to_give_the_length(
     out = capsys.readouterr().out
     assert "bars of 240 minutes" in out and "Nothing was found." in out
     assert "name it with --bar" not in out
-    assert "Most bars in this file begin 150 minutes apart, which is less than --bar 240." in out
+    assert "begin 90 minutes apart, which is less than --bar 240. That is right if" in out

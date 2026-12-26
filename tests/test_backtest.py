@@ -20,6 +20,7 @@ from pineforge_data.backtest import _PfEquityPoint, _PfEquityStats, _PfReport, _
 from pineforge_data.cli.backtest import (
     build_parser,
     ccxt_timeframe_to_pine,
+    main,
     parse_timestamp,
     run_harness,
     source_timeframe_to_pine,
@@ -359,6 +360,77 @@ def test_cli_can_route_harness_to_concurrent_server() -> None:
     assert args.server_url == "http://127.0.0.1:8000"
     assert args.execution_timeout == 60
     assert args.warmup_bars == 200
+
+
+def report_on_csv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minutes: list[int], *more: str
+) -> dict[str, object]:
+    """Runs the command on a CSV file with one bar for each named minute, without an engine."""
+
+    class FakeRuntime:
+        def run(self, _pine: str, _bars: list[Bar], **_kwargs: object) -> dict[str, object]:
+            return {"runtime": {}, "backtest": {}}
+
+    monkeypatch.setattr(
+        "pineforge_data.cli.backtest.DockerBacktestRuntime", lambda **_kwargs: FakeRuntime()
+    )
+    bars, pine = tmp_path / "bars.csv", tmp_path / "strategy.pine"
+    config, output = tmp_path / "config.json", tmp_path / "report.json"
+    rows = "".join(f"{minute * 60_000},1,2,1,2,10\n" for minute in minutes)
+    bars.write_text(f"timestamp,open,high,low,close,volume\n{rows}", encoding="utf-8")
+    pine.write_text("//@version=6\nstrategy('x')\n", encoding="utf-8")
+    config.write_text(json.dumps({"path": str(bars)}), encoding="utf-8")
+    code = main(
+        f"--pine {pine} --provider csv --venue file --symbol X --timeframe 1m".split()
+        + f"--provider-config {config} --output {output}".split()
+        + ["--start", "1970-01-01T00:00:00Z", "--end", "1970-01-08T00:00:00Z", *more]
+    )
+    assert code == 0
+    return cast(dict[str, object], json.loads(output.read_text(encoding="utf-8"))["data"])
+
+
+def test_report_names_the_longest_gap_and_says_when_the_bars_end_early(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = report_on_csv(tmp_path, monkeypatch, [*range(100), *range(400, 1_440)])
+
+    assert data["requested_bars"] == 1_140
+    assert (data["first_bar_ms"], data["last_bar_ms"]) == (0, 1_439 * 60_000)
+    assert (data["longest_gap_bars"], data["longest_gap_after_ms"]) == (300, 99 * 60_000)
+    said = "csv:file X 1m: no bars came for the last 6 days before 1970-01-08 00:00"
+    assert cast(str, data["warning"]).startswith(said)
+    assert capsys.readouterr().err == f"warning: {data['warning']}\n"
+
+
+def test_report_is_silent_when_the_bars_reach_the_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data = report_on_csv(tmp_path, monkeypatch, list(range(10_080)))
+
+    assert (data["longest_gap_bars"], data["longest_gap_after_ms"]) == (0, None)
+    assert data["warning"] is None
+    assert capsys.readouterr().err == ""
+
+
+def test_report_does_not_miss_the_nights_of_a_market_that_closes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    one_day = list(range(570, 960))  # 09:30 to 16:00
+    hours = ("--session", "0930-1600")
+
+    data = report_on_csv(tmp_path, monkeypatch, one_day, *hours, "--end", "1970-01-02T00:00:00Z")
+    assert data["warning"] is None
+    data = report_on_csv(tmp_path, monkeypatch, one_day, *hours)
+    assert "no bars came for the last 6 days" in cast(str, data["warning"])
+
+
+def test_report_does_not_miss_bars_that_the_limit_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = report_on_csv(tmp_path, monkeypatch, list(range(10_080)), "--limit", "100")
+
+    assert data["requested_bars"] == 100
+    assert data["warning"] is None
 
 
 def test_harness_loads_warmup_bars_and_gates_trading(

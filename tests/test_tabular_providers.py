@@ -124,6 +124,39 @@ def test_csv_single_instrument_dataset_binds_symbol_at_resolution(tmp_path: Path
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("source", ["csv", "sqlite", "sqlalchemy"])
+def test_a_long_pause_in_the_middle_does_not_end_the_read(source: str, tmp_path: Path) -> None:
+    minutes = [0, 1, 50_000, 50_001]
+    names = ("timestamp", "open", "high", "low", "close", "volume")
+    rows = [(minute * 60_000, 1, 2, 1, 2, 10) for minute in minutes]
+    path = tmp_path / "bars"
+    if source == "csv":
+        lines = [names, *rows]
+        path.write_text("\n".join(",".join(map(str, line)) for line in lines), encoding="utf-8")
+    else:
+        with sqlite3.connect(path) as connection:
+            connection.execute(f"CREATE TABLE bars ({' REAL, '.join(names)} REAL)")
+            connection.executemany("INSERT INTO bars VALUES (?, ?, ?, ?, ?, ?)", rows)
+    config = {
+        "csv": {"path": str(path)},
+        "sqlite": {"path": str(path), "table": "bars"},
+        "sqlalchemy": {"url": f"sqlite:///{path}", "table": "bars"},
+    }[source]
+
+    async def run() -> list[int]:
+        provider = create_provider(source, "file", config=config)
+        try:
+            market = await provider.resolve_market("X")
+            bars = await provider.fetch_bars(
+                BarRequest(market.instrument, "1m", 0, 60_000 * 60_000)
+            )
+            return [bar.timestamp_ms // 60_000 for bar in bars]
+        finally:
+            await provider.close()
+
+    assert asyncio.run(run()) == minutes
+
+
 def _write_sqlite(path: Path) -> None:
     with sqlite3.connect(path) as connection:
         connection.execute(

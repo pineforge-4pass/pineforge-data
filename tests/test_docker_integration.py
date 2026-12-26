@@ -197,7 +197,10 @@ def test_in_process_runner_matches_the_release_harness(in_process_check: dict[st
     assert in_process["metrics"] == release["metrics"]
     assert in_process["equity_curve"] == release["equity_curve"]
     summary = in_process["summary"]
-    assert summary["total_trades"] == release["summary"]["total_trades"] == len(expected_trades)
+    # Releases up to 1.16.0 (ABI 7) count the trade still open at the end, 2.x closed trades alone.
+    closed = sum(not trade["open_at_end"] for trade in expected_trades)
+    counted = closed if in_process_check["header_abi"] >= 9 else len(expected_trades)
+    assert summary["total_trades"] == release["summary"]["total_trades"] == counted
     assert summary["net_profit"] == release["summary"]["net_pnl"]
     for key in (
         "input_bars_processed",

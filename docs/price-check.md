@@ -123,7 +123,8 @@ forms than a backtest does:
 
 Where the file leaves something open, the report asks or says so, and one of these
 options answers. An answer is taken at its word: numbers or dates that don't fit it are
-reported with their lines, and an answer that the file doesn't need is named.
+reported with their lines. If the file itself says something else, such as a time zone
+beside each time, the command names the answer that it didn't use.
 
 | Your file | Say |
 |---|---|
@@ -155,8 +156,9 @@ milliseconds since 1970.
 - A clock that is an hour off for some weeks in the middle of a file, as when Europe's
   change of the clock is used for a share in New York. It shows only as missing bars
   and as bars outside the hours.
-- A point between thousands in a file that is separated by commas: 23.412 is read as a
-  little more than 23. If it means 23412, say `--decimal comma`.
+- Points between thousands where no price has decimals: 23.412 is read as a little more
+  than 23. If it means 23412, say `--decimal comma`. The report has a note on it, but
+  not for a file that is separated by commas and has no quotes.
 - A day that was copied over another one.
 - In a market that never closes, whether the clock runs hours off.
 

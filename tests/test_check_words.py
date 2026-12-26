@@ -320,6 +320,16 @@ def test_unknown_columns_name_two_columns_for_date_and_time(run: Run) -> None:
     assert out.endswith("If date and time stand in two columns, name both, as date and as time.\n")
 
 
+def test_missing_columns_say_how_to_name_them(run: Run) -> None:
+    """Prices such as 203 look like times of day, so nothing here looks like a row of prices."""
+    rows = "".join(f"{day:02}.01.2026,203,201,203,200\n" for day in range(12, 24))
+    Path("prices.csv").write_text("Datum,Zuletzt,Beginn,Hoch,Tief\n" + rows, encoding="utf-8")
+    out, _ = run("prices.csv", 1)
+    assert "stop: " in out and "--column time=1 --column open=2" in out.splitlines()[-1]
+    named = "--column time=1 --column open=3 --column high=4 --column low=5 --column close=2"
+    assert run(f"prices.csv {named}", 0)[0].startswith("12 bars")
+
+
 def test_the_market_file_of_the_lessons_is_taken(run: Run) -> None:
     text = _file(_rows())
     Path("prices.csv").write_text(text, encoding="utf-8")

@@ -159,10 +159,29 @@ def test_a_file_with_every_bar_twice_is_told_that_and_nothing_else(run: Run) -> 
         assert "56 bars" in run(option, 1) or "apart" not in run(option, 1)
 
 
-def test_four_hour_bars_that_begin_a_day_with_a_short_one_can_be_named(run: Run) -> None:
-    days = [day for day in _share(390)]
-    _write([at for day in days for at in (day, day.replace(hour=12, minute=0))], _zoned)
-    assert "16 bars of 240 minutes" in run(f"{MARKET} --bar 240", 0)
+@pytest.mark.parametrize("days", [1, 2, 3, 5, 8])
+@pytest.mark.parametrize("times", [((9, 30), (12, 0)), ((9, 30), (13, 30))])
+def test_the_true_size_of_a_share_s_four_hours_is_never_refused(
+    run: Run, days: int, times: tuple[tuple[int, int], ...]
+) -> None:
+    """The first bar of a day, or its last one, can be cut short by the hours."""
+    bars = [
+        day.replace(hour=hour, minute=minute)
+        for day in _share(390)[:days] for hour, minute in times
+    ]
+    _write(bars, _zoned)
+    assert f"{2 * days} bars of 240 minutes" in run(f"{MARKET} --bar 240", 0)
+    _write([at + timedelta(hours=4) for at in bars], _zoned)
+    run(f"{MARKET} --closing 240 --bar 240", 0)
+
+
+def test_a_size_that_the_file_leaves_open_is_believed_and_named(run: Run) -> None:
+    bars = [day.replace(hour=hour, minute=minute)
+            for day in _share(390)[:5] for hour, minute in ((9, 30), (12, 0))]
+    _write(bars, _zoned)
+    assert "Most bars in this file begin 150 minutes apart, which is less than --bar 240." in run(
+        "--bar 240", 0)
+    assert "Most bars" not in run("--bar 150", 0)
 
 
 @pytest.mark.parametrize(("size", "own"), [("W", "1 day"), ("D", "60 minutes")])
@@ -225,6 +244,60 @@ def test_a_closing_of_days_is_refused_with_the_option_for_it(run: Run, length: s
     said = run(f"--closing {length}", 2)
     assert f"--closing {length}: this option is for bars that are shorter than a day" in said
     assert "--day-stamp end" in said
+
+
+def test_a_wrong_closing_is_doubted_before_the_market(run: Run) -> None:
+    """Other hours would make the report clean, and every bar would open an hour early."""
+    _write(_share(60), _zoned)
+    last = run(f"{MARKET} --closing 60", 1).splitlines()[-1]
+    assert last.startswith("If the file is right, look first at the closing times that you named")
+    assert "60 minutes" in last and "the times in the file may be openings already" in last
+
+    _write(_share(60), lambda at: at.strftime("%Y-%m-%d %H:%M"))
+    last = run(f"{MARKET} --clock America/New_York --closing 60", 1).splitlines()[-1]
+    assert last.startswith("If the file is right, look first at the closing times that you named")
+
+
+@pytest.mark.parametrize("form", [_zoned, lambda at: f"{at:%Y-%m-%d}"], ids=["midnights", "dates"])
+def test_a_closing_of_minutes_beside_days_is_refused(
+    run: Run, form: Callable[[datetime], str]
+) -> None:
+    _write(_days(stamped_at_the_end=True), form)
+    said = run("--closing 60", 2)
+    assert "--closing 60: the bars in this file begin 1 day apart" in said
+    assert "--day-stamp end" in said
+
+
+def test_an_hour_a_day_can_be_named_as_what_it_is(run: Run) -> None:
+    """A thin market with one hourly bar each day looks like days."""
+    _write([day.replace(hour=16) for day in _share(390)], _zoned)
+    said = run("--bar 60 --closing 60", 0)
+    assert "from 6 January 2025 20:30" in said and "apart" not in said
+
+
+def test_a_point_that_may_group_thousands_names_its_option(run: Run) -> None:
+    _write(_share(60), _zoned, separator=";", number="{:.3f}".format)
+    words = "If a point stands between thousands here, say --decimal comma."
+    assert words in run(MARKET, 0).splitlines()
+    assert words not in run(f"{MARKET} --decimal point", 0)
+
+
+def test_a_file_that_holds_more_than_was_asked_for_is_told(run: Run) -> None:
+    _write(_share(60), _zoned)
+    words = "The file has bars outside the period that you named"
+    inside = "--asked-from 2025-01-06T14:30:00Z --asked-to 2025-01-15T21:30:00Z"
+    assert words not in run(f"{MARKET} {inside}", 0)
+    assert words in run(f"{MARKET} --asked-from 2025-01-08T14:30:00Z", 0)
+    assert words in run(f"{MARKET} --asked-to 2025-01-10T00:00:00Z", 0)
+
+
+def test_a_name_that_two_columns_have_is_refused(run: Run) -> None:
+    rows = "".join(f"2025-01-06T{hour:02}:30:00Z,10,13,9,12,7,11\n" for hour in range(9, 20))
+    Path("prices.csv").write_text("time,open,high,low,close,volume,close\n" + rows)
+    said = run("--column close=close", 2)
+    assert "--column close=close: columns 5 and 7 have this name; say the number" in said
+    run("--column close=5", 0)
+    run("--column close=7", 0)
 
 
 def test_a_column_is_taken_at_its_word_and_shown(run: Run) -> None:

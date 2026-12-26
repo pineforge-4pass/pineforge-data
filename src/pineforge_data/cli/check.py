@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import BinaryIO, TextIO
 
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
-from ..price_check._bars import size_named
+from ..price_check._bars import _duration, size_named, usual
 from ..price_check.hours import is_timezone, read_session
 from ..price_check.names import PRICES, SPACE, Layout, chosen, is_beginning, plain
-from ..price_check.reader import _Reader
+from ..price_check.reader import _Reader, read_into
 from ..price_check.report import _size_words as size_words
-from ..price_check.times import FileClock, TimeColumn, closing_length
+from ..price_check.times import DAY, FileClock, TimeColumn, closing_length
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -230,12 +230,16 @@ def _hints(report: Report, args: argparse.Namespace) -> Iterator[str]:
         match finding["kind"]:
             case "question":
                 yield _answer_line(finding["values"])
+            case "columns":
+                yield _answer_line({"ask": "columns"})
             case "bar_size_unclear" if args.bar is None:
                 yield ("If you know how long a bar is, name it with --bar, "
                        "for example --bar 240 for four hours.")
             case "closing_times" if args.closing is None and report["data"]["bar"]:
                 yield ("If these are the times at which the bars end, read the file with "
                        f"--closing {report['data']['bar']}.")
+            case "decimal_point":
+                yield "If a point stands between thousands here, say --decimal comma."
             case "number" if args.decimal is not None:
                 yield ("If these numbers have the other decimal sign, leave out "
                        f"--decimal {args.decimal}: the file may answer by itself.")
@@ -258,22 +262,35 @@ class _Silent:
     def read(self, bar: Row, /) -> None: ...
 
 
-def _refuse_too_long(
+def _too_long(
     sample: bytes | str, told: Mapping[str, object], args: argparse.Namespace
-) -> None:
-    """A bar can't be longer than the way to the next one. A shorter one can: nobody traded."""
+) -> Iterator[str]:
+    """Hold a named length against the distances of the first hundred bars.
+
+    Where one distance makes up two thirds of them, a longer bar is refused. Elsewhere the hours
+    may cut the first or the last bar of a day short, so the answer is believed and named.
+    """
+    times: list[int] = []
     others = {name: answer for name, answer in told.items() if name != "closing"}
-    report = check_file(sample, told=others)
-    own = size_named(report["data"]["bar"])
-    if own is None or any(item["kind"] == "bar_size_unclear" for item in report["findings"]):
+    read_into(_Silent(), sample, told=others, hear=lambda bar, _: times.append(bar["time"]))
+    ms, counts = usual(times[:101])
+    own = _duration(ms) if ms else None
+    if own is None:
         return
+    clear = counts[ms] >= 3 and 3 * counts[ms] >= 2 * counts.total()
+    apart, named = size_words(own.name), size_named(args.bar)
+    if args.closing is not None and own.ms >= DAY and (named is None or named.ms >= DAY) and clear:
+        raise ValueError(f"--closing {args.closing}: the bars in this file begin {apart} apart. "
+                         "For days that stand at their end, say --day-stamp end")
     for option, name in (("--bar", args.bar), ("--closing", args.closing)):
         size = size_named(name)
-        if size is not None and size.ms > own.ms:
-            raise ValueError(
-                f"{option} {name}: the bars in this file begin {size_words(own.name)} apart, "
-                "so they can't be that long"
-            )
+        if size is None or size.ms <= own.ms:
+            continue
+        if clear:
+            raise ValueError(f"{option} {name}: the bars in this file begin {apart} apart, "
+                             "so they can't be that long")
+        yield (f"Most bars in this file begin {apart} apart, which is less than {option} {name}. "
+               "That is right if the trading hours cut the first or the last bar of a day short.")
 
 
 def _not_followed(
@@ -309,6 +326,15 @@ def _not_followed(
                f"midnight {'ends' if ends else 'begins'} its day.")
 
 
+def _outside_the_period(report: Report, start: int | None, end: int | None) -> bool:
+    first, last = report["data"]["first"], report["data"]["last"]
+    if not first or not last:
+        return False
+    return (start is not None and _timestamp(first) < start) or (
+        end is not None and _timestamp(last) >= end
+    )
+
+
 def _first_look(
     sample: bytes | str, facts: Facts, told: Mapping[str, object], bar: str | None,
 ) -> _Reader:
@@ -319,6 +345,11 @@ def _first_look(
     if layout is not None and isinstance(wanted, Mapping):
         found = chosen(told, layout.names, layout.width)
         for role, choice in wanted.items():
+            same = [str(number) for number, name in enumerate(layout.names or [], 1)
+                    if isinstance(choice, str) and name.strip(SPACE) == choice.strip(SPACE)]
+            if len(same) > 1:
+                raise ValueError(f"--column {role}={choice}: columns {' and '.join(same)} have "
+                                 "this name; say the number")
             if role in found:
                 continue
             shown = choice + 1 if isinstance(choice, int) else choice
@@ -428,8 +459,7 @@ def main(argv: list[str] | None = None) -> int:
             pieces = _pieces(stream)
             sample = next(pieces, b"")
             reader = _first_look(sample, facts, told, args.bar)
-            if args.bar is not None or args.closing is not None:
-                _refuse_too_long(sample, told, args)
+            lengths = list(_too_long(sample, told, args)) if args.bar or args.closing else []
             report = check_file(
                 chain((sample,), pieces), facts=facts, told=told, bar=args.bar,
                 gaps="no_trade" if args.gaps else None, prices=args.prices,
@@ -445,7 +475,12 @@ def main(argv: list[str] | None = None) -> int:
             item["text"] = ("Whether the prices lie on the market's price steps: here the step "
                             "changes with the price (variable_tick_size).")
     asked = any(finding["kind"] == "question" for finding in report["findings"])
-    passed_by = [] if asked else list(_not_followed(args, reader, report["data"]["bar"]))
+    passed_by = [] if asked else [
+        *lengths, *_not_followed(args, reader, report["data"]["bar"])
+    ]
+    if _outside_the_period(report, start, end):
+        passed_by.append("The file has bars outside the period that you named with --asked-from "
+                         "and --asked-to.")
     if args.json:
         print(json.dumps(report))
         for line in passed_by:

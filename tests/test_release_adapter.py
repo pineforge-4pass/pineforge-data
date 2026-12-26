@@ -9,6 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from xml.etree import ElementTree
 
 import pytest
@@ -1942,7 +1943,7 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
         state["git"].append(args)
         if args == ("fetch", "origin", "refs/tags/v0.4.0"):
             return ""
-        assert args == ("rev-parse", "v0.4.0^{commit}")
+        assert args == ("rev-parse", "FETCH_HEAD^{commit}")
         return source
 
     def snapshot(revision, root):
@@ -2006,11 +2007,44 @@ def assert_saved_recovery_verification_order(state):
         ("verify-package-complete", "0.4.0"), ("verify-local", state["root"]),
     ]
     assert state["git"] == [
-        ("fetch", "origin", "refs/tags/v0.4.0"), ("rev-parse", "v0.4.0^{commit}"),
+        ("fetch", "origin", "refs/tags/v0.4.0"), ("rev-parse", "FETCH_HEAD^{commit}"),
     ]
     assert state["reads"].count("https://pypi.org/pypi/pineforge-data/0.4.0/json") == 2
     assert state["snapshot_files"] == [sorted(contract.UPDATE_FILES)]
     assert state["processes"] == []
+
+
+@pytest.mark.parametrize("code", [502, 503, 504])
+def test_fetch_asks_a_busy_server_again(monkeypatch, code):
+    asked, waited = [], []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        if len(asked) < 4:
+            raise HTTPError(request.full_url, code, "Backend.max_conn reached", {}, None)
+        return io.BytesIO(b"facts")
+
+    monkeypatch.setattr(contract, "urlopen", urlopen)
+    monkeypatch.setattr("time.sleep", waited.append)
+    assert contract.fetch("https://example.test/facts.json") == b"facts"
+    assert asked == ["https://example.test/facts.json"] * 4
+    assert waited == [2, 5, 10]
+
+
+@pytest.mark.parametrize(("code", "times"), [(503, 4), (404, 1)])
+def test_fetch_gives_up_in_the_end_and_at_once_on_other_answers(monkeypatch, code, times):
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request.full_url)
+        raise HTTPError(request.full_url, code, "refused", {}, None)
+
+    monkeypatch.setattr(contract, "urlopen", urlopen)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with pytest.raises(HTTPError) as refused:
+        contract.fetch("https://example.test/facts.json")
+    assert refused.value.code == code
+    assert len(asked) == times
 
 
 def test_tagged_source_in_a_shallow_checkout_without_tags(tmp_path, monkeypatch):

@@ -166,9 +166,9 @@ def candidate_gate(repo: str, pr: dict[str, Any]) -> dict[str, Any]:
 
 
 def tagged_source(tag: str) -> str:
-    """The commit that the origin's tag names."""
+    """The commit that the origin's tag names, also in a checkout that has no tags."""
     git("fetch", "origin", f"refs/tags/{tag}")
-    return git("rev-parse", f"{tag}^{{commit}}")
+    return git("rev-parse", "FETCH_HEAD^{commit}")
 
 
 def verified_package(

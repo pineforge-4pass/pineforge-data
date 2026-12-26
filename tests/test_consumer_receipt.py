@@ -480,7 +480,7 @@ def test_cli_targetless_package_carries_actual_outcome_through_every_publisher_s
         assert args[0] == "rev-parse"
         return {
             f"{source}^{{tree}}": state["python_evidence"]["tree"],
-            f"{source}^1": BASE, "v0.3.1^{commit}": source,
+            f"{source}^1": BASE, "FETCH_HEAD^{commit}": source,
         }[args[1]]
 
     def fetch(url, headers=None):
@@ -2654,7 +2654,7 @@ def test_first_adopter_returns_exact_bootstrap_identity(
         == (FIXTURES / "bootstrap/distribution-identity.json").read_bytes()
     )
     assert ("git", "fetch", "origin", "refs/tags/v0.3.0") in bootstrap_observed["calls"]
-    assert ("git", "rev-parse", "v0.3.0^{commit}") in bootstrap_observed["calls"]
+    assert ("git", "rev-parse", "FETCH_HEAD^{commit}") in bootstrap_observed["calls"]
     assert not any(call[0] == "snapshot" for call in bootstrap_observed["calls"])
 
 

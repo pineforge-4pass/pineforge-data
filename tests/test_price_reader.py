@@ -180,6 +180,45 @@ def test_numeric_grammar_and_decimal_answers() -> None:
     assert [item["column"] for item in large.faults] == ["open", "high", "low", "close"]
 
 
+@pytest.mark.parametrize(("row", "thousands", "decimals"), [
+    # Taiwan's index out of Excel: the prices have commas, the volume has none.
+    ('"23,412","23,431","23,337","23,350",8070', (23412, 8070), (23.412, 8070)),
+    ('23412,23431,23337,23350,"8,070"', (23412, 8070), (23412, 8.07)),
+    ('"23,412","23,431","23,337","23,350","8,070"', (23412, 8070), (23.412, 8.07)),
+])
+def test_a_number_without_a_comma_does_not_say_what_the_others_mean(
+    row: str, thousands: tuple[float, float], decimals: tuple[float, float]
+) -> None:
+    file = "time,open,high,low,close,volume\n" + "".join(
+        f"{1740960000 + 3600 * hour},{row}\n" for hour in range(50)
+    )
+    assert events(file).faults[0]["values"] == {"ask": "decimal"}
+    for sign, wanted in ((".", thousands), (",", decimals)):
+        read = events(file, decimal=sign)
+        assert not read.faults and len(read.rows) == 50
+        assert (read.rows[0]["open"], read.rows[0]["volume"]) == wanted
+
+
+@pytest.mark.parametrize(("proof", "opening"), [
+    ('"1,234,567"', 23412), ('"8,070.5"', 23412), ('"12,5"', 23.412),
+])
+def test_one_number_that_proves_its_sign_answers_for_all(proof: str, opening: float) -> None:
+    prices = '"23,412","23,431","23,337","23,350"'
+    file = "time,open,high,low,close,volume\n" + "".join(
+        f"{1740960000 + 3600 * hour},{prices},{8070 if hour < 30 else proof}\n"
+        for hour in range(50)
+    )
+    read = events(file)
+    assert not read.faults and {bar["open"] for bar in read.rows} == {opening}
+
+
+def test_a_point_that_may_mean_thousands_is_named_beside_a_plain_volume_too() -> None:
+    """Germany's index out of Excel, whose whole points are grouped with a point."""
+    file = "time;open;high;low;close;volume\n1740960000;23.412;23.431;23.337;23.350;8070\n"
+    assert events(file).order == ["decimal_point", "row"]
+    assert events(file, decimal=",").rows[0]["open"] == 23412
+
+
 def test_dates_with_two_readings_and_a_separate_clock() -> None:
     text = "Date;Time (UTC);Open;High;Low;Close\n03/04/2025;08:30;12;15;10;13\n"
     assert events(text).faults[0]["values"] == {"ask": "day_first"}
@@ -188,7 +227,10 @@ def test_dates_with_two_readings_and_a_separate_clock() -> None:
     assert events(text, day_first=True).rows[0]["time"] == april
     assert events(text, dayFirst=False).rows[0]["time"] == march
     certain = text + "14/04/2025;08:30;13;17;10;16\n"
-    assert events(certain, day_first=False).rows[0]["time"] == april
+    assert events(certain).rows[0]["time"] == april
+    said = events(certain, day_first=False)  # An answer holds; the line that contradicts it stops.
+    assert said.rows[0]["time"] == march and len(said.rows) == 1
+    assert [(item["kind"], item["line"]) for item in said.faults] == [("time_mixed", 3)]
 
 
 def test_a_date_with_a_colon_and_a_skipped_or_repeated_hour() -> None:

@@ -36,6 +36,8 @@ EXAMPLE = ROOT / "tests" / "price_check" / "cases" / "missing-bars"
 )
 def test_session_examples_name_the_weekdays(page: Path, defaults: str) -> None:
     text = page.read_text(encoding="utf-8")
+    # The hours of one day need no weekdays, and hours joined by a U are named as what isn't read.
+    text = re.sub(r'`"session_corrections": .*?`|`\d{4}-\d{4}U\S*`', "", text)
     sessions = re.findall(r"\b\d{4}F?-\d{4}(?:,\d{4}-\d{4})*(?::\w+)?", text)
     market = json.loads((EXAMPLE / "facts.json").read_bytes())
     hours = read_session(market["session"])

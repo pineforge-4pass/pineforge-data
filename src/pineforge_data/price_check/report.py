@@ -792,6 +792,9 @@ def _doubts(report: Report, told: Mapping[str, object]) -> list[str]:
     wrong = {finding["kind"] for finding in report["findings"] if finding["grade"] == "wrong"}
     if wrong & {"other_time_zone", "no_summer_time"}:
         doubts.append(_doubt_of_clock(told.get("clock"), facts["timezone"]))
+    kinds = {finding["kind"] for finding in report["findings"]}
+    if kinds & {"outside_hours", "empty_days"} and (facts["session"] or "").endswith(":12345"):
+        doubts.append("In trading hours 1 is Sunday: Monday to Friday is :23456, not :12345.")
     if "off_step" in wrong:
         doubts.append(
             "Prices that were adjusted for dividends or splits lie between the steps, too. "

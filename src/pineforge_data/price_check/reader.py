@@ -274,7 +274,8 @@ def _volume(text: str, sign: str | None) -> str | None:
     return None
 
 
-def _sign(text: str, separator: str) -> str:
+def _sign(text: str) -> str:
+    """The sign before the decimals. In front of exactly three digits it may group thousands."""
     text = _bare(text)
     if text.startswith(("+", "-")):
         text = text[1:]
@@ -284,15 +285,14 @@ def _sign(text: str, separator: str) -> str:
         return ""
     commas, points = text.count(","), text.count(".")
     if not commas and not points:
-        return "plain" if len(text) > 3 else ""
+        return ""  # 8070 as a volume says nothing on prices such as 23,412.
     if commas and points:
         return "," if text.rfind(",") > text.rfind(".") else "."
     if commas + points > 1:
         return "." if commas else ","
     sign = "," if commas else "."
     whole, fraction = text.split(sign)
-    if (len(fraction) == 3 and 0 < len(whole) <= 3 and whole[0] != "0"
-            and (sign == "," or separator != ",")):
+    if len(fraction) == 3 and 0 < len(whole) <= 3 and whole[0] != "0":
         return "?" + sign
     return sign
 
@@ -499,9 +499,9 @@ class _Reader:
         self.day_answer: str | None = None
         self.late: int | None = None
         self.noted = False
-        self.decimal: str | None = None
-        self.unsure: tuple[str, _Record] | None = None
-        self.plain = False
+        sign = told.get("decimal")
+        self.decimal: str | None = str(sign) if sign in (",", ".") else None
+        self.unsure: dict[str, _Record] = {}
         self.active: list[int] = []
         self.last: int | None = None
         self.ended: int | None = None
@@ -681,16 +681,12 @@ class _Reader:
 
     def _look_at_numbers(self, row: _Record, layout: Layout) -> None:
         for pos in layout.numeric():
-            sign = _sign(cell(row.cells, pos), layout.separator)
+            sign = _sign(cell(row.cells, pos))
             if sign in (".", ","):
                 self.decimal = sign
                 return
-            if sign == "plain":
-                self.plain = True
-            elif sign and not self.unsure:
-                self.unsure = (sign[1], row)
-        if self.plain and self.unsure:
-            self.decimal = self.unsure[0]
+            if sign:
+                self.unsure.setdefault(sign[1], row)
 
     def _resolve_time(
         self, pending: list[_Record | _Problem], column: TimeColumn, complete: bool,
@@ -880,15 +876,13 @@ class _Reader:
             if self.done:
                 return
         if not self.decimal and self.unsure:
-            sign, row = self.unsure
-            answer = self.told.get("decimal")
-            if answer is None:
-                if sign == ",":
-                    self._ask("decimal", row.end)
-                    return
-                self.check.fault({"kind": "decimal_point", "line": self._line(row.start),
-                                  "column": None})
-            self.decimal = "," if answer == "," else "."
+            if "," in self.unsure:
+                self._ask("decimal", self.unsure[","].end)
+                return
+            if layout.separator != ",":  # Between commas a point hardly ever groups thousands.
+                self.check.fault({"kind": "decimal_point", "column": None,
+                                  "line": self._line(self.unsure["."].start)})
+            self.decimal = "."
         self.waiting = None
         current = self.quotable
         for item in pending:

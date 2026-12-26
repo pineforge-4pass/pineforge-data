@@ -217,7 +217,8 @@ def test_requested_time_limits(run: Run, options: str, side: str | None, count: 
 @pytest.mark.parametrize(
     ("ask", "data", "choices"),
     [
-        ("clock", HEADER + FIRST.replace("Z", ""), ["--clock UTC", "--clock America/New_York"]),
+        ("clock", HEADER + FIRST.replace("Z", ""),
+         ["--clock UTC", "--clock America/New_York", "--clock America/New_York+7"]),
         ("day_first", HEADER + FIRST.replace("2025-01-02", "03/04/2025"),
          ["--day-first", "--month-first"]),
         ("decimal", "time;open;high;low;close\n2025-01-02T14:30Z;27,100;29,100;26,100;28,100\n",
@@ -242,7 +243,7 @@ def test_each_printed_answer_reads_the_file(
     hint = words.splitlines()[-1]
     assert words == report_text(report) + "\n" + hint + "\n"
     answers = re.findall(
-        r"--clock [A-Za-z_/]+|--(?:day|month)-first|--decimal [a-z]+|"
+        r"--clock [A-Za-z_/]+(?:\+[0-9]+)?|--(?:day|month)-first|--decimal [a-z]+|"
         r"--column [a-z]+=[0-9]+(?: --column [a-z]+=[0-9]+)*", hint
     )
     assert answers == choices

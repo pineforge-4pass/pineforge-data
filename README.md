@@ -5,7 +5,7 @@
 [![CI](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml/badge.svg)](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://pineforge-4pass.github.io/pineforge-data/)
 
-> **Known fault, fix due on Monday, 28 December 2026:** a download from a market with long pauses can end too early without saying so. Compare its last bar with the end that you asked for; [#210](https://github.com/pineforge-4pass/pineforge-data/issues/210) names the markets and shows how to get all bars until then.
+> **Coinbase's own bars:** outside the busiest markets a bar can hold trades that were made after its end, some of them many minutes later. Its close is then a later price, and in the quietest markets such a trade counts again in the one-minute bar to which it belongs. We compared the one-minute bars of 14 October and 9 December 2026 with the single trades. The close was another one in fewer than 1 of 100 bars of BTC-USD, 8 of LTC-USD, 23 of LINK-USD, 34 of BAT-USD, and 38 to 43 of FARM-USD, SNX-USD and CHZ-USD. The largest difference was 0.1 to 0.3 percent in the first three markets and 1.3 to 4.6 percent in the others. In the last five markets hourly bars differ even more often, and at least half of the daily bars do (compared over longer stretches of October and December). Bars made of Coinbase's single trades are right; this package doesn't make them yet.
 
 Fetch normalized market data and run raw PineScript strategies through
 PineForge.

@@ -473,7 +473,7 @@ class FxMacroDataProvider:
 
             offset = int(params["offset"])
             next_offset = _next_offset(payload, offset, len(records))
-            if next_offset is None or not records:
+            if next_offset is None:
                 break
             params["offset"] = next_offset
 

@@ -18,7 +18,7 @@ An `Instrument` separates portable market meaning from provider identity.
 | `contract` | derivative terms, or `None` for non-contract markets |
 | `timezone` | IANA timezone used by Pine date/session behavior |
 | `session` | Pine-compatible session description |
-| `volume_unit` | meaning of bar/trade volume, such as base or contracts |
+| `volume_unit` | what one unit of bar and trade volume is, such as `base` or `contracts`; `unknown` if nobody compared it |
 
 Do not parse `symbol` to derive the other fields. Providers must populate them
 from their market catalog.

@@ -235,6 +235,17 @@ def test_pagination_must_advance() -> None:
         fetch(provider)
 
 
+def test_an_empty_page_in_the_middle_does_not_end_the_walk() -> None:
+    record = {"date": "2026-07-31", "val": 1.0, "announcement_datetime": 1_786_105_800}
+    empty = {"pagination": {"has_more": True, "next_offset": 100}, "data": []}
+    transport = FakeTransport([ok(empty), ok({"data": [record]})])
+
+    observations = fetch(FxMacroDataProvider(transport=transport))
+
+    assert [observation.value for observation in observations] == [1.0]
+    assert [call[1]["offset"] for call in transport.calls] == [0, 100]
+
+
 def test_malformed_records_raise() -> None:
     page = {"data": [{"date": "July 2026", "val": 1.0, "announcement_datetime": 1_786_105_800}]}
     provider = FxMacroDataProvider(transport=FakeTransport([ok(page)]))

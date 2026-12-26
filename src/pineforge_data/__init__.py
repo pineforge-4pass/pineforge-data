@@ -8,6 +8,7 @@ from .backtest import (
     PineForgeBacktestRunner,
 )
 from .compile_cache import CompileCache
+from .coverage import IncompleteBarsWarning
 from .docker_runtime import (
     DockerBacktestRuntime,
     DockerExecutionError,
@@ -99,6 +100,7 @@ __all__ = [
     "FxMacroDataResponse",
     "FxMacroDataTransport",
     "HistoricalBarProvider",
+    "IncompleteBarsWarning",
     "Instrument",
     "LiveTradeProvider",
     "MacroDataProvider",

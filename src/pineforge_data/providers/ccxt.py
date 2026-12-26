@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Mapping, Sequence
+from decimal import Decimal
 from importlib import import_module
 from math import isfinite
-from typing import Protocol, cast
+from typing import NamedTuple, Protocol, cast
 
+from ..coverage import IncompleteBarsWarning, bar_coverage
 from ..models import (
     AssetClass,
     Bar,
@@ -141,6 +144,36 @@ _CCXT_MARKET_TYPES = {
     "option": MarketType.OPTION,
 }
 _CONTRACT_MARKET_TYPES = {MarketType.SWAP, MarketType.FUTURE, MarketType.OPTION}
+# No exchange in CCXT's table of features gives fewer bars than this for one question.
+_SMALLEST_PAGE = 100
+# The bars of linear contracts were compared with these exchanges' own: the volume counts coins.
+_COIN_VOLUME_EXCHANGES = frozenset({"binance", "bybit", "okx"})
+
+
+class _Window(NamedTuple):
+    """Endpoint caps and how far an empty answer is known to reach."""
+
+    limit: int | None = None
+    compared: int = _SMALLEST_PAGE
+    max_days: int | None = None
+    by_date: bool = False
+    discard_later: bool = False
+
+
+_WINDOWS = {
+    "bitget": _Window(100, max_days=90),  # 2026-12-26: older coin futures, at most 90 days.
+    "hollaex": _Window(500, discard_later=True),  # 2026-12-26: also sends unrelated latest bars.
+    "bitbank": _Window(by_date=True),  # CCXT requests one UTC date, not a sliding window.
+    "binance": _Window(1_000, compared=1_000),  # 2026-12-26: also for contracts.
+    "binanceusdm": _Window(1_000, compared=1_000),  # 2026-12-26: not 500 as in the table.
+    "binancecoinm": _Window(1_000, compared=1_000),  # 2026-12-26: same for inverse contracts.
+    "bybit": _Window(compared=1_000),  # 2026-12-26: last opening after an empty stretch.
+    "weex": _Window(max_days=90),  # 2026-12-26: longer contract windows are refused.
+    "coinbase": _Window(compared=300),  # 2026-12-26: empty windows, not just full pages.
+    "coinbaseexchange": _Window(compared=300),  # 2026-12-26: empty windows.
+    "okx": _Window(compared=300),  # 2026-12-26: empty windows.
+}
+_DAY_MS = 86_400_000
 
 
 class CcxtProvider:
@@ -232,11 +265,14 @@ class CcxtProvider:
             except ValueError as exc:
                 raise CcxtDataError(f"invalid contract metadata for {symbol}: {exc}") from exc
 
+        counts_coins = contract is None or (
+            contract.linear is True and self.exchange_id in _COIN_VOLUME_EXCHANGES
+        )
         return MarketListing(
             instrument=Instrument(
                 symbol=symbol,
                 venue=self.venue,
-                volume_unit="contracts" if is_contract else "base",
+                volume_unit="base" if counts_coins else "unknown",
                 asset_class=AssetClass.CRYPTO,
                 market_type=market_type,
                 base=_optional_text(raw.get("base"), "market.base"),
@@ -295,12 +331,36 @@ class CcxtProvider:
 
         observed_at_ms = min(request.end_ms, self._exchange.milliseconds())
         cursor = request.start_ms
+        window = _WINDOWS.get(self.exchange_id, _Window())
+        if window.by_date and request.timeframe not in ("1m", "5m", "15m", "30m", "1h"):
+            raise CcxtCapabilityError(
+                "bitbank gives bars longer than one hour by the year, and CCXT asks for "
+                "a single day. Ask for bars of 1h or shorter."
+            )
+        page = self.page_limit
+        if cursor < observed_at_ms:
+            await self._exchange.load_markets(False, self.market_params)
+            page = self._page(request.instrument.symbol, timeframe_ms, window)
+            if not window.by_date:
+                # The first question begins like all later ones, 1 ms behind a bar: some exchanges
+                # leave out a bar that begins exactly when asked. A start of zero means the latest
+                # bars at some, and none has bars from 1 January 1970. Only a request that ends on
+                # that day, as in somebody's own tests, begins there.
+                earliest = _DAY_MS if observed_at_ms > _DAY_MS else 0
+                cursor = max(earliest, request.start_ms - timeframe_ms + 1)
+        careful = _SMALLEST_PAGE if self.ohlcv_params else window.compared
         by_timestamp: dict[int, Bar] = {}
-        while cursor < request.end_ms:
+        in_a_pause = False
+        while cursor < observed_at_ms:
             remaining = None if request.limit is None else request.limit - len(by_timestamp)
             if remaining is not None and remaining <= 0:
                 break
-            batch_limit = self.page_limit if remaining is None else min(self.page_limit, remaining)
+            if in_a_pause:
+                batch_limit = max(page, 2)
+            elif remaining is None:
+                batch_limit = page
+            else:
+                batch_limit = min(page, remaining)
             raw_bars = await self._exchange.fetch_ohlcv(
                 request.instrument.symbol,
                 request.timeframe,
@@ -308,26 +368,59 @@ class CcxtProvider:
                 batch_limit,
                 self.ohlcv_params,
             )
-            if not raw_bars:
-                break
 
-            max_timestamp = cursor - 1
-            for raw in raw_bars:
+            newest_ms = cursor - 1
+            for raw in raw_bars or ():
                 bar = self._normalize_bar(raw, request)
-                max_timestamp = max(max_timestamp, bar.timestamp_ms)
+                if window.discard_later and bar.timestamp_ms >= cursor + batch_limit * timeframe_ms:
+                    continue
+                newest_ms = max(newest_ms, bar.timestamp_ms)
                 if (
                     request.start_ms <= bar.timestamp_ms < request.end_ms
                     and bar.timestamp_ms + timeframe_ms <= observed_at_ms
                 ):
                     by_timestamp[bar.timestamp_ms] = bar
 
-            next_cursor = max_timestamp + 1
-            if next_cursor <= cursor:
-                break
-            cursor = next_cursor
+            # Nothing at or behind the cursor is no end: the market may pause or begin later.
+            in_a_pause = newest_ms < cursor
+            if in_a_pause and window.by_date:
+                cursor = (cursor // _DAY_MS + 1) * _DAY_MS
+            elif in_a_pause:
+                # The last bar that the exchange has looked at begins one bar less behind the
+                # cursor. So a question for a single bar leads nowhere; the next one is larger.
+                looked_at = min(batch_limit, careful)
+                cursor += (looked_at - 1) * timeframe_ms
+            else:
+                cursor = newest_ms + 1
 
-        bars = sorted(by_timestamp.values(), key=lambda bar: bar.timestamp_ms)
-        return bars if request.limit is None else bars[: request.limit]
+        bars = sorted(by_timestamp.values(), key=lambda bar: bar.timestamp_ms)[: request.limit]
+        coverage = bar_coverage(
+            bars,
+            timeframe_ms=timeframe_ms,
+            start_ms=request.start_ms,
+            end_ms=observed_at_ms,
+            cut_by_limit=len(bars) == request.limit,
+        )
+        if coverage.warning:
+            warnings.warn(
+                IncompleteBarsWarning(
+                    f"{self.name} {request.instrument.symbol} {request.timeframe}: "
+                    f"{coverage.warning}"
+                ),
+                stacklevel=2,
+            )
+        return bars
+
+    def _page(self, symbol: str, timeframe_ms: int, window: _Window) -> int:
+        """Keep the first bars in reach even when the exchange gives only the last ones."""
+        feature_value = getattr(self._exchange, "feature_value", None)
+        known = feature_value(symbol, "fetchOHLCV", "limit") if callable(feature_value) else None
+        cap = known if type(known) is int and known > 0 else _SMALLEST_PAGE
+        if window.limit is not None:
+            cap = min(cap, window.limit) if self.ohlcv_params else window.limit
+        if window.max_days is not None:
+            cap = min(cap, max(1, window.max_days * _DAY_MS // timeframe_ms))
+        return min(cap, self.page_limit)
 
     def _trade_key(self, raw: Mapping[str, object], tick: TradeTick) -> tuple[object, ...]:
         trade_id = raw.get("id")
@@ -341,12 +434,21 @@ class CcxtProvider:
         subscription: TradeSubscription,
         sequence: int,
     ) -> TradeTick:
+        quantity = _number(raw.get("amount"), "amount")
+        contract = subscription.instrument.contract
+        if (
+            contract is not None
+            and contract.contract_size is not None
+            and subscription.instrument.volume_unit == "base"
+        ):
+            # CCXT counts contracts in a trade also where the same market's bars count coins.
+            quantity = float(Decimal(str(quantity)) * Decimal(str(contract.contract_size)))
         return TradeTick(
             instrument=subscription.instrument,
             timestamp_ms=_timestamp(raw.get("timestamp")),
             sequence=sequence,
             price=_number(raw.get("price"), "price"),
-            quantity=_number(raw.get("amount"), "amount"),
+            quantity=quantity,
             source=self.name,
         )
 

@@ -86,6 +86,7 @@ passes `--venue` plus the JSON object from `--provider-config` to the factory.
 - normalized provider ID, venue, base/quote/settle, and contract terms;
 - catalog filtering through `MarketQuery`;
 - confirmed OHLCV behavior, pagination, deduplication, and source provenance;
+- an empty page in the middle of a request, with bars behind it;
 - close/cleanup behavior and explicit missing-capability errors;
 - no network access or credentials in CI.
 

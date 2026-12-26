@@ -232,7 +232,8 @@ def fetch_minutes(
     )
     instrument = Instrument("BTC/USDT", venue=exchange.id)
     request = BarRequest(instrument, "1m", START, START + end * MINUTE, limit)
-    return [(bar.timestamp_ms - START) // MINUTE for bar in asyncio.run(provider.fetch_bars(request))]
+    bars = asyncio.run(provider.fetch_bars(request))
+    return [(bar.timestamp_ms - START) // MINUTE for bar in bars]
 
 
 @pytest.mark.parametrize("name", ["bitget", "bullish", "weex"])
@@ -489,11 +490,11 @@ def test_custom_parameters_reach_the_exchange_unchanged() -> None:
         id = "binance"
 
         async def fetch_ohlcv(self, symbol, timeframe, since, limit, params):
-            assert params == {"limit": 1_500, "endTime": 5 * MINUTE}
+            assert params == {"limit": 1_500, "endTime": START + 5 * MINUTE}
             return await super().fetch_ohlcv(symbol, timeframe, since, limit, params)
 
     exchange = Custom([0, 1], window_in_table=500)
-    params = {"limit": 1_500, "endTime": 5 * MINUTE}
+    params = {"limit": 1_500, "endTime": START + 5 * MINUTE}
     assert fetch_minutes(exchange, 2, ohlcv_params=params) == [0, 1]
     assert set(exchange.limits) == {500}
 

@@ -64,8 +64,8 @@ and `generated_cpp_sha256`.
 
 ## Runtime channel
 
-The Dockerfile defaults to a semver-and-digest-pinned release image: 1.0.0
-(engine 1.0.0, codegen 1.0.0). Override it at build time for a rolling
+The Dockerfile defaults to a semver-and-digest-pinned release image, the same as
+`pineforge_data.DEFAULT_RELEASE_IMAGE`. Override it at build time for a rolling
 development server:
 
 ```bash
@@ -74,8 +74,15 @@ docker build -f docker/server.Dockerfile \
   -t pineforge-data-server:latest .
 ```
 
-To build on the previous release, 0.1.12 (engine 0.11.0, codegen 0.9.0), pass
-`--build-arg PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:0.1.12@sha256:312b9d908390b828484617472c749d5815feb75507da87eae2f6902cfe3d47b1`.
+To build on 1.16.0, the default of `pineforge-data` 0.4.0, name that image and the
+hub commit that made it:
+
+```bash
+docker build -f docker/server.Dockerfile \
+  --build-arg PINEFORGE_RELEASE_IMAGE=ghcr.io/pineforge-4pass/pineforge-release:1.16.0@sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60 \
+  --build-arg PINEFORGE_HUB_COMMIT=3edd1935c0d1760017597c412be4569129c6da6b \
+  -t pineforge-data-server:1.16.0 .
+```
 
 Do not use the rolling channel for reproducibility-sensitive production runs.
 The cache key includes component/release identity, so a runtime upgrade cannot

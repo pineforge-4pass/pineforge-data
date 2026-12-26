@@ -75,12 +75,12 @@ def test_fixture_pages_become_release_and_vintage_observations() -> None:
         (o.period_end_ms, o.released_at_ms, o.vintage_at_ms, o.value) for o in observations
     ] == [
         # June: no revisions, one vintage at the release time
-        (1_782_777_600_000, 1_783_513_800_000, 1_783_513_800_000, 158_936_000.0),
+        (1_782_777_600_000, 1_783_513_800_000, 1_783_513_800_000, 101_000.0),
         # July: first print at release, the revised value only from when it was observed
-        (1_785_456_000_000, 1_786_105_800_000, 1_786_105_800_000, 158_858_000.0),
-        (1_785_456_000_000, 1_786_105_800_000, 1_789_364_950_289, 158_913_000.0),
+        (1_785_456_000_000, 1_786_105_800_000, 1_786_105_800_000, 102_000.0),
+        (1_785_456_000_000, 1_786_105_800_000, 1_789_364_950_289, 103_000.0),
         # August: the snapshot repeats the first print, so it adds no vintage
-        (1_788_134_400_000, 1_788_525_000_000, 1_788_525_000_000, 159_075_000.0),
+        (1_788_134_400_000, 1_788_525_000_000, 1_788_525_000_000, 104_000.0),
     ]
     assert {(o.key, o.currency, o.unit, o.source) for o in observations} == {
         ("non_farm_payrolls", "USD", "Persons", "fxmacrodata:BLS")
@@ -126,7 +126,7 @@ def test_assumed_release_times_are_opt_in() -> None:
 
     observations = fetch(provider)
 
-    assert (1_777_507_200_000, 1_778_247_000_000, 158_700_000.0) in {
+    assert (1_777_507_200_000, 1_778_247_000_000, 106_000.0) in {
         (o.period_end_ms, o.released_at_ms, o.value) for o in observations
     }
     assert provider.last_skipped == {"unknown_release_time": 1}

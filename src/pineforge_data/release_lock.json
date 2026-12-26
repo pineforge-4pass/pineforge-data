@@ -61,10 +61,10 @@
       }
     }
   },
-  "package_version": "0.5.0",
+  "package_version": "0.5.1",
   "previous": {
-    "event_id": "sha256:4885d8751ded6fe2cd806c4cf07ce9bd105e41b5df530a6e180929b1eb9600f0",
-    "image": "ghcr.io/pineforge-4pass/pineforge-release:1.16.0@sha256:64f832009f5f650a76a6cecba00baa7c3b8243b403602f573864f8ed5af34b60",
-    "package_version": "0.4.0"
+    "event_id": "sha256:d93262eb940c35a7b0331acfb6803edc68dbe30f0a22e6c362414ee8264a0c56",
+    "image": "ghcr.io/pineforge-4pass/pineforge-release:2.0.2@sha256:5d49216af2e32dbb990130c98359c11ec1f6a927fd9230bb56fe7108ffd88778",
+    "package_version": "0.5.0"
   }
 }

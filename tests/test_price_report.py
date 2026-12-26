@@ -324,8 +324,6 @@ def test_can_be_read_as_text_with_up_to_three_places_and_what_was_not_checked() 
         "  line 5: 3 February 2025 21:00 UTC, 1 bar",
         "  line 9: 4 February 2025 21:00 UTC, 1 bar",
         "  line 13: 5 February 2025 21:00 UTC, 1 bar, and 4 more places",
-        "If the file is right, the time zone or the trading hours that you gave are wrong: "
-        "those of another market look the same.",
     ]
     assert report_text(_report("time-form")).splitlines()[-1] == "  line 8, time, and the next line"
     assert report_text(_report("dates-only-without-hours")).splitlines()[-1] == (

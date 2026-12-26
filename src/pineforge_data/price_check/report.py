@@ -790,7 +790,7 @@ def _doubts(report: Report, told: Mapping[str, object]) -> list[str]:
     facts = report["facts"]
     doubts = []
     wrong = {finding["kind"] for finding in report["findings"] if finding["grade"] == "wrong"}
-    if wrong & {"closing_times", "other_time_zone", "no_summer_time"}:
+    if wrong & {"other_time_zone", "no_summer_time"}:
         doubts.append(_doubt_of_clock(told.get("clock"), facts["timezone"]))
     if "off_step" in wrong:
         doubts.append(

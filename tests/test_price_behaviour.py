@@ -1942,8 +1942,6 @@ def test_report_text(examples: dict[str, Report]) -> None:
         "  line 5: 3 February 2025 21:00 UTC, 1 bar",
         "  line 9: 4 February 2025 21:00 UTC, 1 bar",
         "  line 13: 5 February 2025 21:00 UTC, 1 bar, and 4 more places",
-        "If the file is right, the time zone or the trading hours that you gave are wrong: "
-        "those of another market look the same.",
     ])
     assert report_text(examples["time-form"]).split("\n")[1:] == [
         "stop: 2 times can't be read.", "  line 8, time, and the next line"

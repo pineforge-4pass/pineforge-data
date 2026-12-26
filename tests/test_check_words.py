@@ -259,6 +259,9 @@ def test_closing_times_name_the_option_that_reads_them(run: Run) -> None:
     assert out.splitlines()[-1] == (
         "If these are the times at which the bars end, read the file with --closing 60."
     )
+    # Other hours would make the file look right, and every bar would stay one bar late.
+    assert "If the file is right" not in out
+    assert "If the file is right" not in run(f"prices.csv {MARKET} --clock UTC", 1)[0]
     assert "Nothing was found" in run(f"prices.csv {MARKET} --closing 60", 0)[0].replace(
         "Nothing was found that needs a look", "Nothing was found"
     )

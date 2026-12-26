@@ -165,6 +165,12 @@ def candidate_gate(repo: str, pr: dict[str, Any]) -> dict[str, Any]:
     return evidence
 
 
+def tagged_source(tag: str) -> str:
+    """The commit that the origin's tag names, also in a checkout that has no tags."""
+    git("fetch", "origin", f"refs/tags/{tag}")
+    return git("rev-parse", "FETCH_HEAD^{commit}")
+
+
 def verified_package(
     repo: str,
     version: str,
@@ -210,8 +216,7 @@ def verified_package(
             == digest,
             "release asset differs from PyPI",
         )
-    git("fetch", "origin", f"refs/tags/v{version}")
-    source = git("rev-parse", f"v{version}^{{commit}}")
+    source = tagged_source(f"v{version}")
     if (
         repo == BOOTSTRAP_PACKAGE["repo"]
         and version == BOOTSTRAP_PACKAGE["version"]
@@ -598,8 +603,7 @@ def github_release(root: Path, repo: str, directory: Path, report: dict[str, Any
     # Tags and assets are immutable. A rerun only fills absent assets.
     tags = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
     if tags:
-        git("fetch", "origin", f"refs/tags/{tag}")
-        require(git("rev-parse", f"{tag}^{{commit}}") == source, "existing tag source disagrees")
+        require(tagged_source(tag) == source, "existing tag source disagrees")
     releases = inventory(repo, "releases")
     existing = [release for release in releases if release["tag_name"] == tag]
     if not existing:

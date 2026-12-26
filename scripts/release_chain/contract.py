@@ -8,9 +8,11 @@ import hashlib
 import json
 import re
 import subprocess
+import time
 import tomllib
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
@@ -227,10 +229,22 @@ def event_from_manifest(data: bytes) -> dict[str, Any]:
     return event
 
 
-def fetch(url: str, headers: dict[str, str] | None = None) -> bytes:
-    request = Request(url, headers={"User-Agent": "pineforge-data-release", **(headers or {})})
+def read_once(request: Request) -> bytes:
     with urlopen(request, timeout=60) as response:
         return response.read()
+
+
+def fetch(url: str, headers: dict[str, str] | None = None) -> bytes:
+    request = Request(url, headers={"User-Agent": "pineforge-data-release", **(headers or {})})
+    for wait in (2, 5, 10):
+        try:
+            return read_once(request)
+        except HTTPError as exc:
+            # Too busy, as GitHub's file server says now and then; any other refusal is an answer.
+            if exc.code not in (502, 503, 504):
+                raise
+        time.sleep(wait)
+    return read_once(request)
 
 
 def gh_bytes(endpoint: str, *, accept: str = "application/vnd.github+json") -> bytes:

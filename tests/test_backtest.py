@@ -182,10 +182,12 @@ class AbiNineTradeRow(ctypes.Structure):
 
 
 class TwoRowLibrary(FakeBacktestLibrary):
-    """A report of two trades, each row laid out as its ABI number has it."""
+    """A closed trade and one still open, laid out and counted as their ABI number has it."""
 
     def __init__(self, *, abi: int) -> None:
         super().__init__(abi=abi)
+        # Engine 1 counts the open trade in its statistics; from ABI 9 on they hold closed ones.
+        self.counted = 1 if abi >= 9 else 2
         row: type[ctypes.Structure] = AbiNineTradeRow if abi >= 9 else _PfTrade
         first = (1_000, 2_000, 10.0, 12.0, 20.0, 20.0, 1, 25.0, 5.0, 10.0, 0.5, 0, 1, 0)
         second = (2_000, 3_000, 12.0, 11.0, -10.0, -8.0, 0, 2.0, 12.0, 10.0, 0.5, 1, 2, 1)
@@ -199,6 +201,7 @@ class TwoRowLibrary(FakeBacktestLibrary):
         native.total_trades = 2
         native.trades = ctypes.cast(self._rows, ctypes.POINTER(_PfTrade))
         native.trades_len = 2
+        native.metrics.all.num_trades = self.counted
 
 
 @pytest.mark.parametrize("abi", [4, 7, 9, 10])
@@ -216,6 +219,17 @@ def test_runner_reads_every_trade_row_of_its_abi(abi: int) -> None:
         assert [first["entry_commission"], second["entry_commission"]] == [0.25, 0.125]
     else:
         assert "entry_commission" not in first and "entry_commission" not in second
+
+
+@pytest.mark.parametrize(("abi", "counted"), [(4, 2), (7, 2), (9, 1), (10, 1)])
+def test_summary_counts_trades_as_the_release_of_its_abi_does(abi: int, counted: int) -> None:
+    runner = PineForgeBacktestRunner(cast(ctypes.CDLL, TwoRowLibrary(abi=abi)))
+
+    report = runner.run(bars(), instrument=bars()[0].instrument)
+
+    assert [trade["open_at_end"] for trade in report.trades] == [False, True]
+    assert report.summary["total_trades"] == counted
+    assert report.metrics["all"]["num_trades"] == counted
 
 
 @pytest.mark.parametrize("abi", [8, 11])

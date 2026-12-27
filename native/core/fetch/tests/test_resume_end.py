@@ -31,6 +31,80 @@ def origin(monkeypatch):
     return core, loopback
 
 
+@pytest.mark.parametrize("case", ["append", "resume", "stale", "wrong", "shorter", "alias", "flags"])
+def test_append(monkeypatch, tmp_path, origin, case):
+    core, loopback = origin
+    adapter = house("COINBASE")
+    source = adapter.source
+    monkeypatch.setattr(source, "HOSTS", ["localhost"])
+    monkeypatch.setattr(source, "_PRODUCTS", "https://localhost/products")
+    monkeypatch.setattr(source, "PER_MINUTE", 6000)
+    product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
+                   quote_increment="0.01", base_increment="0.001")
+    replies = {"/products": (200, [product])}
+    path = tmp_path / "daily.csv"
+    header = b"timestamp,open,high,low,close,volume\n"
+    hour = 3_600_000
+
+    def stamp(i):
+        return OLD + i * hour
+
+    def line(i, close=4):
+        return f"{stamp(i)},2,5,1,{close},{i+1}\n".encode()
+
+    prefix = header + line(0) + line(22) + line(23)
+    old = prefix + b"".join(line(i, 3 if i == 47 else 4) for i in range(24, 48) if i != 30)
+    path.write_bytes(old)
+    req = dict(market="COINBASE:MISTUSD", size="1h", start_ms=stamp(-500),
+               end_ms=stamp(47 if case == "shorter" else 355), output=str(path),
+               append=True, overwrite=case == "flags")
+    urls = []
+    for a, b in [(24, 48), (48, 347), (347, 355)]:
+        url = urlsplit(source._url("MIST-USD", hour, stamp(a), stamp(b)))
+        urls.append(url.path + "?" + url.query)
+        replies[urls[-1]] = (200, [[stamp(i) // 1000, 1, 5, 2, 2 if case == "wrong" else 4, i+1]
+                                   for i in range(a, b) if i not in (31, 100)])
+    with loopback.server(replies) as calls:
+        if case in ("flags", "shorter", "wrong"):
+            with pytest.raises(core.FetchError) as bad:
+                core.fetch(req, adapter)
+            assert bad.value.exit_code == 2 and path.read_bytes() == old
+            assert calls == ([] if case == "flags" else ["/products"] + (
+                [urls[0], urls[0]] if case == "wrong" else []))
+            if case == "wrong":
+                assert "matches" in str(bad.value)
+            return
+        if case != "append":
+            def cut(update):
+                if update["next_ms"] == stamp(347):
+                    raise KeyboardInterrupt
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(req, adapter, cut)
+            assert path.read_bytes() == old
+            assert calls == ["/products", urls[0], urls[0], urls[1], urls[1]]
+            calls.clear()
+            if case in ("stale", "alias"):
+                part = tmp_path / "daily.csv.fetching"
+                if case == "alias":
+                    part.rename(tmp_path / "saved")
+                    part.hardlink_to(path)
+                else:
+                    path.write_bytes(old.replace(b",2,5,", b",3,5,", 1))
+                saved = path.read_bytes(), part.read_bytes()
+                with pytest.raises(core.FetchError):
+                    core.fetch(req, adapter)
+                assert calls == ["/products"] and (path.read_bytes(), part.read_bytes()) == saved
+                return
+        result = core.fetch(req, adapter)
+        assert calls == (["/products", urls[2]] if case == "resume" else
+                         ["/products", urls[0], urls[0], urls[1], urls[1], urls[2]])
+        expected = prefix + b"".join(line(i) for i in range(24, 355) if i not in (31, 100))
+        assert path.read_bytes() == expected and result["sha256"] == sha256(expected).hexdigest()
+        assert (result["added"], result["changed"], result["bars"]) == (307, 2, 332)
+        assert result["first_ms"] == OLD and result["last_ms"] == stamp(354)
+        assert result["missing_bars"] == 2 and result["gaps"] == []
+
+
 @pytest.mark.parametrize("case", [
     "resume", "json", "callback", "edited", "short", "lost", "damaged", "published-edit",
     "behind", "behind-edited",

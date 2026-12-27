@@ -89,8 +89,8 @@ If the exchange doesn't answer, there is no finished file, so an incomplete one 
 like a whole one.
 
 Now and then an exchange shows minutes without a trade that it fills hours later. If a
-market that otherwise trades all the time stands still in your file, the command names the
-place. Download such recent days once more the next day.
+market that otherwise trades all the time stands still in your file for ten bars or more,
+the command names the place. Download such recent days once more the next day.
 
 ## If it stops
 

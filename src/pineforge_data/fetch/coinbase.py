@@ -172,6 +172,20 @@ def _before(symbol: str, step: int, start: int, stop: int) -> Question:
             "a": start, "b": stop}
 
 
+def _first_opening(rows: object, step: int, start: int, stop: int) -> int | None:
+    """Return the first opening on a page of candles, or the page's end if it is empty."""
+    if not isinstance(rows, list):
+        return None
+    for row in rows:  # newest first
+        if not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int:
+            return None
+        opening = row[0] * 1000
+        if opening % step or not start <= opening < stop:
+            return None
+        stop = opening
+    return stop
+
+
 def oldest(
     market: Market, size: str, replies: Replies, start: int = 0, end: int | None = None,
     exchange_ms: int | None = None,
@@ -206,10 +220,14 @@ def oldest(
                 raise FetchError("form", "Candle reply belongs to another request.")
             index += 1
             try:
-                if _json(body) != []:
-                    return None
+                first = _first_opening(_json(body), step, cursor, stop)
             except FetchError:
                 return None
+            if first != stop:
+                # Most products have an hour at the very beginning of the month
+                # and of the week of trade one, and nothing else before that day.
+                # Where neither a day nor an hour has a candle, no minute has one.
+                return first if step == _HOUR else None
     if index != len(replies):
         raise FetchError("form", "Unexpected reply after the first trade.")
     # Smaller candles can also precede the trade on its own UTC day.

@@ -14,12 +14,13 @@ from pineforge_data.fetch import house
 MINUTE = 60_000
 HOUR = 60 * MINUTE
 DAY = 1440 * MINUTE
-FEB = 1_738_368_000_000  # February 1 UTC. Neither coarse series includes January.
+FEB = 1_738_368_000_000  # February 1 UTC.
 FIRST = FEB - DAY + 488 * MINUTE
 END = FEB + DAY + 1003 * MINUTE
+LATE = FIRST + 196 * MINUTE
 
 
-def local_market(monkeypatch, source):
+def local_market(monkeypatch, source, listed):
     root = "https://localhost"
     monkeypatch.setattr(source, "HOSTS", ["localhost"])
     monkeypatch.setattr(source, "PER_MINUTE", 6000)
@@ -41,16 +42,22 @@ def local_market(monkeypatch, source):
     monkeypatch.setattr(source, "_INSTRUMENTS", {root + "/spot": "SPOT", root + "/swap": "SWAP"})
     monkeypatch.setattr(source, "_HISTORY", root + "/bars")
     item = dict(instId="MIST-USD", instType="SPOT", state="live", baseCcy="MIST",
-                quoteCcy="USD", tickSz="0.01", lotSz="0.001")
+                quoteCcy="USD", tickSz="0.01", lotSz="0.001", listTime=str(listed))
     return {"/spot": (200, dict(code="0", data=[item])), "/swap": (200, dict(code="0", data=[]))}
 
 
-@pytest.mark.parametrize("venue,limit", [("BYBIT", 1000), ("OKX", 300), ("COINBASE", 299)])
-@pytest.mark.parametrize("start,stop,legacy", [
-    (FEB - 4 * 365 * DAY, END, False), (FEB - DAY, END, False),
-    (FEB + DAY + MINUTE, END, False), (FEB - 2 * DAY, FEB - DAY, False),
-    (FEB + DAY + MINUTE, END, True), (FEB - DAY, END, True),
-], ids=["years-before", "opening-day", "after", "wholly-before", "old-listed", "old-null"])
+@pytest.mark.parametrize("venue,limit,start,stop,legacy", [
+    pytest.param(venue, limit, start, stop, legacy, id=f"{case}-{venue}")
+    for venue, limit in [("BYBIT", 1000), ("OKX", 300), ("COINBASE", 299)]
+    for case, start, stop, legacy in [
+        ("years-before", FEB - 4 * 365 * DAY, END, None),
+        ("opening-day", FEB - DAY, END, None),
+        ("after", FEB + DAY + MINUTE, END, None),
+        ("wholly-before", FEB - 2 * DAY, FEB - DAY, None),
+        ("old-listed", FEB + DAY + MINUTE, END, "listed"),
+        ("old-null", FEB - DAY, END, "null"),
+    ]
+] + [pytest.param("OKX", 300, FEB - DAY, END, "late", id="old-late-listing-OKX")])
 def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
@@ -59,17 +66,19 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     core = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(core)
     adapter = house(venue)
-    replies = local_market(monkeypatch, adapter.source)
+    # An instrument's catalogue date can be years newer than its minutes.
+    listed = LATE if legacy == "late" else FIRST + 2 * 365 * DAY + 6000
+    replies = local_market(monkeypatch, adapter.source, listed)
     trace = []
     opening = FIRST
-    # With two daily candles missing, a forward search from February would
-    # wrongly discard all 952 minutes of the January launch.
-    first_day = FEB + DAY if start < FEB - DAY and venue != "COINBASE" else FEB
     original = loopback.Origin.do_GET
+    # Also serve minutes beyond the request. Walking backwards from the
+    # reported listing exhausts the old 32 probes before reaching this span.
+    available_end = END + 8 * DAY if venue == "OKX" else END
     minutes = {
         t: ([str(t), "3", "5", "1", "4", str(i)] if venue == "COINBASE"
             else [str(t), "3.00", "5.10", "1", "4.03", f"{i}.007"])
-        for i, t in enumerate(range(FIRST - MINUTE, END, MINUTE), 1)
+        for i, t in enumerate(range(FIRST - MINUTE, available_end, MINUTE), 1)
     }
 
     def serve(handler):
@@ -102,7 +111,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
                 b = int(query["after"]) if "after" in query else None
             count = int(query["limit"])
             trace.append((interval, a, b, count))
-            stamps = {minute: minutes, month: [FEB], day: [first_day], hour: [first_day]}[interval]
+            stamps = {minute: minutes, month: [], day: [], hour: []}[interval]
             rows = [minutes[t] for t in stamps if t >= opening
                     and (a is None or a <= t) and (b is None or t < b)][-count:]
             if venue == "BYBIT":
@@ -119,7 +128,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     part = tmp_path / "bars.csv.fetching"
     journal = tmp_path / "bars.csv.fetching.json"
     req = dict(market=f"{venue}:MISTUSD", size="1m", start_ms=start, end_ms=stop, output=str(path))
-    first = start if legacy else max(start, FIRST)
+    saved_opening = {"listed": FIRST, "null": None, "late": LATE}.get(legacy)
+    first = max(start, saved_opening or start) if legacy else max(start, FIRST)
     width = limit * MINUTE
     month, day, hour, minute = {
         "BYBIT": ("M", "D", "60", "1"), "OKX": ("1Mutc", "1Dutc", "1H", "1m"),
@@ -135,21 +145,26 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             assert probes == [("trade", opening)]
             return
         assert probes[0] == (minute, None, start, 1)
-        if start > FIRST:
+        if start > opening:
             assert len(probes) == 1
             return
-        assert probes[1] == (month, None, None, limit)
-        # Cover February and March in one question. Only the backwards
-        # minute pages can recover the missing January history.
-        assert probes[2][:2] == (day, FEB)
-        assert 59 <= probes[2][3] == (probes[2][2] - FEB) // DAY <= 62
-        assert probes[3] == (hour, first_day, first_day + DAY, 24)
-        cursor = first_day + HOUR
-        backwards = []
-        while cursor > opening:
-            backwards.append((minute, None, cursor, limit))
-            cursor = max(opening, cursor - width)
-        assert probes[4:] == [*backwards, (minute, None, opening, limit)]
+        assert probes[1] == (minute, None, stop, 1)
+        if stop <= opening:
+            assert len(probes) == 2
+            return
+        # Minutes are continuous from opening to END, so a successful
+        # predecessor query here returns the minute just before the bound.
+        lo, hi = start, stop
+        for key, left, mid, count in probes[2:-1]:
+            assert (key, left, count) == (minute, None, 1)
+            assert hi - lo > width and lo < mid < hi and mid % MINUTE == 0
+            assert abs((mid - lo) - (hi - mid)) <= MINUTE
+            if mid > opening:
+                hi = mid
+            else:
+                lo = mid
+        assert lo <= opening < hi and hi - lo <= width
+        assert probes[-1] == (minute, None, hi, limit)
 
     def expected(stop):
         return b"timestamp,open,high,low,close,volume\n" + b"".join(
@@ -160,41 +175,43 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     def cut(update):
         raise KeyboardInterrupt
 
+    def old_catalogue(old, bound):
+        old.delattr(adapter.source, "oldest")
+        read = adapter.read_markets
+
+        def listed(*args):
+            catalogue = read(*args)
+            for item in catalogue["items"]:
+                item["first_ms"] = bound
+            return catalogue
+
+        old.setattr(adapter, "read_markets", listed)
+
     with loopback.server(replies):
         if stop <= FIRST:
             refusal = "has no bars of MISTUSD on these days"
             with pytest.raises(core.FetchError, match=refusal) as exc:
                 core.fetch(req, adapter)
             assert exc.value.code == "option" and exc.value.exit_code == 2
-            reason = "Its first trade was at" if venue == "COINBASE" else "Its first one is of"
-            assert f"{reason} 2025-01-31 08:08 (UTC)" in str(exc.value)
+            if venue == "COINBASE":
+                assert "Its first trade was at 2025-01-31 08:08 (UTC)" in str(exc.value)
+            else:
+                assert "Its first" not in str(exc.value) and "(UTC)" not in str(exc.value)
             assert not path.exists() and not part.exists() and not journal.exists()
             check_probes(trace)
             return
-        # A previous adapter recorded the listing even if it preceded the
-        # request. The new one instead finds an earlier row and returns None.
         after_launch = start > FIRST
         with monkeypatch.context() as old:
             if legacy:
-                old.delattr(adapter.source, "oldest")
-            if legacy and after_launch:
-                read = adapter.read_markets
-
-                def listed(*args):
-                    catalogue = read(*args)
-                    for item in catalogue["items"]:
-                        item["first_ms"] = FIRST
-                    return catalogue
-
-                old.setattr(adapter, "read_markets", listed)
+                old_catalogue(old, saved_opening)
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(req, adapter, cut)
         checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-        known = after_launch == legacy or (venue == "COINBASE" and not legacy)
-        assert checkpoint["opening_ms"] == (FIRST if known else None)
+        known = FIRST if venue == "COINBASE" or not after_launch else None
+        assert checkpoint["opening_ms"] == (saved_opening if legacy else known)
         assert checkpoint["next_ms"] == first + width < END
         assert not path.exists() and part.read_bytes() == expected(first + width)
-        if legacy and not after_launch:
+        if legacy == "null":
             # A page before launch is queried twice, including at an upgrade.
             assert trace[0] == pages[0]
             assert checkpoint["bars"] == max(0, (first + width - FIRST) // MINUTE)
@@ -224,6 +241,16 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
         # discovered earlier minute makes the saved trim unsafe.
         with part.open("ab") as stream:
             stream.write(b"unfinished row")
+        if legacy == "late":
+            # The legacy aligned listing skipped 196 real minutes. Refuse
+            # before opening the store, even with an uncommitted tail.
+            saved = part.read_bytes(), journal.read_bytes()
+            trace.clear()
+            with pytest.raises(core.FetchError, match="another first bar"):
+                core.fetch(req, adapter)
+            assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
+            check_probes(trace)
+            return
         if start < FIRST:
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
@@ -236,7 +263,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
 
             # No bound at all cannot justify skipping a prefix either.
             with monkeypatch.context() as old:
-                old.delattr(adapter.source, "oldest")
+                old_catalogue(old, None)
                 with pytest.raises(core.FetchError, match="another first bar"):
                     core.fetch(req, adapter)
                 assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved

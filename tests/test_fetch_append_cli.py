@@ -31,7 +31,11 @@ def core(tmp_path, monkeypatch):
         "gaps": [], "missing_bars": 0, "notes": [], "terms": "example.org",
     }
     monkeypatch.setattr(fetch, "_compiled", lambda: fake)
+    monkeypatch.setattr(fetch, "_now", lambda: 1609677296789)
     return fake
+
+
+WHEN = "2021-01-03 12:34 (UTC) "  # in front of what a run says in a log, and of nothing on a screen
 
 
 @pytest.mark.parametrize("append", [False, True])
@@ -124,9 +128,12 @@ def test_incomplete_result(core, capsys, key):
 @pytest.mark.parametrize("terminal", [False, True])
 def test_summary(core, capsys, monkeypatch, terminal):
     monkeypatch.setattr(fetch.sys.stdout, "isatty", lambda: terminal)
+    when = "" if terminal else WHEN
     assert fetch.main(ARGS) == 0
     text = capsys.readouterr().out
-    assert "1,440 bars added" in text
+    assert text.startswith(f"{when}daily.csv: 1,440 bars added.")
+    # Only the end was asked for again, so it can't speak for the whole file.
+    assert "Nothing is missing" not in text
     assert "1 bar that was there is different at Binance now, and the file has the new one." in text
     assert "2,880 bars of 1m" in text
     assert "from 2021-01-01 00:00 to 2021-01-02 23:59" in text
@@ -145,7 +152,7 @@ def test_summary(core, capsys, monkeypatch, terminal):
     core.fetch.return_value.update(changed=0, notes=["clock note"], missing_bars=2)
     assert fetch.main(ARGS) == 0
     said = capsys.readouterr()
-    assert said.out == "daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
+    assert said.out == f"{when}daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
     assert not said.err
 
 
@@ -156,8 +163,7 @@ def test_an_error_in_a_log_says_when(core, capsys, monkeypatch, terminal):
         exit_code = 1
 
     monkeypatch.setattr(fetch.sys.stderr, "isatty", lambda: terminal)
-    monkeypatch.setattr(fetch, "_now", lambda: 1609631999999)
-    when = "" if terminal else "2021-01-02 23:59 (UTC) "
+    when = "" if terminal else WHEN
     core.FetchError = Silent
     core.fetch.side_effect = Silent("FetchError: Binance doesn't answer")
     assert fetch.main(ARGS) == 1
@@ -171,7 +177,7 @@ def test_unchanged_does_not_repeat_alignment_note(core, capsys):
     core.fetch.return_value.update(added=0, changed=0)
     assert fetch.main([*ARGS[:2], "2020-01-01T00:00:30Z", *ARGS[3:]]) == 0
     said = capsys.readouterr()
-    assert said.out == "daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
+    assert said.out == f"{WHEN}daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
     assert not said.err
 
 
@@ -208,6 +214,9 @@ def test_first_download_keeps_full_report(core, capsys, monkeypatch, terminal):
     core.fetch.return_value.update(added=2880, changed=0)
     assert fetch.main(ARGS) == 0
     text = capsys.readouterr().out
+    when = "" if terminal else WHEN
+    assert text.startswith(f"{when}daily.csv: 2,880 bars of 1m, BINANCE:MISTUSD")
+    assert "Nothing is missing." in text
     assert "Price step 0.1" in text and "example.org" in text
     assert "--overwrite" not in text and "added" not in text
     assert core.fetch.return_value["sha256"] in text

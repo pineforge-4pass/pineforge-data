@@ -1,7 +1,7 @@
 //! Read the existing download before staging its replacement.
 use crate::Row;
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufRead, Read};
 
 const HEADER: &str = "timestamp,open,high,low,close,volume\n";
@@ -35,9 +35,31 @@ pub(crate) struct Update {
     pub(crate) changed: u64,
 }
 
+/// Fewer bars can keep a longer distance by chance, in a market that is seldom traded.
+const ENOUGH: u64 = 20;
+
+fn common_distance(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn spoken(ms: i64) -> String {
+    let (unit, name) = [(86_400_000, "day"), (3_600_000, "hour"), (60_000, "minute")]
+        .into_iter().find(|(unit, _)| ms % unit == 0).unwrap_or((1000, "second"));
+    let count = ms / unit;
+    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+}
+
+fn traded(row: &Row) -> bool {
+    !crate::archive::zero(&row.fields[4])
+}
+
 impl Source {
-    /// Keep both sets of openings, but only after verifying the market on
-    /// the openings they have in common. Absences are not disagreements.
+    /// Keep both sets of openings, but only after verifying the market and
+    /// the size on them. What only one side has is a difference, too: between
+    /// bars of five minutes the exchange has four minutes that the file lacks.
     pub(crate) fn merge(
         &self, fresh: Vec<Row>, market: &str, size: &str, title: &str, output: &str,
     ) -> Result<Update, String> {
@@ -51,21 +73,42 @@ impl Source {
             }
             previous = Some(row.ms);
         }
-        let received = fresh.len();
+        let received: BTreeSet<i64> = fresh.iter().map(|row| row.ms).collect();
+        let active: BTreeSet<i64> = self.overlap.iter().chain(&fresh)
+            .filter(|row| traded(row)).map(|row| row.ms).collect();
         let mut rows = self.overlap.clone();
         // apply records each insertion and each numeric disagreement once,
         // including those where the file's higher volume wins.
         let changes = crate::archive::apply(&mut rows, fresh)?;
-        let added = rows.len() - self.overlap.len();
-        let common = received - added;
-        let same = received - changes.len();
-        if same <= common / 2 {
-            let total = grouped(self.overlap.len() as u64);
-            let same = if same == 0 { "none".into() } else { format!("only {}", grouped(same as u64)) };
+        let differs: BTreeSet<i64> = changes.iter().map(|&(ms, _)| ms).collect();
+        let same: BTreeSet<i64> = received.difference(&differs).copied().collect();
+        let (last, added) = (self.overlap.len(), rows.len() - self.overlap.len());
+        // Where nothing was traded, a bar looks alike in every size and in
+        // every market that stands at this price. So the bars with a trade
+        // have to agree by themselves; half of them, because they can be few.
+        let vouching = active.intersection(&same).count();
+        let words = |count: usize| {
+            if count == 0 { "none".into() } else { format!("only {}", grouped(count as u64)) }
+        };
+        let total = |count: usize| grouped(count as u64);
+        let doubt = if 2 * same.len() <= last {
+            Some(format!("{} of its last {} bars are what {title} has", words(same.len()), total(last)))
+        } else if 2 * same.len() <= last + added {
+            Some(format!("{title} has {} more bars between its last {}", total(added), total(last)))
+        } else if 2 * vouching < active.len() {
+            Some(if active.len() == 1 {
+                format!("the last bar with a trade isn't the same at {title}")
+            } else {
+                format!("{} of the last {} bars with a trade {} the same at {title}",
+                        words(vouching), total(active.len()), if vouching == 0 { "is" } else { "are" })
+            })
+        } else {
+            None
+        };
+        if let Some(doubt) = doubt {
             return Err(format!(
-                "option: {output} doesn't look like {market} in {size}: {same} of its last \
-                 {total} bars are what {title} has. It stays as it is. Name another file, or \
-                 load this one anew with --overwrite."
+                "option: {output} doesn't look like {market} in {size}: {doubt}. It stays as it \
+                 is. Name another file, or load this one anew with --overwrite."
             ));
         }
         let direct = changes.iter().filter(|(_, side)| *side == "interface").count();
@@ -109,6 +152,7 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
     let mut bars = 0_u64;
     let mut offset = 0_u64;
     let mut overlap_ms = 0;
+    let mut distance = 0;
     loop {
         raw.clear();
         let n = (&mut input).take(2048).read_until(b'\n', &mut raw)
@@ -156,6 +200,9 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
         if bars != 0 && row.ms <= last {
             return Err(format!("option: line {} isn't later than the line before it", number()));
         }
+        if bars != 0 {
+            distance = common_distance(distance, row.ms - last);
+        }
         last = row.ms;
         let end = last.checked_add(step).ok_or_else(invalid)?;
         overlap_ms = (end - span).max(*first.get_or_insert(last));
@@ -169,6 +216,9 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
         return Err(BAD_HEADER.into());
     }
     let first = first.ok_or("option: the file has no bars")?;
+    if bars >= ENOUGH && distance > step {
+        return Err(format!("option: it has bars of {}, not of {{size}}", spoken(distance)));
+    }
     let prefix_bytes = tail.front().ok_or("option: the file has no bars")?.1;
     Ok(Source {
         first, last, bars, prefix_bytes, overlap_ms,
@@ -261,13 +311,67 @@ mod tests {
         assert_eq!(update.rows[3].fields[3], "3");
     }
 
+    fn bars(openings: impl IntoIterator<Item = i64>, trade: impl Fn(i64) -> i64) -> String {
+        openings.into_iter().map(|ms| format!("{ms},7,7,7,7,{}\n", trade(ms))).collect()
+    }
+
+    #[test]
+    fn a_file_of_longer_bars_is_told_by_the_distance_between_them() {
+        for (distance, words) in [(300_000, "5 minutes"), (3_600_000, "1 hour"), (172_800_000, "2 days")] {
+            let body = |count: i64| bars((0..count).map(|n| n * distance), |_| 0);
+            assert_eq!(read(&body(20)).unwrap_err(), format!("option: it has bars of {words}, not of {{size}}"));
+            read(&body(19)).expect("too few to know");
+            // A single minute between them is enough: pauses are no size.
+            read(&format!("{}{}", body(40), bars([39 * distance + 60_000], |_| 0))).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_the_exchange_has_between_the_files_bars_counts_against_it() {
+        // Nothing was traded, so each bar of five minutes looks like the minute that it begins with.
+        let source = read(&bars((0..12).map(|n| n * 300_000), |_| 0)).unwrap();
+        let minutes = read(&bars((0..56).map(|n| n * 60_000), |_| 0)).unwrap().overlap;
+        assert_eq!(merge(&source, minutes).unwrap_err(), concat!(
+            "option: sample.csv doesn't look like OKX:XY in 1m: OKX has 44 more bars between its last 12. ",
+            "It stays as it is. Name another file, or load this one anew with --overwrite.",
+        ));
+    }
+
+    #[test]
+    fn bars_without_a_trade_do_not_vouch_for_a_market() {
+        let here = read(&bars((0..300).map(|n| n * 60_000), |ms| i64::from(ms % 1_800_000 == 0))).unwrap();
+        let answer = |first: i64, count: i64| {
+            let volume = |ms: i64| i64::from((ms - first) % 1_800_000 == 0 && ms < first + count * 1_800_000);
+            read(&bars((0..300).map(|n| n * 60_000), volume)).unwrap().overlap
+        };
+        for (other, words) in [
+            (answer(60_000, 10), "none of the last 20 bars with a trade is the same at OKX"),
+            (answer(0, 4), "only 4 of the last 10 bars with a trade are the same at OKX"),
+        ] {
+            assert_eq!(merge(&here, other).unwrap_err(), format!(
+                "option: sample.csv doesn't look like OKX:XY in 1m: {words}. It stays as it is. \
+                 Name another file, or load this one anew with --overwrite."
+            ));
+        }
+        assert_eq!(merge(&here, answer(0, 5)).unwrap().added, 0);
+        let one = read(&bars((0..300).map(|n| n * 60_000), |ms| i64::from(ms == 60_000))).unwrap();
+        let err = merge(&one, answer(0, 0)).unwrap_err();
+        assert!(err.contains("in 1m: the last bar with a trade isn't the same at OKX. It stays"), "{err}");
+    }
+
+    #[test]
+    fn a_market_in_which_nothing_was_traded_goes_on() {
+        let source = read(&bars((0..300).map(|n| n * 60_000), |_| 0)).unwrap();
+        assert_eq!(merge(&source, source.overlap.clone()).unwrap().changed, 0);
+    }
+
     #[test]
     fn append_never_counts_an_omission_or_thinner_answer_as_a_repair() {
         let source = read(concat!(
             "0,1,3,1,2,4\n60000,1,3,1,2,5\n120000,1,3,1,2,6\n",
-            "180000,1,3,1,2,7\n",
+            "180000,1,3,1,2,7\n240000,1,3,1,2,8\n",
         )).unwrap();
-        let mut fresh = source.overlap[..3].to_vec();
+        let mut fresh = source.overlap[..4].to_vec();
         fresh[1].fields[4] = "4".into();
         let update = merge(&source, fresh).unwrap();
         assert_eq!((update.added, update.changed), (0, 0));
@@ -292,13 +396,13 @@ mod tests {
 
     #[test]
     fn merge_counts_sparse_fills_and_corrections_but_never_deletes() {
-        let source = read(concat!(
-            "0,1,2,1,1,0\n180000,1,2,1,1,0\n",
-            "240000,1,2,1,1,0\n60060000,1,2,1,1,0\n",
+        let traded = "420000,1,2,1,1,3\n480000,1,2,1,1,3\n540000,1,2,1,1,3\n600000,1,2,1,1,3\n";
+        let source = read(&format!(
+            "0,1,2,1,1,0\n180000,1,2,1,1,0\n240000,1,2,1,1,0\n{traded}60060000,1,2,1,1,0\n",
         )).unwrap();
-        let mut fresh = read(concat!(
-            "120000,1,2,1,1,0\n180000,1,2,1,1,0\n240000,1,2,1,1,8\n",
-            "300000,1,2,1,1,0\n360000,1,2,1,1,0\n60060000,1.00,2,1,1,0E-2\n",
+        let mut fresh = read(&format!(
+            "120000,1,2,1,1,0\n180000,1,2,1,1,0\n240000,1,2,1,1,8\n\
+             300000,1,2,1,1,0\n360000,1,2,1,1,0\n{traded}60060000,1.00,2,1,1,0E-2\n",
         )).unwrap().overlap;
         let update = merge(&source, fresh.clone()).unwrap();
         assert_eq!((update.added, update.changed), (3, 1));

@@ -115,8 +115,8 @@ It also asks for the end of the file once more: for up to a day of bars, at leas
 most 1,000. An exchange can still fill in a minute hours later. Of each bar the one with more
 volume counts, and with the same volume the exchange's; the command says how many bars have
 changed. Nothing in front of that is touched, and no bar is taken out. If half of these bars
-or more aren't what the exchange has, the file belongs to another market or has bars of
-another size. The command says so and leaves it as it is.
+or more differ from the exchange's, or more than half of those with a trade, the file belongs
+to another market or has bars of another size. The command says so and leaves it as it is.
 
 If it stops on the way, your file is whole, as it was before, and the same line goes on from
 there. While it works, it needs room on the disk for the file a second time.
@@ -138,7 +138,10 @@ schtasks /Create /SC DAILY /ST 08:17 /TN btc-prices /TR "cmd /c C:\prices\.venv\
 Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
 once. The computer has to be running at that time, and on Windows such a task starts only while
 you are logged in and the computer isn't running on battery. What it missed comes with the next
-run. What the command said stands in `fetch.log`.
+run. What the command said stands in `fetch.log`, each run with its time.
+
+For a backtest of all that has come so far, name an `--end` that lies ahead, such as
+`2030-01-01T00:00:00Z`.
 
 Binance puts each month into its archive afterwards, and on a few days a year the archive
 [differs](#binance) from what Binance had answered before. A whole download compares the two;

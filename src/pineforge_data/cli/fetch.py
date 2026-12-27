@@ -290,8 +290,12 @@ def _doubtful(
     return lines
 
 
-def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> list[str]:
-    """What lies in the file, what doesn't, and what one has to know of it."""
+def _report(
+    result: Mapping[str, Any], facts: Mapping[str, Any], size: str, *, whole: bool = True,
+) -> list[str]:
+    """What lies in the file, what doesn't, and what one has to know of it.
+
+    Not `whole`: only the end was loaded, so nothing is said of the rest."""
 
     step = facts["sizes"][size]
     venue = facts.get("title", facts["name"])
@@ -335,7 +339,7 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
         if len(holes) > _PLACES:
             lines.append(f"  and {len(holes) - _PLACES:,} places more; --json lists them all")
     doubtful = result.get("doubtful", ())
-    if not lines and not any(kind == "thin" for _, _, _, kind in doubtful):
+    if whole and not lines and not any(kind == "thin" for _, _, _, kind in doubtful):
         lines.append("Nothing is missing.")
     lines += _mended(result.get("mended", ()), venue)
     lines += _doubtful(
@@ -544,13 +548,17 @@ def _logged(args: argparse.Namespace) -> bool:
     return bool(args.append) and not sys.stdout.isatty() and not sys.stderr.isatty()
 
 
+def _when(logged: bool) -> str:
+    """In a log every run says when it was; whoever sits in front of a screen knows it."""
+    return f"{_clock(_now() // 60_000 * 60_000)} (UTC) " if logged else ""
+
+
 def _error(words: str, stays: str = "", *, logged: bool = False) -> None:
     words = words.rstrip(".")
     # A trailing full stop can become part of a copied link.
     link = words.rpartition(" ")[2].startswith("https://")
     stop = "" if link or words.endswith(("?", "!")) else "."
-    when = f"{_clock(_now() // 60_000 * 60_000)} (UTC) " if logged else ""
-    _say(f"{when}error: {words}{stop}{stays}", error=True)
+    _say(f"{_when(logged)}error: {words}{stop}{stays}", error=True)
 
 
 def _list_markets(core: Any, text: str) -> int:
@@ -728,12 +736,13 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     details = [alignment] if alignment and args.append and not updating else []
     name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
     unchanged = updating and not result["added"] and not result["changed"]
+    file = f"{_when(logged)}{output}"
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
         if unchanged:
-            _say(f"{output}: nothing new since {_clock(result['last_ms'])} (UTC).")
+            _say(f"{file}: nothing new since {_clock(result['last_ms'])} (UTC).")
         elif updating:
-            _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
+            _say(f"{file}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
                  f"of {size} now, {span} (UTC, the last bar's beginning).")
             if start < result["first_ms"] and not logged:
                 details.append("If the market is older than this file, load the file anew with "
@@ -749,14 +758,14 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 )
         else:
             _say(
-                f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
+                f"{file}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
                 "beginning)."
             )
     else:
-        _say(f"{output}: no bars of {size}, {name}.")
+        _say(f"{file}: no bars of {size}, {name}.")
     details.extend(changes)
     if not unchanged:
-        details.extend(_report(result, facts, size))
+        details.extend(_report(result, facts, size, whole=not updating))
         if not updating:
             if args.market_file is not None and not problem:
                 details.append(

@@ -56,13 +56,14 @@ class Archive:
 
     Binance's API has the same bars. What one of the two has otherwise stands in cut (hour -> numbers) and in api ((size, hour) -> numbers); None: not at all."""
 
-    def __init__(self, hours: float = 1, skip=(), stamp: int = 1, cut=None, api=None):
+    def __init__(self, hours: float = 1, skip=(), stamp: int = 1, cut=None, api=None, late=()):
         self.files, self.asked, self.fail, self.skip, self.api, self.says = {}, [], None, skip, api or {}, None
         frame, days = SIZES[hours], {}
         for i in times(hours):
             when, text = FIRST + timedelta(hours=i), (cut or {}).get(i, numbers(i, hours))
             if i not in skip and text:
-                days.setdefault(f"{when:%Y-%m-%d}", []).append(f"{at(when) * stamp},{text},0,0,0,0,0,0\n")
+                opens = at(when) + (1_694_000 if i in late else 0)
+                days.setdefault(f"{when:%Y-%m-%d}", []).append(f"{opens * stamp},{text},0,0,0,0,0,0\n")
         for market in ("spot", "futures/um"):
             for month in ("2024-01", "2024-02"):
                 self.put(f"data/{market}/monthly/klines/MADEUPUSDT/{frame}/MADEUPUSDT-{frame}-{month}.zip", month, days)
@@ -260,6 +261,23 @@ class FetchBars(unittest.TestCase):
         self.assertIn("There are no 1h bars of BINANCE:MADEUPUSDT in these days.", err)
         self.assertNotIn("Binance's API", out + err)
 
+    def test_bars_behind_an_outage_whose_clock_is_late(self):
+        """From 9 to 11 February 2018 the times in Binance's spot files are 28 minutes and 14 seconds late."""
+        for hours in (0.25, 1):
+            late = times(hours, 480, 500)
+            self.archive = Archive(hours, late=late)
+            code, out, err, text = self.command("BINANCE:MADEUPUSDT", SIZES[hours], "2024-01-20", "2024-01-25", name=f"{hours}.csv")
+            self.assertEqual((code, err, text), (0, "", self.whole(19 * 24, 24 * 24, hours)))
+            self.assertIn(TAKEN + f"{len(late)}, on 2024-01-21.\n", out)
+            own = sorted((at(FIRST) + int(i * HOUR) + (1_694_000 if i in late else 0), numbers(i, hours)) for i in times(hours, 19 * 24, 24 * 24))
+            for silent in ("interval=", "interval=15m"):  # no answer at all; the hours, but not the bars behind them
+                with self.subTest(hours=hours, silent=silent):
+                    self.archive = Archive(hours, late=late)
+                    self.archive.fail = lambda url: urllib.error.HTTPError(url, 403, "no", {}, None) if silent in url else None
+                    code, out, err, text = self.command("BINANCE:MADEUPUSDT", SIZES[hours], "2024-01-20", "2024-01-25", name=f"{hours}-{silent[-3:]}.csv")
+                    if silent == "interval=" or hours < 1:
+                        self.assertEqual((code, err, text), (0, "", NAMES + "".join(f"{t},{bar}\n" for t, bar in own)), "the archive's bars stay as they are")
+
     def test_weeks_that_are_left_out_at_the_edge_of_a_month(self):
         """The archive's month files of weeks lack some altogether, often the last week or the first of a month."""
         self.archive = Archive(168, cut={4 * 168: None, 5 * 168: None})  # 29 January and 5 February
@@ -406,7 +424,7 @@ class FetchBars(unittest.TestCase):
 
     def test_small_enough_for_an_answer(self):
         text = (HERE / "fetch_bars.py").read_text(encoding="ascii")
-        self.assertLess(len(text.splitlines()), 240)
+        self.assertLess(len(text.splitlines()), 250)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,42 @@ END = FEB + DAY + 1003 * MINUTE
 LATE = FIRST + 196 * MINUTE
 
 
+def test_empty_second_range_names_the_actual_second(monkeypatch, tmp_path):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    import loopback
+
+    spec = importlib.util.spec_from_file_location("pineforge_data._core", os.environ["FETCH_LIB"])
+    core = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(core)
+    adapter = house("OKX")
+    replies = local_market(monkeypatch, adapter.source, FIRST + 2 * 365 * DAY)
+    seconds = [FIRST + 24000, FIRST + 8 * DAY, FIRST + 9 * DAY]
+    original = loopback.Origin.do_GET
+    trace = []
+
+    def serve(handler):
+        url = urlsplit(handler.path)
+        if url.path == "/bars":
+            q = dict(parse_qsl(url.query))
+            if q.get("bar") == "1s" and "before" not in q:
+                stop, count = int(q["after"]), int(q["limit"])
+                trace.append((stop, count))
+                rows = [[str(t), "3", "5", "1", "4", "2", "7", "8", "1"]
+                        for t in reversed(seconds) if t < stop]
+                replies[handler.path] = (200, dict(code="0", data=rows[:count]))
+        original(handler)
+
+    monkeypatch.setattr(loopback.Origin, "do_GET", serve)
+    req = dict(market="OKX:MISTUSD", size="1s", start_ms=FIRST - 3650 * DAY,
+               end_ms=FIRST, output=str(tmp_path / "seconds.csv"))
+    with loopback.server(replies), pytest.raises(core.FetchError) as exc:
+        core.fetch(req, adapter)
+    assert exc.value.code == "option" and exc.value.exit_code == 2
+    assert "Its first one is of 2025-01-31 08:08:24 (UTC)" in str(exc.value)
+    assert trace[:2] == [(req["start_ms"], 1), (FIRST, 1)]
+    assert len(trace) <= 25 and trace[-1][1] == 300 and not list(tmp_path.iterdir())
+
+
 def local_market(monkeypatch, source, listed):
     root = "https://localhost"
     monkeypatch.setattr(source, "HOSTS", ["localhost"])
@@ -150,11 +186,14 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             return
         assert probes[1] == (minute, None, stop, 1)
         if stop <= opening:
-            assert len(probes) == 2
-            return
+            assert probes[2][:2] == (minute, None)
+            assert probes[2][2] > opening and probes[2][3] == 1
+            lo, hi = stop, available_end
+            probes = probes[1:]
+        else:
+            lo, hi = start, stop
         # Minutes are continuous from opening to END, so a successful
         # predecessor query here returns the minute just before the bound.
-        lo, hi = start, stop
         for key, left, mid, count in probes[2:-1]:
             assert (key, left, count) == (minute, None, 1)
             assert hi - lo > width and lo < mid < hi and mid % MINUTE == 0
@@ -193,10 +232,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             with pytest.raises(core.FetchError, match=refusal) as exc:
                 core.fetch(req, adapter)
             assert exc.value.code == "option" and exc.value.exit_code == 2
-            if venue == "COINBASE":
-                assert "Its first trade was at 2025-01-31 08:08 (UTC)" in str(exc.value)
-            else:
-                assert "Its first" not in str(exc.value) and "(UTC)" not in str(exc.value)
+            phrase = "Its first trade was at" if venue == "COINBASE" else "Its first one is of"
+            assert f"{phrase} 2025-01-31 08:08 (UTC)" in str(exc.value)
             assert not path.exists() and not part.exists() and not journal.exists()
             check_probes(trace)
             return

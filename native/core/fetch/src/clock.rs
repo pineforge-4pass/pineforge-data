@@ -34,6 +34,11 @@ impl Clock {
         self.date_ms.unwrap_or(self.local_ms)
     }
 
+    #[cfg(feature = "python")]
+    pub(super) fn exchange_ms(&self) -> Option<i64> {
+        self.date_ms
+    }
+
     // Advance the catalogue sample monotonically, even if the local clock changes.
     #[cfg(feature = "python")]
     pub(super) fn current(&self) -> i64 {

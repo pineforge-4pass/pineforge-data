@@ -49,14 +49,6 @@ SIZES = {size: step for size, (_, step) in _BARS.items()}
 _SIZE_BY_BAR = {bar: size for size, (bar, _) in _BARS.items()}
 
 
-def notes(size: str) -> list[str]:
-    if size == "1s":
-        return [
-            "OKX advertises three months of one-second candles. Older bars may also be available."
-        ]
-    return []
-
-
 def _bad(message: str) -> NoReturn:
     raise FetchError("form", unreadable(TITLE, message[:1].lower() + message[1:].rstrip(".")))
 
@@ -272,11 +264,12 @@ def _before(market: Market, size: str, stop: int, single: bool) -> Question:
     return {"url": f"{_HISTORY}?{query}", "tag": "first-before", "b": stop, "limit": limit}
 
 
-def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
+def oldest(
+    market: Market, size: str, replies: Replies, start: int, end: int,
+    exchange_ms: int | None = None,
+) -> int | Question | None:
     _validate(market)
-    query = urlencode({"instId": market.symbol, "bar": "1Mutc", "limit": _LIMIT})
-    month = {"url": f"{_HISTORY}?{query}", "tag": "first-month"}
-    return discover(sys.modules[__name__], market, size, replies, 9, start, month)
+    return discover(sys.modules[__name__], market, size, replies, 9, start, end, exchange_ms)
 
 
 def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:

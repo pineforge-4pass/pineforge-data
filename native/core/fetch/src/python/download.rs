@@ -29,7 +29,8 @@ fn file_error(py: Python<'_>, why: String) -> PyErr {
 }
 
 fn first_opening<'py>(
-    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, queue: &mut Queue,
+    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, end: i64,
+    exchange_ms: Option<i64>, queue: &mut Queue,
 ) -> PyResult<(Option<i64>, Option<i64>)> {
     let py = house.py();
     let replies = PyList::empty(py);
@@ -37,7 +38,15 @@ fn first_opening<'py>(
     let mut bytes = 0;
     let mut first_trade = None;
     loop {
-        let answer = house.call_method1("oldest", (item, size, &replies, start))?;
+        let answer = house.call_method1("oldest", (item, size, &replies, start, end, exchange_ms))
+            .map_err(|error| {
+                let value = error.value(py);
+                if value.getattr("code").and_then(|code| code.eq("option")).unwrap_or(false) {
+                    failure(py, "option", &value.to_string(), None)
+                } else {
+                    error
+                }
+            })?;
         if answer.is_none() {
             return Ok((None, None));
         }
@@ -45,7 +54,7 @@ fn first_opening<'py>(
             return Ok((Some(integer(&answer, "first opening")?), first_trade));
         }
         let url: String = answer.get_item("url")?.extract()?;
-        if seen.len() >= 32 || !seen.insert(url) {
+        if seen.len() >= 48 || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));
         }
         let trade = answer.get_item("tag").and_then(|tag| tag.extract::<String>())
@@ -526,7 +535,8 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let (found, first_trade) = first_opening(house, &item, size, start, &mut queue)?;
+    let (found, first_trade) =
+        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?;
     let title = facts["title"].as_str().unwrap_or(name.0);
     // A journal describes the prefix actually scanned, even across adapter upgrades.
     let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {

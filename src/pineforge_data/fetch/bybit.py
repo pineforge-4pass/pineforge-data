@@ -241,11 +241,6 @@ def _catalogue(url: str) -> str:
     raise FetchError("form", "Expected a Bybit instruments URL.")
 
 
-def _month(category: str, symbol: str) -> Question:
-    query = urlencode({"category": category, "symbol": symbol, "interval": "M", "limit": 1000})
-    return {"url": f"{_KLINE}?{query}", "tag": "first-month"}
-
-
 def _earlier(category: str, symbol: str, size: str, stop: int, limit: int) -> Question:
     query = urlencode({"category": category, "symbol": symbol, "interval": _INTERVALS[size],
                        "end": stop - 1, "limit": limit})
@@ -257,9 +252,11 @@ def _before(market: Market, size: str, stop: int, single: bool) -> Question:
     return _earlier(_category(market), market.symbol, size, stop, 1 if single else 1000)
 
 
-def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
-    return discover(sys.modules[__name__], market, size, replies, 7, start,
-                    _month(_category(market), market.symbol))
+def oldest(
+    market: Market, size: str, replies: Replies, start: int, end: int,
+    exchange_ms: int | None = None,
+) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 7, start, end, exchange_ms)
 
 
 def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[Any]:
@@ -281,11 +278,6 @@ def check_identity(question: dict[str, Any], body: bytes) -> None:
                 or type(stop) is not int or stop <= 0 or limit not in (1, 1000)
                 or question != _earlier(result["category"], symbol, size, stop, limit)):
             _bad("the answer is for another market or interval")
-        return
-    if question.get("tag") == "first-month":
-        symbol = result.get("symbol")
-        if not isinstance(symbol, str) or question != _month(result["category"], symbol):
-            _bad("the answer is for another market")
         return
     if url.startswith(_KLINE + "?"):
         category, symbol = _question(question)

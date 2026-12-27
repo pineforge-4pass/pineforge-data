@@ -231,8 +231,7 @@ pineforge-fetch OKX:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc-okx.csv --market-f
 
 - **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT, such as
   `OKX:BTCUSDT.P`.
-- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`; for `1s`,
-  OKX advertises three months of history. Older bars may also be available.
+- **Sizes:** `1s`, `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
   [Other lengths](#bars-of-other-lengths) are made of these.
 - **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
   clock of Hong Kong; then the numbers differ.

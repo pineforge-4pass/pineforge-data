@@ -204,7 +204,7 @@ def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:
 
 def oldest(
     market: Market, size: str, replies: list[tuple[dict[str, Any], dict[str, str], bytes]],
-    start: int = 0,
+    start: int = 0, end: int | None = None, exchange_ms: int | None = None,
 ) -> int | dict[str, Any]:
     """Archives can contain an earlier instrument with the same symbol."""
     if size not in sizes_for(market):

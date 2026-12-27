@@ -166,6 +166,7 @@ def first_trade_ms(body: bytes) -> int | None:
 
 def oldest(
     market: Market, size: str, replies: Replies, start: int = 0, end: int | None = None,
+    exchange_ms: int | None = None,
 ) -> int | Question | None:
     _validate_market(market)
     if size not in SIZES:

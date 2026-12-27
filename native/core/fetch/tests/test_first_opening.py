@@ -159,7 +159,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
 
     def expected(stop):
         return b"timestamp,open,high,low,close,volume\n" + b"".join(
-            (",".join(row) + "\n").encode() for t, row in minutes.items() if max(first, FIRST) <= t < stop
+            (",".join(row) + "\n").encode()
+            for t, row in minutes.items() if max(first, FIRST) <= t < stop
         )
 
     def cut(update):

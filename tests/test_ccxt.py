@@ -444,6 +444,18 @@ def test_the_newest_end_of_longer_bars(timeframe: str, minutes: int, ends: str) 
             assert provider.seconds_until_final(request) == 0
 
 
+def test_a_limit_that_ends_earlier_leaves_nothing_to_say() -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + 3 * MINUTE, limit=2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START, START + MINUTE]
+
+
 def test_an_end_that_lies_further_back_is_kept() -> None:
     exchange = StillTrading(START + 3 * MINUTE + 1_000)
     instrument = Instrument("BTC/USDT", venue="fake")

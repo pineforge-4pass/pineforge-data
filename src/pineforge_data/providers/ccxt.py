@@ -462,21 +462,26 @@ class CcxtProvider:
             raise CcxtDataError("timeframe duration must be positive")
         return timeframe_ms
 
-    def final_until(self, request: BarRequest) -> int:
-        """Up to when bars are final: the request's end, or half a minute back from now.
+    def _final(self, request: BarRequest) -> tuple[int, int]:
+        """Up to when bars are final, and how long the one that has just ended isn't yet.
 
         An exchange can still add trades to a bar in the first seconds behind its end.
         """
-        return min(request.end_ms, self._exchange.milliseconds() - _SETTLE_MS)
-
-    def seconds_until_final(self, request: BarRequest) -> float:
-        """How long the request's newest bar isn't final yet, although it has ended; else 0."""
         timeframe_ms = self._timeframe_ms(request.timeframe)
         now_ms = self._exchange.milliseconds()
         ended_ms = _newest_end(request.timeframe, timeframe_ms, min(request.end_ms, now_ms))
+        waiting_ms = max(0, ended_ms + _SETTLE_MS - now_ms)
         if ended_ms - timeframe_ms < request.start_ms:
-            return 0.0  # That bar begins before the request does.
-        return max(0, ended_ms + _SETTLE_MS - now_ms) / 1_000
+            waiting_ms = 0  # That bar begins before the request does.
+        return min(request.end_ms, now_ms - _SETTLE_MS), waiting_ms
+
+    def final_until(self, request: BarRequest) -> int:
+        """Up to when bars are final: the request's end, or half a minute back from now."""
+        return self._final(request)[0]
+
+    def seconds_until_final(self, request: BarRequest) -> float:
+        """How long the request's newest bar isn't final yet, although it has ended; else 0."""
+        return self._final(request)[1] / 1_000
 
     async def fetch_bars(self, request: BarRequest) -> Sequence[Bar]:
         """Fetch paginated, deduplicated, confirmed OHLCV bars.
@@ -488,8 +493,7 @@ class CcxtProvider:
         self._validate_instrument_venue(request.instrument)
         self._require_capability("fetchOHLCV")
         timeframe_ms = self._timeframe_ms(request.timeframe)
-        waiting_s = self.seconds_until_final(request)
-        observed_at_ms = self.final_until(request)
+        observed_at_ms, waiting_ms = self._final(request)
         cursor = request.start_ms
         window = _WINDOWS.get(self.exchange_id, _Window())
         if window.by_date and request.timeframe not in ("1m", "5m", "15m", "30m", "1h"):
@@ -568,15 +572,16 @@ class CcxtProvider:
                 cursor = newest_ms + 1
 
         bars = sorted(by_timestamp.values(), key=lambda bar: bar.timestamp_ms)[: request.limit]
+        cut_by_limit = len(bars) == request.limit
         coverage = bar_coverage(
             bars,
             timeframe_ms=timeframe_ms,
             start_ms=request.start_ms,
             end_ms=observed_at_ms,
-            cut_by_limit=len(bars) == request.limit,
+            cut_by_limit=cut_by_limit,
         )
-        if waiting_s:
-            seconds = ceil(waiting_s)
+        if waiting_ms and not cut_by_limit:
+            seconds = ceil(waiting_ms / 1_000)
             warnings.warn(
                 IncompleteBarsWarning(
                     f"{self.name} {request.instrument.symbol} {request.timeframe}: the bar that "

@@ -78,6 +78,16 @@ def source_timeframe_to_pine(timeframe: str) -> str:
     return f"{count}{unit.upper() if unit != 'M' else unit}"
 
 
+def _pine_timeframe(text: str) -> str:
+    """Pine's own spelling stays as it is. What a chart shows, such as 4h, is understood too."""
+
+    if re.fullmatch(r"[1-9][0-9]*[smhHdw]", text):
+        return source_timeframe_to_pine(text.lower())
+    if not re.fullmatch(r"[1-9][0-9]*[SDWM]?|[SDWM]", text):
+        raise argparse.ArgumentTypeError("expected a timeframe such as 4h, 240 or 3D")
+    return text
+
+
 def _timeframe_ms(timeframe: str) -> int | None:
     """Return the length of one bar, or ``None`` for a spelling that has none here."""
 
@@ -194,9 +204,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--session", help="PineForge syminfo session; defaults to 24x7")
     parser.add_argument(
         "--engine-timeframe",
+        type=_pine_timeframe,
         help="PineForge input timeframe; defaults to a translation of --timeframe",
     )
-    parser.add_argument("--script-timeframe", default="")
+    parser.add_argument(
+        "--script-timeframe",
+        type=_pine_timeframe,
+        help="the chart's timeframe, such as 4h, 240 or 3D; defaults to the input timeframe",
+    )
     parser.add_argument("--provider-config", type=Path, help="provider options JSON file")
     parser.add_argument("--strategy-params", type=Path, help="strategy parameters JSON file")
     parser.add_argument(

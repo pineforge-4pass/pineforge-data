@@ -2994,10 +2994,11 @@ class FeedMockTests(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 2)
         self.stop(process)
 
-    def warmup(self, server):
+    def warmup(self, server, *before):
         port = server.server_address[1]
         output = self.directory / "warmup.csv"
         command = [
+            *before,
             BINARY,
             "warmup",
             "--venue",
@@ -3020,10 +3021,37 @@ class FeedMockTests(unittest.TestCase):
         ]
         return output, subprocess.run(command, capture_output=True, text=True, timeout=8)
 
+    def test_a_write_that_fails_or_is_killed_stands_in_nobodys_way(self):
+        """In a container every run has the same process number: a leftover must block none."""
+
+        def forty_bytes(what):  # no file can grow beyond them: the write fails, or it kills
+            program = (
+                "import os, resource, signal, sys\n"
+                f"signal.signal(signal.SIGXFSZ, signal.{what})\n"
+                "resource.setrlimit(resource.RLIMIT_FSIZE, (40, 40))\n"
+                "os.execv(sys.argv[1], sys.argv[1:])\n"
+            )
+            return sys.executable, "-c", program
+
+        def there():
+            return sorted(name.name for name in self.directory.iterdir() if "warmup" in name.name)
+
+        _, result = self.warmup(self.server([[candle(180000)]]), *forty_bytes("SIG_IGN"))
+        self.assertEqual(result.returncode, 22, result.stderr)
+        self.assertEqual(there(), [])
+        _, result = self.warmup(self.server([[candle(180000)]]), *forty_bytes("SIG_DFL"))
+        self.assertEqual(result.returncode, -signal.SIGXFSZ, result.stderr)
+        self.assertEqual(len(there()), 1)
+        output, result = self.warmup(self.server([[candle(180000)]]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(there(), [output.name, output.name + ".manifest.json"])
+
     def test_warmup_rest_rows_must_equal_confirmed_ws_bars(self):
         output, result = self.warmup(self.server([[candle(180000, v="0.70000000")]]))
         self.assertEqual(result.returncode, 21, result.stderr)
         self.assertFalse(output.exists())
+        mine = pathlib.Path(str(output) + ".tmp")
+        mine.write_text("somebody's own\n")
         output, result = self.warmup(self.server([[candle(180000)]]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -3032,6 +3060,9 @@ class FeedMockTests(unittest.TestCase):
             ],
             1,
         )
+        self.assertEqual(mine.read_text(), "somebody's own\n")
+        names = sorted(name.name for name in output.parent.iterdir() if output.name in name.name)
+        self.assertEqual(names, [output.name, output.name + ".manifest.json", mine.name])
 
     def test_warmup_exclusive_cut_manifest_and_tokens(self):
         server = self.server([[candle(240000)]])

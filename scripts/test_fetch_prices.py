@@ -243,6 +243,17 @@ class FetchPrices(unittest.TestCase):
         self.assertEqual(self.command()[0], 0)
         self.assertEqual((self.folder / "archive" / ".gitignore").read_text(), "*\n")
 
+    def test_small_files_of_somebody_elses_stay(self):
+        (self.folder / "archive").mkdir(parents=True)
+        (self.folder / "archive" / ".gitignore").write_text("mine\n")
+        (self.folder / "plain.csv.part").write_text("a browser's\n")
+        (self.folder / "plain.csv.fetch_prices.part").write_text("left behind by a run that was killed\n")
+        self.assertEqual(self.command()[0], 0)
+        self.assertEqual((self.folder / "archive" / ".gitignore").read_text(), "mine\n")
+        self.assertEqual((self.folder / "plain.csv.part").read_text(), "a browser's\n")
+        self.assertFalse((self.folder / "plain.csv.fetch_prices.part").exists())
+        self.assertEqual((self.folder / "plain.csv").read_text(), PLAIN)
+
     def test_a_folder_that_cant_be_made(self):
         self.folder.write_text("a file, no folder\n")
         code, _, err = self.command()

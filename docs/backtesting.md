@@ -45,7 +45,13 @@ pineforge-backtest \
 | Fill modeling | `--bar-magnifier`, `--magnifier-samples` |
 | Local runtime | `--runtime-image`/`--image`, `--pull-policy`, `--execution-timeout` |
 | Remote runtime | `--server-url`, `--server-api-key-env`, `--execution-timeout` |
-| Output | `--output`, `--pretty` |
+| Output | `--output`, `--overwrite`, `--pretty` |
+
+`--output` replaces an older report. Any other file that is there already stays,
+and nothing runs, unless you add `--overwrite`. A file that the command reads,
+such as your prices, is never replaced. If another file takes the name while
+the strategy runs, it stays. Then the report is printed instead, as it is if
+the disk is full.
 
 `--start` and `--end` accept Unix milliseconds or timezone-aware ISO-8601. The
 end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion

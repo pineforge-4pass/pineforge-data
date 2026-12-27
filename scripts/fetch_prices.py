@@ -534,7 +534,7 @@ class Builder:
     """Writes one finished file out of the bars that come by, in order."""
 
     def __init__(self, want: Target, folder: Path):
-        self.want, self.final, self.part = want, folder / want.name, folder / (want.name + ".part")
+        self.want, self.final, self.part = want, folder / want.name, folder / f"{want.name}.fetch_prices.part"
         self.first, self.last, self.count = ms(want.first), ms(want.last), 0
         self.out = open(self.part, "w", encoding="ascii", newline="\n")
         self.out.write("timestamp,open,high,low,close,volume" + want.ends)
@@ -620,7 +620,8 @@ def run(folder: Path, names: list[str]) -> None:
         if free < room:
             raise Stop(f"there isn't enough room on the disk: {megabytes(room)} are needed in {folder}, {megabytes(free)} are free. Nothing was loaded.")
         store.mkdir(exist_ok=True)
-        (store / ".gitignore").write_text("*\n")  # inside a checkout: git doesn't see this folder
+        if not (store / ".gitignore").exists():
+            (store / ".gitignore").write_text("*\n")  # inside a checkout: git doesn't see this folder
         load(pieces, store)
         print(f"  Building {len(todo)} file{'s' * (len(todo) > 1)}, {about(sum(t.bars for t in todo) / 300_000)}.", flush=True)
         for wanted, bars, trades in jobs:

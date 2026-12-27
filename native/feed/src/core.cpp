@@ -179,8 +179,8 @@ void crash_point(const char* name) {
     if (++passes == wanted) ::raise(SIGKILL);
 }
 
-void atomic_file(const std::string& path, std::string_view bytes) {
-    const auto temporary = path + ".tmp";
+void atomic_file(const std::string& path, std::string_view bytes, bool beside) {
+    const auto temporary = path + (beside ? ".pineforge-feed.tmp" : ".tmp");
     const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (descriptor < 0) throw Error(22, "cannot open atomic state file");
     try {
@@ -189,9 +189,13 @@ void atomic_file(const std::string& path, std::string_view bytes) {
         if (::close(descriptor) != 0) throw Error(22, "cannot close atomic state file");
     } catch (...) {
         ::close(descriptor);
+        ::unlink(temporary.c_str());
         throw;
     }
-    if (::rename(temporary.c_str(), path.c_str()) != 0) throw Error(22, "cannot replace atomic state file");
+    if (::rename(temporary.c_str(), path.c_str()) != 0) {
+        ::unlink(temporary.c_str());
+        throw Error(22, "cannot replace atomic state file");
+    }
     auto parent = std::filesystem::path(path).parent_path();
     if (parent.empty()) parent = ".";
     const int directory = ::open(parent.c_str(), O_RDONLY | O_CLOEXEC);

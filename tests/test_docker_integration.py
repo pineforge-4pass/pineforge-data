@@ -21,6 +21,7 @@ from pineforge_data import (
     Instrument,
     backtest,
 )
+from pineforge_data.cli.backtest import _REPORT
 from pineforge_data.release_contract import write_release_inputs
 
 pytestmark = pytest.mark.skipif(
@@ -94,6 +95,9 @@ def test_local_runtime_uses_published_release_image() -> None:
     assert runtime["mode"] == "local-container"
     assert_release_identity(runtime)
     assert summary["bars_processed"] == len(bars)
+    # By this beginning pineforge-backtest knows an older report that --pretty has written.
+    written = json.dumps({"backtest": backtest}, indent=2, sort_keys=True).encode()
+    assert written.startswith(_REPORT[1])
 
 
 @pytest.fixture(scope="module")

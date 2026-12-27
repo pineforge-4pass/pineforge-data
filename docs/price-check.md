@@ -144,6 +144,10 @@ beside each time, the command names the answer that it didn't use.
 `--day-stamp end` uses the calendar day before that midnight, even on a weekend. A
 column called `close_time` alone does not establish which day the bar describes.
 
+The bars may stand oldest first or newest first, in a file of any length. Rows
+without a volume may end at the close, if the whole file has none or if Excel left
+the empty column out.
+
 Times can be written like `2025-03-03 09:30`, `03/13/2025 09:30:00` or
 `20250303 093000`, with or without an offset such as `-05:00`, or as seconds or
 milliseconds since 1970.
@@ -198,7 +202,7 @@ depend on the market facts and on what the source has verified.
 | `not_text` | `stop` | The reader could not decode part of the file as text. Save it as UTF-8. |
 | `packed` | `stop` | The file looks like an archive, workbook or other binary format. |
 | `separator` | `stop` | The reader cannot tell where one column ends and the next starts. |
-| `columns` | `stop` | A required time or price column is missing. |
+| `columns` | `stop` | A required time or price column is missing, or a row ends before the volume although others have one. |
 | `question` | `stop` | More than one reading is possible and the reader needs a choice. |
 | `empty` | `stop` | The file has no bars. |
 | `quote` | `stop` | A quoted field has no closing quotation mark. |

@@ -132,11 +132,12 @@ def run(a):
         raise Stop("The first day must lie before the last one, and before today.")
     name = a.output or f"{a.symbol.split(':')[-1]}_{frame}_{first:%Y-%m-%d}_{last:%Y-%m-%d}.csv"
     if os.path.exists(name) and not a.force:
-        raise Stop(f"{name} is there already. Take another name with -o, or --force to write over it.")
+        raise Stop(f"{name} is there already. Take another name with -o, or --overwrite to write over it.")
     step, count, holes, hole, begin, before, digest, size = MINUTES[frame] * 60_000, 0, 0, None, None, None, hashlib.sha256(), 0
     say = lambda t: f"{datetime.fromtimestamp(t / 1000, timezone.utc):%Y-%m-%d %H:%M}"
+    part = f"{name}.fetch_bars.part"  # a name that nobody else uses: bars.csv.part can be a browser's
     try:
-        with open(name + ".part", "wb") as f:
+        with open(part, "wb") as f:
             for bar in itertools.chain([None], fetch(a.symbol, frame, first, last)):  # None: the line of names
                 line = (",".join(map(str, bar)) + "\n" if bar else "timestamp,open,high,low,close,volume\n").encode("ascii")
                 f.write(line)
@@ -148,10 +149,10 @@ def run(a):
                     begin, before, count = bar[0] if begin is None else begin, bar[0], count + 1
         if not count:
             raise Stop(f"There are no {frame} bars of {a.symbol} in these days.")
-        os.replace(name + ".part", name)
+        os.replace(part, name)
     finally:
-        if os.path.exists(name + ".part"):
-            os.remove(name + ".part")
+        if os.path.exists(part):
+            os.remove(part)
     print(f"{count:,} bars of {a.symbol}, {frame}, from {say(begin)} to {say(before)} UTC. Missing in between: {holes:,}" + (f", the first at {say(hole)}." if holes else "."))
     if before + step < last.timestamp() * 1000:
         print("Binance's archive has no later bars for these days." + (" Week files come with the end of a month." if frame == "1w" else ""))
@@ -168,7 +169,7 @@ def main(argv=None):
     p.add_argument("first", help="first day, like 2025-01-01")
     p.add_argument("last", nargs="?", help="first day that is no longer wanted; without it, up to yesterday")
     p.add_argument("-o", "--output", help="the file; without it, a name made of symbol, timeframe and days")
-    p.add_argument("--force", action="store_true", help="write over a file of that name")
+    p.add_argument("--overwrite", "--force", action="store_true", dest="force", help="write over a file of that name")
     try:
         run(p.parse_args(argv))
         return 0

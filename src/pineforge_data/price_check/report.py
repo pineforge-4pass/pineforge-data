@@ -29,7 +29,10 @@ Values = dict[str, float | str | list[str]]
 
 
 class KindInfo(TypedDict):
-    """Default grade and the values used to describe a finding."""
+    """Default grade and the values used to describe a finding.
+
+    A `columns` about a row that ends too early has `fields` and `headings` in their place.
+    """
 
     grade: Grade
     values: tuple[str, ...]
@@ -355,6 +358,11 @@ def sentence_of(kind: Kind, count: int, of: int | None, values: Values) -> str:
             return (
                 "The columns can't be told apart: a comma, a semicolon, a tab or a vertical "
                 "bar has to stand between them."
+            )
+        case "columns" if "fields" in values:
+            return (
+                f"A row has {values['fields']} fields, the heading {values['headings']}: "
+                "a field or a separator may be missing."
             )
         case "columns":
             columns = _columns(values)

@@ -184,6 +184,23 @@ class AbiNineTradeRow(ctypes.Structure):
     _fields_ = [*_PfTrade._fields_, ("entry_commission", ctypes.c_double)]
 
 
+def test_a_library_that_takes_no_price_step_is_not_left_to_count_in_cents() -> None:
+    def run(library: FakeBacktestLibrary, step: float) -> None:
+        coin = Instrument("PEPE/USDT", price_step=step)
+        PineForgeBacktestRunner(cast(ctypes.CDLL, library)).run(
+            [Bar(coin, 1_000, 10, 12, 9, 11, 5, "fake")],
+            instrument=coin, options=BacktestOptions(input_timeframe="60"),
+        )
+
+    with pytest.raises(EngineBacktestError, match="can't be told a price step"):
+        run(FakeBacktestLibrary(), 1e-8)
+    run(FakeBacktestLibrary(), 0.01)
+    newer = FakeBacktestLibrary()
+    newer.strategy_set_syminfo_mintick = step = FakeFunction()  # type: ignore[attr-defined]
+    run(newer, 1e-8)
+    assert step.calls == [(123, 1e-8)]
+
+
 class TwoRowLibrary(FakeBacktestLibrary):
     """A closed trade and one still open, laid out and counted as their ABI number has it."""
 
@@ -401,7 +418,9 @@ def test_report_names_the_longest_gap_and_says_when_the_bars_end_early(
     assert (data["longest_gap_bars"], data["longest_gap_after_ms"]) == (300, 99 * 60_000)
     said = "csv:file X 1m: no bars came for the last 6 days before 1970-01-08 00:00"
     assert cast(str, data["warning"]).startswith(said)
-    assert capsys.readouterr().err == f"warning: {data['warning']}\n"
+    first, second = capsys.readouterr().err.splitlines()
+    assert first == f"warning: {data['warning']}"
+    assert second.startswith("warning: the price step of X isn't known")
 
 
 def test_report_is_silent_when_the_bars_reach_the_end(
@@ -411,7 +430,7 @@ def test_report_is_silent_when_the_bars_reach_the_end(
 
     assert (data["longest_gap_bars"], data["longest_gap_after_ms"]) == (0, None)
     assert data["warning"] is None
-    assert capsys.readouterr().err == ""
+    assert "no bars came" not in capsys.readouterr().err
 
 
 def test_the_command_leaves_later_warnings_of_its_caller_alone(

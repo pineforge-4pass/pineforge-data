@@ -19,7 +19,15 @@ from typing import cast
 from ..backtest import BacktestOptions, JsonValue
 from ..coverage import BarCoverage, IncompleteBarsWarning, bar_coverage
 from ..docker_runtime import DockerBacktestRuntime
-from ..models import MarketListing
+from ..market_facts import (
+    currency_warning,
+    market_record,
+    misread_facts,
+    read_market_file,
+    run_warnings,
+    step_warning,
+)
+from ..models import AssetClass, Instrument, MarketListing
 from ..providers import create_provider
 from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
@@ -133,6 +141,8 @@ def _market_payload(listing: MarketListing) -> dict[str, JsonValue]:
         "base": instrument.base,
         "quote": instrument.quote,
         "settle": instrument.settle,
+        "price_step": instrument.price_step,
+        "size_step": instrument.size_step,
         "volume_unit": instrument.volume_unit,
         "active": listing.active,
         "margin_supported": listing.margin_supported,
@@ -171,8 +181,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help="source bars before --start used for indicator warmup; trading stays disabled",
     )
-    parser.add_argument("--timezone", default="UTC", help="IANA chart and exchange timezone")
-    parser.add_argument("--session", default="24x7", help="PineForge syminfo session")
+    parser.add_argument(
+        "--syminfo",
+        type=Path,
+        metavar="FILE",
+        help="JSON file with facts of the market, such as mintick, type and session_holidays; "
+        "the same file as the image's. They count over those that the exchange names",
+    )
+    parser.add_argument("--timezone", help="IANA chart and exchange timezone; defaults to UTC")
+    parser.add_argument("--session", help="PineForge syminfo session; defaults to 24x7")
     parser.add_argument(
         "--engine-timeframe",
         help="PineForge input timeframe; defaults to a translation of --timeframe",
@@ -223,6 +240,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _one_line(message: Warning | str, *_where: object, **_more: object) -> None:
+    print(f"warning: {message}", file=sys.stderr)
+
+
+def _said_facts(args: argparse.Namespace, market: Instrument) -> dict[str, JsonValue]:
+    """The market facts of the command line and of its file, in the form of that file."""
+
+    said = read_market_file(args.syminfo) if args.syminfo is not None else {}
+    facts = cast(dict[str, JsonValue], said.get("syminfo", said))
+    for name in ("timezone", "session"):
+        option = getattr(args, name)
+        if option is not None:
+            if facts.get(name) not in (None, option):
+                raise ValueError(f"--{name} and the file of --syminfo name different values")
+            facts[name] = option
+        elif (
+            facts.get(name) is None
+            and market.asset_class is not AssetClass.CRYPTO
+            and getattr(market, name) == getattr(Instrument(market.symbol), name)
+        ):
+            facts[name] = None  # Nobody knows it: the run takes its own default, and says so.
+    return said
+
+
 async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     """Execute the provider-to-engine pipeline for parsed CLI arguments."""
 
@@ -239,10 +280,15 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     provider = create_provider(args.provider, args.venue, config=provider_config)
     try:
         listing = await provider.resolve_market(args.symbol)
+        said = _said_facts(args, listing.instrument)
+        facts = cast(dict[str, JsonValue], said.get("syminfo", said))
+        for misread in misread_facts(facts):
+            print(f"warning: {misread}", file=sys.stderr)
+        coins = listing.instrument.asset_class is AssetClass.CRYPTO
         instrument = replace(
             listing.instrument,
-            timezone=args.timezone,
-            session=args.session,
+            timezone=str(facts.get("timezone") or listing.instrument.timezone),
+            session=str(facts.get("session") or listing.instrument.session),
         )
         provider_start_ms = warmup_request_start_ms(args.start, args.timeframe, args.warmup_bars)
         request_limit = None if args.limit is None else args.limit + args.warmup_bars
@@ -272,7 +318,8 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             start_ms=args.start,
             end_ms=min(args.end, int(time.time() * 1_000)),
             cut_by_limit=len(fetched_bars) == request_limit,
-            closes=args.session != "24x7",
+            # Only a market of coins, or hours that somebody has named so, know no weekend.
+            closes=facts.get("session", "24x7" if coins else None) != "24x7",
         )
     if coverage is not None and coverage.warning:
         # Said before the engine starts: a run can take minutes, and it can fail.
@@ -281,6 +328,9 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     warmup_candidates = [bar for bar in fetched_bars if bar.timestamp_ms < args.start]
     warmup = warmup_candidates[-args.warmup_bars :] if args.warmup_bars else []
     bars = [*warmup, *requested_bars]
+    record = market_record(instrument, said)
+    if words := step_warning(record, bars, instrument.symbol):
+        print(f"warning: {words}", file=sys.stderr)
 
     engine_timeframe = args.engine_timeframe or source_timeframe_to_pine(args.timeframe)
     options = BacktestOptions(
@@ -289,13 +339,15 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
         bar_magnifier=args.bar_magnifier,
         magnifier_samples=args.magnifier_samples,
         trace_enabled=args.trace,
-        chart_timezone=args.timezone,
+        chart_timezone=instrument.timezone,
         trade_start_time_ms=args.start if args.warmup_bars else None,
     )
     pine_path = args.pine.expanduser().resolve()
     if not pine_path.is_file():
         raise FileNotFoundError(f"PineScript file not found: {pine_path}")
     pine_source = pine_path.read_text(encoding="utf-8")
+    if words := currency_warning(record, pine_source):
+        print(f"warning: {words}", file=sys.stderr)
     server_url = args.server_url or os.environ.get("PINEFORGE_SERVER_URL")
     if server_url:
         api_key = os.environ.get(args.server_api_key_env) if args.server_api_key_env else None
@@ -313,6 +365,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             options=options,
             strategy_params=strategy_params,
             strategy_overrides=strategy_overrides,
+            syminfo=said,
         )
     else:
         runtime = DockerBacktestRuntime(
@@ -329,10 +382,13 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             options=options,
             strategy_params=strategy_params,
             strategy_overrides=strategy_overrides,
+            syminfo=said,
         )
     required_sections = ("runtime", "backtest")
     if any(section not in container for section in required_sections):
         raise RuntimeError("Docker report is missing a required section")
+    for words in run_warnings(cast(dict[str, object], container["backtest"])):
+        print(f"warning: {words}", file=sys.stderr)
     return {
         "schema_version": 1,
         "request_id": cast(JsonValue, container.get("request_id")),
@@ -357,6 +413,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             "warmup_bars_requested": args.warmup_bars,
             "warmup_bars_loaded": len(warmup),
             "trade_start_time_ms": options.trade_start_time_ms,
+            "syminfo": record["syminfo"],
         },
         "strategy": {
             "pine": str(pine_path),
@@ -374,7 +431,10 @@ def main(argv: list[str] | None = None) -> int:
     rendered = None
     try:
         if args.output is not None:
-            named = [args.pine, args.provider_config, args.strategy_params, args.strategy_overrides]
+            named = [
+                args.pine, args.provider_config, args.strategy_params, args.strategy_overrides,
+                args.syminfo,
+            ]
             look = partial(
                 look_at_output,
                 args.output,
@@ -387,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         with warnings.catch_warnings():
             # run_harness says the same for every provider, in one line and in the report.
             warnings.simplefilter("ignore", IncompleteBarsWarning)
+            warnings.showwarning = _one_line
             payload = asyncio.run(run_harness(args))
         rendered = json.dumps(
             payload,

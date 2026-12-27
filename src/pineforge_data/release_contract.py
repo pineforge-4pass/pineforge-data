@@ -10,6 +10,7 @@ from itertools import pairwise
 from pathlib import Path
 
 from .backtest import BacktestOptions, JsonValue
+from .market_facts import market_record
 from .models import Bar, Instrument
 
 DEFAULT_RELEASE_IMAGE = (
@@ -54,10 +55,16 @@ def write_release_inputs(
     pine_source: str,
     bars: Sequence[Bar],
     instrument: Instrument,
+    syminfo: Mapping[str, JsonValue] | None = None,
 ) -> None:
-    """Write the immutable `/in` files consumed by pineforge-release."""
+    """Write the immutable `/in` files consumed by pineforge-release.
+
+    ``syminfo`` holds market facts as the image's market file does. They count over those of the
+    ``instrument``, and ``None`` takes one out.
+    """
 
     _validate_request(pine_source, bars)
+    record = market_record(instrument, syminfo)
     workspace.mkdir(parents=True, exist_ok=True)
     pine_path = workspace / "strategy.pine"
     ohlcv_path = workspace / "ohlcv.csv"
@@ -78,16 +85,7 @@ def write_release_inputs(
                 )
             )
     syminfo_path.write_text(
-        json.dumps(
-            {
-                "syminfo": {
-                    "ticker": instrument.symbol,
-                    "timezone": instrument.timezone,
-                    "session": instrument.session,
-                }
-            },
-            separators=(",", ":"),
-        ),
+        json.dumps(record, separators=(",", ":"), allow_nan=False),
         encoding="utf-8",
     )
     for path in (pine_path, ohlcv_path, syminfo_path):

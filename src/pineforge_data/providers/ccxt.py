@@ -9,6 +9,7 @@ import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
+from difflib import get_close_matches
 from functools import partial
 from importlib import import_module
 from math import isfinite
@@ -91,7 +92,9 @@ def _load_exchange(exchange_id: str, config: Mapping[str, object]) -> _AsyncCcxt
 
     factory = getattr(module, exchange_id, None)
     if factory is None or not callable(factory):
-        raise ValueError(f"unknown CCXT exchange: {exchange_id}")
+        near = get_close_matches(exchange_id.lower(), getattr(module, "exchanges", ()), 3, 0.7)
+        words = f"; near it: {', '.join(near)}" if near else ""
+        raise ValueError(f"unknown CCXT exchange: {exchange_id}{words}")
     return cast(_AsyncCcxtExchange, factory(dict(config)))
 
 
@@ -137,6 +140,22 @@ def _optional_text(value: object, field: str) -> str:
     if value is None:
         return ""
     return _text(value, field)
+
+
+# CCXT's numbers for the ways in which an exchange writes a step: as a count of decimal places, as
+# a count of significant digits (then the step changes with the price), or as the step itself.
+_DECIMAL_PLACES, _TICK_SIZE = 2, 4
+
+
+def _step(raw: Mapping[str, object], name: str, mode: object) -> Decimal | None:
+    """The smallest step that the exchange's list names, or ``None``. It is never guessed."""
+    precision = raw.get("precision")
+    value = precision.get(name) if isinstance(precision, Mapping) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        return None
+    if mode == _DECIMAL_PLACES and float(value).is_integer() and abs(value) <= 30:
+        return Decimal(1).scaleb(-int(value))
+    return Decimal(repr(value)) if mode == _TICK_SIZE and value > 0 else None
 
 
 _CCXT_MARKET_TYPES = {
@@ -329,6 +348,12 @@ class CcxtProvider:
         counts_coins = contract is None or (
             contract.linear is True and self.exchange_id in _COIN_VOLUME_EXCHANGES
         )
+        mode = getattr(self._exchange, "precisionMode", None)
+        price_step, size_step = (_step(raw, name, mode) for name in ("price", "amount"))
+        if size_step is not None and contract is not None:
+            # The exchange counts contracts. In a linear one each stands for so many coins.
+            size = contract.contract_size if contract.linear is True else None
+            size_step = None if size is None else size_step * Decimal(repr(size))
         return MarketListing(
             instrument=Instrument(
                 symbol=symbol,
@@ -341,6 +366,8 @@ class CcxtProvider:
                 settle=_optional_text(raw.get("settle"), "market.settle"),
                 provider_id=provider_id,
                 contract=contract,
+                price_step=None if price_step is None else float(price_step),
+                size_step=None if size_step is None else float(size_step),
             ),
             active=_optional_bool(raw.get("active"), "market.active"),
             margin_supported=_optional_bool(raw.get("margin"), "market.margin"),
@@ -368,7 +395,11 @@ class CcxtProvider:
         raw_markets = await self._load_markets(self.reload_markets)
         raw = raw_markets.get(symbol)
         if raw is None:
-            raise MarketNotFoundError(f"{self.name} has no exact unified market symbol {symbol!r}")
+            words = f"{self.name} has no exact unified market symbol {symbol!r}"
+            near = get_close_matches(symbol.upper(), raw_markets, n=3, cutoff=0.7)
+            if near:
+                words += f"; near it: {', '.join(near)}"
+            raise MarketNotFoundError(words)
         return self._normalize_market(raw)
 
     def _normalize_bar(self, raw: Sequence[object], request: BarRequest) -> Bar:

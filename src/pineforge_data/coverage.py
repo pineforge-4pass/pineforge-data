@@ -52,15 +52,18 @@ def bar_coverage(
 
     A quiet market may pause at the ends of a request, too. The warning therefore speaks only of
     an empty end more than twice as long as the longest gap between two bars, longer than three
-    bars, and longer than an hour, or than a long weekend where the market ``closes``.
+    bars, and longer than an hour, or than a long weekend where the market ``closes``. A hole
+    between two bars is measured in the same way against the second longest gap.
     """
 
-    gap_ms = 0
+    gap_ms = second_ms = 0
     after_ms: int | None = None
     for earlier, later in pairwise(bars):
         between_ms = later.timestamp_ms - earlier.timestamp_ms - timeframe_ms
         if between_ms > gap_ms:
-            gap_ms, after_ms = between_ms, earlier.timestamp_ms
+            gap_ms, second_ms, after_ms = between_ms, gap_ms, earlier.timestamp_ms
+        elif between_ms > second_ms:
+            second_ms = between_ms
     gap_bars = round(gap_ms / timeframe_ms)  # a month is a day longer or shorter than another one
     ordinary_ms = max(2 * gap_ms, 3 * timeframe_ms, 4 * _DAY_MS if closes else _HOUR_MS)
 
@@ -84,4 +87,12 @@ def bar_coverage(
                 f"no bars came for {' and '.join(missing)}. {len(bars)} bars came, "
                 f"from {_utc(first_ms)} to {_utc(last_ms)} (UTC); {gap}"
             )
+        ordinary_ms = max(2 * second_ms, 3 * timeframe_ms, 4 * _DAY_MS if closes else _HOUR_MS)
+        if after_ms is not None and gap_ms > ordinary_ms:
+            begin_ms = after_ms + timeframe_ms
+            hole = (
+                f"no bars came for {_long(gap_ms)} in the middle, from {_utc(begin_ms)} to "
+                f"{_utc(begin_ms + gap_ms)} (UTC)"
+            )
+            warning = hole if warning is None else f"{warning}. And {hole}"
     return BarCoverage(gap_bars, after_ms if gap_bars else None, warning)

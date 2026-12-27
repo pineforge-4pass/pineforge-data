@@ -23,6 +23,10 @@ from ..providers import create_provider
 from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
+from ._output import OutputRefused, files_named, look_at_output
+
+# The first bytes of a report, as it is and with --pretty.
+_REPORT = (b'{"schema_version": 1, "request_id": ', b'{\n  "backtest": {')
 
 
 def parse_timestamp(value: str) -> int:
@@ -208,6 +212,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="environment variable containing the server bearer token",
     )
     parser.add_argument("--output", type=Path, help="report path; defaults to stdout")
+    parser.add_argument(
+        "--overwrite", action="store_true",
+        help="let --output replace a file that isn't an older report",
+    )
     parser.add_argument("--pretty", action="store_true", help="pretty-print report JSON")
     return parser
 
@@ -361,6 +369,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.output is not None:
+            named = [args.pine, args.provider_config, args.strategy_params, args.strategy_overrides]
+            look_at_output(
+                args.output,
+                program=parser.prog,
+                begins=_REPORT,
+                reads=[*filter(None, named), *files_named(_load_json_object(args.provider_config))],
+                overwrite=args.overwrite,
+            )
         with warnings.catch_warnings():
             # run_harness says the same for every provider, in one line and in the report.
             warnings.simplefilter("ignore", IncompleteBarsWarning)
@@ -376,6 +393,9 @@ def main(argv: list[str] | None = None) -> int:
         else:
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
         return 0
+    except OutputRefused as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     except Exception as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

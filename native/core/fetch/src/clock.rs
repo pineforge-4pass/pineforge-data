@@ -86,8 +86,16 @@ impl Clock {
         {
             return Err(BAD_RANGE.into());
         }
+        let future = |bound| {
+            let current = utc(now);
+            format!(
+                "{} hasn't come yet. In UTC it is {} now",
+                utc(bound),
+                current.trim_end_matches(" (UTC)")
+            )
+        };
         if start > now {
-            return Err(format!("{} hasn't come yet", utc(start)));
+            return Err(future(start));
         }
         if let Some(end) = requested {
             if !calendar.contains(&end) || end <= start || (end - start) % step != 0 {
@@ -95,8 +103,8 @@ impl Clock {
             }
             if end > now {
                 return Err(format!(
-                    "{} hasn't come yet. Leave the second day out for everything up to now",
-                    utc(end)
+                    "{}. Leave the second day out for everything up to now",
+                    future(end)
                 ));
             }
             return Ok(end);
@@ -228,11 +236,16 @@ mod tests {
         let clock = Clock::new(feb + DAY, Some(feb - 1));
         assert_eq!(
             clock.end(feb, None, DAY, 0, "1d").unwrap_err(),
-            "2027-02-01 00:00 (UTC) hasn't come yet"
+            "2027-02-01 00:00 (UTC) hasn't come yet. In UTC it is 2027-01-31 23:59 now"
         );
         assert_eq!(
             clock.end(jan, Some(feb), DAY, 0, "1d").unwrap_err(),
-            "2027-02-01 00:00 (UTC) hasn't come yet. Leave the second day out for everything up to now"
+            "2027-02-01 00:00 (UTC) hasn't come yet. In UTC it is 2027-01-31 23:59 now. Leave the second day out for everything up to now"
+        );
+        assert_eq!(
+            Clock::new(jan + 127 * MINUTE + 1, None)
+                .end(jan, Some(feb), DAY, 0, "1d").unwrap_err(),
+            "2027-02-01 00:00 (UTC) hasn't come yet. In UTC it is 2027-01-01 02:07 now. Leave the second day out for everything up to now"
         );
         let monday = jan - 11 * DAY;
         let week = 7 * DAY;

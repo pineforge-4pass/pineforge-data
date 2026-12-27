@@ -1,7 +1,8 @@
 """A run started by the clock at the end of a bar gets that bar, and gets it whole."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import signal
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -130,3 +131,48 @@ def test_an_end_further_back_waits_for_nothing(started: Any) -> None:
 
     assert [bar.timestamp_ms for bar in bars] == [ENDED - n * 4 * HOUR for n in range(10, 1, -1)]
     assert (slept, "Waiting" in said) == (0, False)
+
+
+@pytest.fixture
+def heard() -> Iterator[None]:
+    """What a shell starts with & ignores Ctrl-C, and so does everything that it starts itself."""
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+@pytest.mark.usefixtures("heard")
+@pytest.mark.parametrize("moment", ["it waits for the newest bar", "the strategy runs"])
+def test_ctrl_c_ends_a_run_with_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], moment: str
+) -> None:
+    pine, report = tmp_path / "strategy.pine", tmp_path / "report.json"
+    pine.write_text('//@version=6\nstrategy("X")\n', encoding="utf-8")
+    waits, sleep = moment == "it waits for the newest bar", asyncio.sleep
+    exchange = Exchange(ENDED + (5 if waits else 31) * SECOND, 60 * SECOND)
+
+    async def pressed_while_it_waits(_wait: float) -> None:
+        signal.raise_signal(signal.SIGINT)
+        await sleep(60)
+
+    def pressed_while_it_runs(*_: object, **__: object) -> dict[str, Any]:
+        signal.raise_signal(signal.SIGINT)
+        return {"runtime": {}, "backtest": {}}
+
+    monkeypatch.setattr(asyncio, "sleep", pressed_while_it_waits)
+    monkeypatch.setattr(
+        backtest, "create_provider", lambda *_, **__: CcxtProvider("made", exchange=exchange)
+    )
+    monkeypatch.setattr(backtest.DockerBacktestRuntime, "run", pressed_while_it_runs)
+    monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
+    words = "--provider ccxt --venue made --symbol BTC/USDT --timeframe 1m"
+    times = ["--start", str(ENDED - 600 * SECOND), "--end", str(ENDED + 600 * SECOND)]
+    files = ["--pine", str(pine), "--output", str(report)]
+    assert backtest.main([*words.split(), *times, *files]) == 1
+
+    printed, said = capsys.readouterr()
+    assert said.splitlines()[-1] == "stopped. No report was written."
+    assert "Traceback" not in said
+    assert said.startswith("Waiting 25 seconds") == waits
+    assert not printed and not report.exists()

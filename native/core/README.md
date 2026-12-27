@@ -12,6 +12,8 @@ CI runs `cargo build --release --locked` here on each of the five and takes one 
 - `Cargo.lock` is committed and `rust-toolchain.toml` names the Rust version;
 - it compiles in the image `manylinux_2_28` (glibc 2.28, a C compiler, no OpenSSL headers), with
   the Xcode tools on macOS and with MSVC on Windows;
+- every crate that is linked in has a license text in its package and a license on
+  [the short list](../../docs/releasing.md#the-seven-files), because the wheels carry the texts;
 - `try_core.py` lies beside it, uses the installed module and fails when an answer is wrong. It
   needs nothing but Python, and no network. CI runs it on every system.
 

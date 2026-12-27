@@ -492,6 +492,13 @@ jobs:
       - name: Set reproducible archive timestamps
         if: needs.authz.result == 'success'
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - name: Collect the licenses of everything that is compiled into the cores
+        if: needs.authz.result == 'success'
+        env:
+          PYTHONPATH: scripts
+        run: |
+          (cd native/core && rustup toolchain install)
+          python -m release_chain.crates --output THIRD-PARTY-LICENSES.txt
       - run: python -m build
         if: needs.authz.result == 'success'
       - name: Download this attempt's five compiled cores
@@ -502,7 +509,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           ATTEMPT: ${{ github.run_attempt }}
         run: gh run download "$RUN_ID" --pattern "core-*-$ATTEMPT" --dir cores
-      - name: Make the five wheels, each from the finished plain one and a core
+      - name: Make the five wheels, each from the finished plain one, a core and its licenses
         if: needs.authz.result == 'success'
         env:
           PYTHONPATH: scripts

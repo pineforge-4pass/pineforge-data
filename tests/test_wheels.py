@@ -7,6 +7,7 @@ import hashlib
 import io
 import subprocess
 import sys
+import tarfile
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from importlib.metadata import version
@@ -37,9 +38,10 @@ def plain_wheel(**changed: bytes) -> bytes:
         "pineforge_data/__init__.py": b'"""A made-up package."""\n',
         "pineforge_data/_core.py": b'raise ImportError("no compiled part")\n',
         f"{ABOUT}/METADATA": f"Metadata-Version: 2.4\nName: pineforge-data\nVersion: {VERSION}\n"
-        "Requires-Python: >=3.11\n".encode(),
+        "License-File: LICENSE\nRequires-Python: >=3.11\n\n# A guide\x0cwith odd lines \n".encode(),
         f"{ABOUT}/WHEEL": b"Wheel-Version: 1.0\nGenerator: hatchling 1.33.0\n"
         b"Root-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{ABOUT}/licenses/LICENSE": b"Our own license\n",
     }
     files.update({f"{ABOUT}/{name}": data for name, data in changed.items()})
     files[f"{ABOUT}/RECORD"] = (
@@ -55,13 +57,26 @@ def plain_wheel(**changed: bytes) -> bytes:
     return output.getvalue()
 
 
+def source_archive(**files: bytes) -> bytes:
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as target:
+        for name, data in files.items():
+            info = tarfile.TarInfo(f"pineforge_data-{VERSION}/{name.replace('__', '/')}")
+            info.size = len(data)
+            target.addfile(info, io.BytesIO(data))
+    return output.getvalue()
+
+
 @pytest.fixture
 def folders(tmp_path: Path) -> tuple[Path, Path]:
     """The two files that hatchling has built, and one compiled library for each system."""
     dist, cores = tmp_path / "dist", tmp_path / "cores"
     dist.mkdir()
     (dist / f"pineforge_data-{VERSION}-py3-none-any.whl").write_bytes(plain_wheel())
-    (dist / f"pineforge_data-{VERSION}.tar.gz").write_bytes(b"source archive")
+    licenses = {"THIRD-PARTY-LICENSES.txt": b"Licenses of the crates\n"}
+    (dist / f"pineforge_data-{VERSION}.tar.gz").write_bytes(
+        source_archive(**{"tests__THIRD-PARTY-LICENSES.txt": b"another\n"}, **licenses)
+    )
     for tag in wheels.CORES:
         folder = cores / f"core-{tag}-3"
         folder.mkdir(parents=True)
@@ -98,16 +113,22 @@ def test_five_wheels_join_the_two_files_and_leave_them_alone(folders) -> None:
 
 
 @pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
-def test_each_of_the_five_is_the_plain_wheel_and_one_library(folders, tag: str) -> None:
+def test_each_of_the_five_is_the_plain_wheel_a_library_and_its_licenses(folders, tag: str) -> None:
     dist, cores = folders
     wheels.pack(dist, cores)
     plain = members(dist / f"pineforge_data-{VERSION}-py3-none-any.whl")
     made = members(dist / f"pineforge_data-{VERSION}-{tag}.whl")
     library = "pineforge_data/_core" + (".pyd" if tag == WINDOWS else ".abi3.so")
-    assert set(made) - set(plain) == {library} and not set(plain) - set(made)
+    licenses = f"{ABOUT}/licenses/THIRD-PARTY-LICENSES.txt"
+    assert set(made) - set(plain) == {library, licenses} and not set(plain) - set(made)
     assert made[library][0] == f"library for {tag}".encode()
+    assert made[licenses][0] == b"Licenses of the crates\n"
     changed = {name for name in plain if plain[name] != made[name]}
-    assert changed == {f"{ABOUT}/WHEEL", f"{ABOUT}/RECORD"}
+    assert changed == {f"{ABOUT}/WHEEL", f"{ABOUT}/METADATA", f"{ABOUT}/RECORD"}
+    assert made[f"{ABOUT}/METADATA"][0] == plain[f"{ABOUT}/METADATA"][0].replace(
+        b"License-File: LICENSE\n",
+        b"License-File: LICENSE\nLicense-File: THIRD-PARTY-LICENSES.txt\n",
+    )
     assert made[f"{ABOUT}/WHEEL"][0].decode().splitlines() == [
         "Wheel-Version: 1.0",
         "Generator: hatchling 1.33.0",
@@ -121,6 +142,7 @@ def test_each_of_the_five_is_the_plain_wheel_and_one_library(folders, tag: str) 
     )
     names = list(made)
     assert names.index(library) == names.index(f"{ABOUT}/METADATA") - 1
+    assert names[-1] == f"{ABOUT}/RECORD"
 
 
 def test_the_same_cores_give_the_same_bytes(folders, tmp_path: Path) -> None:
@@ -149,6 +171,15 @@ def test_a_missing_or_doubled_core_is_refused(folders, tag: str, fault: str) -> 
         wheels.pack(dist, cores)
 
 
+def test_without_the_licenses_of_the_crates_nothing_is_made(folders) -> None:
+    dist, cores = folders
+    archive = dist / f"pineforge_data-{VERSION}.tar.gz"
+    archive.write_bytes(source_archive(**{"tests__THIRD-PARTY-LICENSES.txt": b"another\n"}))
+    with pytest.raises(ValueError, match=r"the source archive has no THIRD-PARTY-LICENSES\.txt"):
+        wheels.pack(dist, cores)
+    assert len(list(dist.iterdir())) == 2
+
+
 @pytest.mark.parametrize(
     "described",
     [
@@ -160,14 +191,30 @@ def test_a_missing_or_doubled_core_is_refused(folders, tag: str, fault: str) -> 
 )
 def test_a_wheel_that_is_not_the_plain_one_is_refused(described: bytes) -> None:
     with pytest.raises(ValueError, match="the plain wheel has no single line"):
-        wheels.with_core(plain_wheel(WHEEL=described), LINUX, b"library")
+        wheels.with_core(plain_wheel(WHEEL=described), LINUX, b"library", b"licenses")
 
 
 @pytest.mark.parametrize("tag", [LINUX, WINDOWS])
 def test_a_wheel_that_has_a_library_already_is_refused(tag: str) -> None:
-    once = wheels.with_core(plain_wheel(), LINUX, b"library")
+    once = wheels.with_core(plain_wheel(), LINUX, b"library", b"licenses")
     with pytest.raises(ValueError, match="a library already"):
-        wheels.with_core(once, tag, b"library")
+        wheels.with_core(once, tag, b"library", b"licenses")
+
+
+@pytest.mark.parametrize("changed", [b"Our own license, changed\n", None], ids=["sum", "lost"])
+def test_a_wheel_whose_own_list_is_wrong_is_refused(changed: bytes | None) -> None:
+    broken = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(plain_wheel())) as source,
+        zipfile.ZipFile(broken, "w") as target,
+    ):
+        for info in source.infolist():
+            if not info.filename.endswith("/LICENSE"):
+                target.writestr(info, source.read(info))
+            elif changed is not None:
+                target.writestr(info, changed)
+    with pytest.raises(ValueError, match="the plain wheel's list of files is wrong"):
+        wheels.with_core(broken.getvalue(), LINUX, b"library", b"licenses")
 
 
 def test_a_library_in_the_source_tree_stays_out_of_the_plain_wheel() -> None:

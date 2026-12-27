@@ -1,7 +1,7 @@
 """The seven files of one version: source archive, plain wheel, and five with a compiled part.
 
-Each of the five is the finished plain wheel with one library added, so every system gets the same
-Python files. The source archive and the plain wheel are only read here.
+Each of the five is the finished plain wheel with one library and its licenses added, so every
+system gets the same Python files. The source archive and the plain wheel are only read here.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ import base64
 import hashlib
 import io
 import re
+import tarfile
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -26,6 +27,7 @@ CORES = {
     "cp311-abi3-manylinux_2_28_x86_64": "pineforge_data/_core.abi3.so",
     "cp311-abi3-win_amd64": "pineforge_data/_core.pyd",
 }
+LICENSES = "THIRD-PARTY-LICENSES.txt"  # crates.py writes it; the source archive carries it too.
 
 
 def file_names(version: str, tags: Iterable[str] = (PLAIN, *CORES)) -> set[str]:
@@ -54,71 +56,74 @@ def require_files(names: Iterable[str], *, all_seven: bool = False) -> None:
     )
 
 
-def record_line(name: str, data: bytes) -> str:
-    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
-    return f"{name},sha256={digest},{len(data)}"
+def listing(files: dict[str, bytes], record: str) -> bytes:
+    """A wheel's own list of its files: each with its sum and size, and at the end the list."""
+    lines = []
+    for name, data in files.items():
+        if name != record:
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
+            lines.append(f"{name},sha256={digest.decode()},{len(data)}\n")
+    return "".join((*lines, f"{record},,\n")).encode()
 
 
-def replace_line(text: str, old: str, new: str) -> str:
-    lines = text.splitlines()
+def replace_line(data: bytes, old: str, new: str) -> bytes:
+    lines = data.decode().split("\n")
     require(lines.count(old) == 1, f"the plain wheel has no single line {old!r}")
-    return "".join(f"{new if line == old else line}\n" for line in lines)
+    lines[lines.index(old)] = new
+    return "\n".join(lines).encode()
 
 
-def with_core(plain: bytes, tag: str, library: bytes) -> bytes:
-    """Copy the plain wheel, add the library and say so in the two files that describe a wheel."""
-    member = CORES[tag]
+def with_core(plain: bytes, tag: str, library: bytes, licenses: bytes) -> bytes:
+    """Copy the plain wheel, add the two files, and say so where a wheel describes itself."""
+    with zipfile.ZipFile(io.BytesIO(plain)) as source:
+        infos = {info.filename: info for info in source.infolist()}
+        files = {name: source.read(name) for name in infos}
+        require(len(files) == len(source.infolist()), "the plain wheel has a file twice")
+    about = next((name.split("/", 1)[0] for name in files if ".dist-info/" in name), "")
+    wheel, metadata, record = (f"{about}/{name}" for name in ("WHEEL", "METADATA", "RECORD"))
+    require(
+        files.get(record) == listing(files, record), "the plain wheel's list of files is wrong"
+    )
+    require(not files.keys() & set(CORES.values()), "the plain wheel has a library already")
+    files[wheel] = replace_line(files[wheel], "Root-Is-Purelib: true", "Root-Is-Purelib: false")
+    files[wheel] = replace_line(files[wheel], f"Tag: {PLAIN}", f"Tag: {tag}")
+    one = "License-File: LICENSE"
+    files[metadata] = replace_line(files[metadata], one, f"{one}\nLicense-File: {LICENSES}")
+    del files[record]
+    # The description of a wheel stands at its end, behind the files that it installs.
+    described = {name: files.pop(name) for name in list(files) if name.startswith(f"{about}/")}
+    files |= {CORES[tag]: library, **described, f"{about}/licenses/{LICENSES}": licenses}
+    files[record] = listing(files, record)
     output = io.BytesIO()
-    with zipfile.ZipFile(io.BytesIO(plain)) as source, zipfile.ZipFile(output, "w") as target:
-        infos = source.infolist()
-        files = {info.filename: source.read(info) for info in infos}
-        about = [name for name in files if ".dist-info/" in name]
-        require(
-            len(files) == len(infos) and about and not files.keys() & set(CORES.values()),
-            "the plain wheel has doubled files, no description or a library already",
-        )
-        folder = about[0].split("/", 1)[0]
-        wheel, record = f"{folder}/WHEEL", f"{folder}/RECORD"
-        text = replace_line(
-            files[wheel].decode(), "Root-Is-Purelib: true", "Root-Is-Purelib: false"
-        )
-        described = replace_line(text, f"Tag: {PLAIN}", f"Tag: {tag}").encode()
-        listed = replace_line(
-            files[record].decode(),
-            record_line(wheel, files[wheel]),
-            record_line(wheel, described),
-        )
-        first = record_line(about[0], files[about[0]])
-        files[record] = replace_line(
-            listed, first, f"{record_line(member, library)}\n{first}"
-        ).encode()
-        files[wheel] = described
-        for info in infos:
-            # The description of a wheel stands at its end, so the library goes in front of it.
-            if info.filename == about[0]:
-                target.writestr(entry(member, info), library)
-            target.writestr(entry(info.filename, info), files[info.filename])
+    with zipfile.ZipFile(output, "w") as target:
+        for name, data in files.items():
+            like = infos.get(name, infos[metadata])
+            info = zipfile.ZipInfo(name, like.date_time)
+            info.compress_type = like.compress_type
+            info.create_system = like.create_system
+            info.external_attr = like.external_attr
+            target.writestr(info, data)
     return output.getvalue()
 
 
-def entry(name: str, like: zipfile.ZipInfo) -> zipfile.ZipInfo:
-    info = zipfile.ZipInfo(name, like.date_time)
-    info.compress_type = like.compress_type
-    info.create_system = like.create_system
-    info.external_attr = like.external_attr
-    return info
+def archived_licenses(archive: Path) -> bytes:
+    with tarfile.open(archive) as opened:
+        for member in opened:
+            if member.name.split("/")[1:] == [LICENSES] and (file := opened.extractfile(member)):
+                return file.read()
+    raise ValueError(f"the source archive has no {LICENSES}")
 
 
 def pack(dist: Path, cores: Path) -> None:
     """Make the five beside the two finished files; cores holds one folder core-<tag>-* for each."""
-    plains = list(dist.glob(f"*-{PLAIN}.whl"))
-    require(len(plains) == 1, "expected exactly one plain wheel")
-    plain = plains[0].read_bytes()
+    archives, plains = list(dist.glob("*.tar.gz")), list(dist.glob(f"*-{PLAIN}.whl"))
+    require(len(archives) == len(plains) == 1, "expected one source archive and one plain wheel")
+    licenses, plain = archived_licenses(archives[0]), plains[0].read_bytes()
     for tag in CORES:
         libraries = [path for path in cores.glob(f"core-{tag}-*/*") if path.is_file()]
         require(len(libraries) == 1, f"expected exactly one compiled library for {tag}")
-        name = plains[0].name.replace(PLAIN, tag)
-        (dist / name).write_bytes(with_core(plain, tag, libraries[0].read_bytes()))
+        made = with_core(plain, tag, libraries[0].read_bytes(), licenses)
+        (dist / plains[0].name.replace(PLAIN, tag)).write_bytes(made)
     require_files([path.name for path in dist.iterdir()], all_seven=True)
 
 

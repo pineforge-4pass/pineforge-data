@@ -93,10 +93,16 @@ Merge queue is not enabled by this implementation.
 | `….tar.gz` | whoever builds from source; it gives the plain wheel and needs no compiler |
 
 `python -m build` makes the source archive and the plain wheel. Each of the five is that
-finished plain wheel with one compiled library added, so all systems get the same Python
-files. One library serves Python 3.11 and every later version. Without it,
+finished plain wheel with one compiled library and its licenses added, so all systems get
+the same Python files. One library serves Python 3.11 and every later version. Without it,
 `from pineforge_data import _core` fails with a sentence that names the five systems, and
 everything else works.
+
+`THIRD-PARTY-LICENSES.txt` holds the license texts of every crate that is linked into the
+libraries, and of the Rust standard library. `scripts/release_chain/crates.py` makes it from
+`Cargo.lock` before the build, and the source archive and the five wheels carry the same file.
+A crate without a text stops the build. So does a license outside this list: Apache-2.0,
+BSD-2-Clause, BSD-3-Clause, ISC, MIT, Unicode and Zlib.
 
 CI does this in three steps, on pull requests and on main alike:
 

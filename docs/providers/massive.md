@@ -49,7 +49,9 @@ It prints the line of names and one bar.
   make the hours.
 - **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A run keeps every bar that its
   file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
-  `regular_day` below. To keep them all, name the hours `0400-2000` and set `session_kind` to `extended`.
+  `regular_day` below. To keep them all, name three things in your `market.json`: `"session": "0400-2000"`,
+  `"session_kind": "extended"` and `"regular_hours": "0930-1600"`. Without the third a requested day would count the
+  evening, too, and close at 20:00.
 - **Splits.** Prices are adjusted for every split up to today. A new split changes all older prices, so load all months
   anew after it: those that you had no longer fit the new ones.
 

@@ -23,7 +23,7 @@ def test_seconds_limit_is_not_a_general_history_limit() -> None:
     assert venue.notes("1s") == [
         "OKX advertises three months of one-second candles. Older bars may also be available."
     ]
-    assert venue.notes("1w") == []
+    assert venue.notes("1d") == []
     assert house("BINANCE").notes("1s") == []
     assert venue.notes("1m") == []
     assert venue.describe()["notes"] == []
@@ -233,13 +233,13 @@ def test_catalogue_checks_the_envelope_and_metadata_of_every_live_pair() -> None
 def test_policy_and_full_native_pages() -> None:
     assert (okx.NAME, okx.PER_MINUTE, okx.CONCURRENCY, okx.QUIET) == ("OKX", 300, 1, False)
     assert okx.TERMS == "https://www.okx.com/help/terms-of-service"
-    assert "1M" not in okx.SIZES
+    assert max(okx.SIZES, key=lambda size: okx.SIZES[size]) == "1d"
     for size, bar, step in [
         ("1s", "1s", 1000), ("3m", "3m", 180000), ("4h", "4H", 14400000),
-        ("6h", "6Hutc", 21600000), ("12h", "12Hutc", 43200000), ("1w", "1Wutc", 604800000),
+        ("6h", "6Hutc", 21600000), ("12h", "12Hutc", 43200000), ("1d", "1Dutc", 86400000),
     ]:
         assert okx.SIZES[size] == step
-        start = 1_704_067_200_000  # Monday, 2024-01-01 UTC
+        start = 1_704_067_200_000  # 2024-01-01 UTC
         pages = list(okx.pages(SPOT, size, start, start + 600 * step))
         assert len(pages) == 2
         assert pages[0].stop_ms == pages[1].start_ms == start + 300 * step

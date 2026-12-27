@@ -40,14 +40,12 @@ _BARS = {
     "4h": ("4H", 14_400_000),
     "6h": ("6Hutc", 21_600_000),
     "12h": ("12Hutc", 43_200_000),
+    # Nothing longer: OKX's own two- and three-day bars and weeks can hold a hundred times the
+    # volume of their days before 20 March 2020, as in ETHUSDT.P.
     "1d": ("1Dutc", _DAY),
-    "2d": ("2Dutc", 2 * _DAY),
-    "3d": ("3Dutc", 3 * _DAY),
-    "1w": ("1Wutc", 7 * _DAY),
 }
 SIZES = {size: step for size, (_, step) in _BARS.items()}
 _SIZE_BY_BAR = {bar: size for size, (bar, _) in _BARS.items()}
-ANCHOR_MS = {"1w": 4 * _DAY}  # First Monday after the epoch.
 
 
 def notes(size: str) -> list[str]:
@@ -275,11 +273,10 @@ def _plan(symbol: str, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]
     if size not in _BARS:
         _bad(f"Unsupported bar size {size!r}.")
     bar, step = _BARS[size]
-    anchor = ANCHOR_MS.get(size, 0)
     if (
         type(start_ms) is not int or type(stop_ms) is not int
         or not 0 <= start_ms < stop_ms
-        or (start_ms - anchor) % step or (stop_ms - start_ms) % step
+        or start_ms % step or stop_ms % step
     ):
         _bad(f"Expected whole {size} bars in increasing UTC order.")
     while start_ms < stop_ms:

@@ -19,8 +19,9 @@ struct VenueEvent {
 enum class Frame { Data, Control, Retire, Stale, News };
 // A field's text, or nothing if the venue left it out or sent something else there.
 std::string text_or_empty(const Json& object, const std::string& key);
-// News from the venue that is no market data: the log gets its words, and the connection stays.
-void source_notice(const std::string& code, const std::string& message);
+// News from the venue that is no market data: the log gets its words, or all of it if it has none that we
+// know, and the connection stays.
+void source_notice(const std::string& code, const std::string& words, const std::string& whole);
 
 struct Connection {
     std::string path;                    // appended to the WebSocket origin

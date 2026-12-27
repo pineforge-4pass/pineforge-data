@@ -432,7 +432,7 @@ price comes, or why:
 | `event` | `level` | What it means |
 |---|---|---|
 | `source_gives_no_data` | `error` | The feed connects again and again and gets no price: from the third connection in a row on, and after a minute at the latest. `connections` and `seconds` say how many and how long. The feed goes on trying. A strategy that holds a position holds it without a price in the meantime, so look at your account. |
-| `source_silent` | `warn` | The connection stood, and nothing came for `seconds`: a quiet market, or a source that has stopped. |
+| `source_silent` | `warn` | The connection stands, and no price has come for `seconds`: a quiet market, or a source that has stopped. Told again each time the silence has doubled. |
 | `websocket_connect_failed` | `warn` | No connection, with the reason, such as a port that is shut or a wrong certificate. The eighth in a row stops with 20. |
 | `source_notice` | `warn` | News from the source in its own words, such as a port that it will shut. |
 | `rest_retry` | `warn` | A list from the source broke off or failed, and is asked for again. |

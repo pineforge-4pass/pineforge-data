@@ -86,7 +86,7 @@ Frame okx_frame(const std::string& message) {
             // 64008: the venue closes this connection for an upgrade; reconnect with overlap now. Any other
             // notice is news, such as 64010 on every connection to a port that will be retired: tell it, stay.
             if (text_or_empty(envelope, "code") == "64008") return Frame::Retire;
-            source_notice(text_or_empty(envelope, "code"), text_or_empty(envelope, "msg"));
+            source_notice(text_or_empty(envelope, "code"), text_or_empty(envelope, "msg"), message);
             return Frame::Control;
         }
         log("warn", "unknown_stream_event", Json::object({{"type", Json::string(name)}}));

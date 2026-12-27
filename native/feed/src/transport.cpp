@@ -355,8 +355,9 @@ std::string text_or_empty(const Json& object, const std::string& key) {
     const auto* value = object.find(key);
     return value && (value->kind == Json::Kind::String || value->kind == Json::Kind::Number) ? value->text() : std::string();
 }
-void source_notice(const std::string& code, const std::string& message) {
-    log("warn", "source_notice", Json::object({{"code", Json::string(code.substr(0, 64))}, {"message", Json::string(message.substr(0, 300))}}));
+void source_notice(const std::string& code, const std::string& words, const std::string& whole) {
+    log("warn", "source_notice", Json::object({{"code", Json::string(code.substr(0, 64))},
+        {"message", Json::string((words.empty() ? whole : words).substr(0, 300))}}));
 }
 
 void WebSocketPump::run() {
@@ -374,6 +375,15 @@ void WebSocketPump::run() {
             told = true;
             log("error", "source_gives_no_data", Json::object({{"connections", Json::number(std::to_string(source_health().connections_without_data))},
                 {"seconds", Json::number(std::to_string(seconds_without_data()))}}));
+        };
+        // A connection that stood in silence was open to data: a quiet market, or a source that has stopped.
+        // Told once more each time that the silence has doubled.
+        std::int64_t silence_told = 0;
+        const auto tell_silence = [&] {
+            const auto seconds = static_cast<std::int64_t>(seconds_without_data());
+            if (seconds < static_cast<std::int64_t>(config_.silence_seconds) || seconds < 2 * silence_told) return;
+            silence_told = seconds;
+            log("warn", "source_silent", Json::object({{"seconds", Json::number(std::to_string(seconds))}}));
         };
         const auto brought_nothing = [&] {
             if (++source_health().connections_without_data >= 3 || std::chrono::steady_clock::now() - last_data_at >= patience) tell();
@@ -474,7 +484,7 @@ void WebSocketPump::run() {
                 if (kind == Frame::Stale) { log("warn", "source_subscription_lost"); reason = "the subscription was lost"; break; }
                 if (kind == Frame::Control) {
                     // A probe reply restarts the silence clock: the connection and subscriptions are alive.
-                    if (probing) { probing = false; last_data = now; log("info", "source_probe_answered"); }
+                    if (probing) { probing = false; last_data = now; log("info", "source_probe_answered"); tell_silence(); }
                     message.clear();
                     continue;
                 }
@@ -483,6 +493,7 @@ void WebSocketPump::run() {
                 if (kind == Frame::Data) {
                     fed = true;
                     told = false;
+                    silence_told = 0;
                     last_data_at = now;
                     source_health().connections_without_data = 0;
                     source_health().last_data_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -503,10 +514,8 @@ void WebSocketPump::run() {
             }
             if (!stopped()) {
                 log("warn", "websocket_reconnect", Json::object({{"reason", Json::string(reason)}}));
-                // A connection that lived as long as the silence limit was open to data: a quiet market, no error.
                 if (!fed && std::chrono::steady_clock::now() - birth < std::chrono::seconds(config_.silence_seconds)) brought_nothing();
-                else if (seconds_without_data() >= static_cast<std::int64_t>(config_.silence_seconds))
-                    log("warn", "source_silent", Json::object({{"seconds", Json::number(std::to_string(seconds_without_data()))}}));
+                else tell_silence();
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 // Accepted, then closed or refused before any frame: that spends the reconnect budget too.
                 if (!heard) {

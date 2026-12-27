@@ -269,9 +269,14 @@ class FetchBars(unittest.TestCase):
             code, out, err, text = self.command("BINANCE:MADEUPUSDT", SIZES[hours], "2024-01-20", "2024-01-25", name=f"{hours}.csv")
             self.assertEqual((code, err, text), (0, "", self.whole(19 * 24, 24 * 24, hours)))
             self.assertIn(TAKEN + f"{len(late)}, on 2024-01-21.\n", out)
-            self.archive.fail = lambda url: urllib.error.HTTPError(url, 403, "no", {}, None) if "interval=" in url else None
-            code, out, err, text = self.command("BINANCE:MADEUPUSDT", SIZES[hours], "2024-01-20", "2024-01-25", name=f"{hours}-alone.csv")
-            self.assertEqual((code, err, text.count("\n")), (0, "", 1 + len(times(hours, 0, 120))), "without the API the archive's bars stay as they are")
+            own = sorted((at(FIRST) + int(i * HOUR) + (1_694_000 if i in late else 0), numbers(i, hours)) for i in times(hours, 19 * 24, 24 * 24))
+            for silent in ("interval=", "interval=15m"):  # no answer at all; the hours, but not the bars behind them
+                with self.subTest(hours=hours, silent=silent):
+                    self.archive = Archive(hours, late=late)
+                    self.archive.fail = lambda url: urllib.error.HTTPError(url, 403, "no", {}, None) if silent in url else None
+                    code, out, err, text = self.command("BINANCE:MADEUPUSDT", SIZES[hours], "2024-01-20", "2024-01-25", name=f"{hours}-{silent[-3:]}.csv")
+                    if silent == "interval=" or hours < 1:
+                        self.assertEqual((code, err, text), (0, "", NAMES + "".join(f"{t},{bar}\n" for t, bar in own)), "the archive's bars stay as they are")
 
     def test_weeks_that_are_left_out_at_the_edge_of_a_month(self):
         """The archive's month files of weeks lack some altogether, often the last week or the first of a month."""

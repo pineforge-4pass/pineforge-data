@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from release_chain import wheels
+from test_host import head
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "9.8.7"
@@ -29,12 +30,10 @@ PLAIN = "py3-none-any"
 
 def built(tag: str) -> dict[str, bytes]:
     """What native/core/build.sh lays down on the system of this tag."""
-    names = (
-        ("_core.pyd", "pineforge-host.exe")
-        if tag == WINDOWS
-        else ("_core.abi3.so", "pineforge-host")
-    )
-    return {name: f"{name} for {tag}".encode() for name in names}
+    library, program = f"library for {tag}".encode(), head(tag) + f"program for {tag}".encode()
+    if tag == WINDOWS:
+        return {"_core.pyd": library, "pineforge-host.exe": program}
+    return {"_core.abi3.so": library, "pineforge-host": program}
 
 
 def hashed(name: str, data: bytes) -> str:
@@ -191,6 +190,17 @@ def test_anything_but_the_two_compiled_files_is_refused(folders, tag: str, fault
         (cores / f"core-{tag}-4").mkdir()
         (cores / f"core-{tag}-4" / program).write_bytes(b"the same from another run")
     with pytest.raises(ValueError, match=f"expected exactly {library} and {program} for {tag};"):
+        wheels.pack(dist, cores)
+    assert not list(dist.glob(f"*{tag}*"))
+
+
+@pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
+def test_a_program_for_another_system_stops_the_build(folders, tag: str) -> None:
+    dist, cores = folders
+    other = LINUX if tag != LINUX else LINUX_ARM
+    program = list(built(tag))[1]
+    (cores / f"core-{tag}-3" / program).write_bytes(head(other))
+    with pytest.raises(ValueError, match=f"{program}: expected a program for {tag}"):
         wheels.pack(dist, cores)
     assert not list(dist.glob(f"*{tag}*"))
 

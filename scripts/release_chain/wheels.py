@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from .contract import require
+from .host import check_host
 
 PLAIN = "py3-none-any"
 # What native/core/build.sh makes, and its place in a wheel. Python loads the library; the
@@ -137,6 +138,7 @@ def pack(dist: Path, cores: Path) -> None:
     archives, plains = list(dist.glob("*.tar.gz")), list(dist.glob(f"*-{PLAIN}.whl"))
     require(len(archives) == len(plains) == 1, "expected one source archive and one plain wheel")
     licenses, plain = archived_licenses(archives[0]), plains[0].read_bytes()
+    version = plains[0].name.split("-")[1]
     for tag, places in CORES.items():
         paths = sorted(path for path in cores.glob(f"core-{tag}-*/*") if path.is_file())
         require(
@@ -145,6 +147,8 @@ def pack(dist: Path, cores: Path) -> None:
             f"found {', '.join(path.name for path in paths) or 'nothing'}",
         )
         made = with_core(plain, tag, {path.name: path.read_bytes() for path in paths}, licenses)
+        with zipfile.ZipFile(io.BytesIO(made)) as finished:
+            check_host(finished, tag, version)
         (dist / plains[0].name.replace(PLAIN, tag)).write_bytes(made)
     require_files([path.name for path in dist.iterdir()], all_seven=True)
 

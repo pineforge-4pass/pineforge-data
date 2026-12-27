@@ -28,9 +28,9 @@ from .wheels import CORES, require_files
 # SHA256 of both reviewed CI definitions: no continue-on-error, matrix leg names = JOBS.
 # Edits must update the pin in the same PR after re-review: needs.<job>.result == "success" proves
 # every leg succeeded (2026-10-23, VP-145 review P0: a lexical test alone misses escaped YAML keys).
-REVIEWED_CI_WORKFLOW_SHA256 = "d094bf52502fd263d0f6d28e95a0e18adbab7deca8f0bab53b29d37f91b69849"
+REVIEWED_CI_WORKFLOW_SHA256 = "0989c704580248b730b0bd4ff6bda73cd466a38a06d15d635dc61d70bdd87406"
 REVIEWED_CI_POST_WORKFLOW_SHA256 = (
-    "3f27e96b53c92359b1a976bb65678838887de52a4334033ca755e430ac39beac"
+    "afea7d3e214d63b14c1e6103274ad3f5e78da7571abde85e9612d562420bc866"
 )
 
 JOBS = (

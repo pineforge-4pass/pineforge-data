@@ -528,14 +528,14 @@ jobs:
       - name: Let pip choose, install, upgrade and go back with the oldest Python
         if: needs.authz.result == 'success'
         shell: bash
-        run: python -I scripts/try_wheels.py --dist dist --core native/core/try_core.py --tag "$TAG"
+        run: python -I scripts/try_wheels.py --dist dist --tries native/core --tag "$TAG"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.15'
       - name: The same with the newest Python
         if: needs.authz.result == 'success'
         shell: bash
-        run: python -I scripts/try_wheels.py --dist dist --core native/core/try_core.py --tag "$TAG"
+        run: python -I scripts/try_wheels.py --dist dist --tries native/core --tag "$TAG"
       - name: The same on the oldest Linux that the file's name promises
         if: needs.authz.result == 'success' && runner.os == 'Linux'
         env:
@@ -543,13 +543,13 @@ jobs:
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/checkout:ro" --workdir /checkout "$IMAGE" \
             /opt/python/cp311-cp311/bin/python -I scripts/try_wheels.py \
-            --dist dist --core native/core/try_core.py --tag "$TAG"
+            --dist dist --tries native/core --tag "$TAG"
       - name: A system without a wheel of its own takes the plain one and needs no compiler
         if: needs.authz.result == 'success' && runner.os == 'Linux'
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/checkout:ro" --workdir /checkout \
             python:3.13-alpine python -I scripts/try_wheels.py \
-            --dist dist --core native/core/try_core.py --tag py3-none-any
+            --dist dist --tries native/core --tag py3-none-any
 
   docs-tests:
     name: Documentation

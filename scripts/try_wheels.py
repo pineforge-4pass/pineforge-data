@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import venv
+from importlib import import_module
 from itertools import pairwise
 from pathlib import Path
 
@@ -45,10 +46,10 @@ def run(*command: object) -> None:
 class Environment:
     """A new virtual environment, used from outside through its own Python and its own pip."""
 
-    def __init__(self, folder: Path, dist: Path, core: Path) -> None:
+    def __init__(self, folder: Path, dist: Path, tries: Path) -> None:
         venv.create(folder, with_pip=True, symlinks=not WINDOWS)
         self.programs = folder / ("Scripts" if WINDOWS else "bin")
-        self.dist, self.core = dist, core
+        self.dist, self.tries = dist, tries
         self.bars = folder / "bars.csv"
         self.bars.write_text(bars())
 
@@ -63,14 +64,14 @@ class Environment:
 
     def use(self, tag: str, version: str | None = None) -> None:
         """Look at the installation with its own Python, then run its command on a price file."""
-        words = ["--installed", tag, "--core", self.core]
+        words = ["--installed", tag, "--tries", self.tries]
         if version is not None:
             words += ["--version", version]
         run(self.programs / "python", "-I", Path(__file__).resolve(), *words)
         run(self.programs / "pineforge-check", self.bars)
 
 
-def look(tag: str, version: str | None, core: Path) -> None:
+def look(tag: str, version: str | None, tries: Path) -> None:
     """Runs inside the environment: every installed file, then the compiled part or its sentence."""
     installed = importlib.metadata.distribution(PACKAGE)
     tags = [
@@ -116,41 +117,45 @@ def look(tag: str, version: str | None, core: Path) -> None:
         else:
             raise AssertionError("the plain wheel can't have a compiled part")
         return
-    runpy.run_path(str(core), run_name="__main__")
-    library = Path(str(sys.modules["pineforge_data._core"].__file__)).resolve()
-    assert library in listed - {folder / "_core.py"}, library
     assert program is not None
-    answers = [
-        subprocess.run([program, word], check=True, capture_output=True, text=True).stdout
-        for word in ("--version", "--help")
-    ]
-    print(program, "--version:", answers[0].strip())
-    assert version in answers[0].split(), f"{PROGRAM} belongs to another version"
-    assert answers[1].strip(), f"{PROGRAM} --help says nothing"
+    said = subprocess.run(
+        [program, "--version"], check=True, capture_output=True, text=True, timeout=60
+    ).stdout.strip()
+    print(f"{program} --version: {said}")
+    assert said == f"{PROGRAM} {version}", f"{PROGRAM} belongs to another version"
+    own = sorted(tries.glob("try_*.py"))
+    assert own, f"{tries} has nothing to try"
+    for script in own:
+        runpy.run_path(str(script), run_name="__main__")
+        print(f"{script.name} passed")
+    library = Path(str(import_module("pineforge_data._core").__file__)).resolve()
+    assert library in listed - {folder / "_core.py"}, library
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, help="the folder with the finished files")
     parser.add_argument("--tag", help=f"what pip has to take here, for example {PLAIN}")
-    parser.add_argument("--core", type=Path, required=True, help="the program that tries the core")
+    parser.add_argument(
+        "--tries", type=Path, required=True, help="the folder whose try_*.py know the compiled part"
+    )
     parser.add_argument("--installed", help=argparse.SUPPRESS)
     parser.add_argument("--version", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.installed:
-        look(args.installed, args.version, args.core)
+        look(args.installed, args.version, args.tries)
         return
-    dist, core = args.dist.resolve(), args.core.resolve()
+    dist, tries = args.dist.resolve(), args.tries.resolve()
     (archive,) = dist.glob("*.tar.gz")
     version = archive.name.removeprefix("pineforge_data-").removesuffix(".tar.gz")
     with tempfile.TemporaryDirectory() as temporary:
-        new = Environment(Path(temporary) / "new", dist, core)
+        new = Environment(Path(temporary) / "new", dist, tries)
         if WINDOWS:
             new.published("tzdata")  # Our one dependency there; an install without index lacks it.
         new.from_files()
         new.use(args.tag, version)
 
-        used = Environment(Path(temporary) / "used", dist, core)
+        used = Environment(Path(temporary) / "used", dist, tries)
         older = f"{PACKAGE}<{version}"
         used.published(older)
         used.use(args.tag)

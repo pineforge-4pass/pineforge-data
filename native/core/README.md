@@ -11,8 +11,8 @@ crate does:
 - the library is called `_core` and is a `cdylib`; `pyo3` keeps the feature `abi3-py311`, which
   makes one library serve Python 3.11 and every later one;
 - the program compiles with `--features host --bin pineforge-host`. `pineforge-host --version`
-  says the version as a word of its own; it comes from `PINEFORGE_HOST_VERSION`, which `build.sh`
-  reads from `pyproject.toml`. `--help` answers as well, and both end with 0;
+  says `pineforge-host` and the package's number, and nothing else. The number comes from
+  `PINEFORGE_HOST_VERSION`, which `build.sh` reads from `pyproject.toml`;
 - `build.rs` keeps its one line, or macOS doesn't link the library;
 - `.cargo/config.toml` keeps the C runtime inside on Windows, or the program doesn't start where
   the Visual C++ runtime is missing;
@@ -21,8 +21,9 @@ crate does:
   the Xcode tools on macOS and with MSVC on Windows;
 - every crate that is linked in has a license text in its package and a license on
   [the short list](../../docs/releasing.md#the-seven-files), because the wheels carry the texts;
-- `try_core.py` lies beside it, uses the installed library and fails when an answer is wrong. It
-  needs nothing but Python, and no network. CI runs it on every system.
+- `try_core.py` uses the installed library and `try_host.py` the installed program, and each fails
+  when an answer is wrong. They need nothing but Python, and no network. CI runs every `try_*.py`
+  in this folder on every system.
 
 The version in `Cargo.toml` stays `0.0.0`: the package's own number stands in `pyproject.toml`.
 

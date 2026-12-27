@@ -49,7 +49,8 @@ def _text(value: object) -> str:
 
 
 def _optional_text(value: object) -> str | None:
-    return None if value is None else _text(value)
+    """An empty text says as little as a missing one. It must not cost the whole list."""
+    return None if value is None or (isinstance(value, str) and not value.strip()) else _text(value)
 
 
 def listings(payload: object) -> list[Listing]:

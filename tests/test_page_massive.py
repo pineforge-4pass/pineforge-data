@@ -148,16 +148,18 @@ def test_no_trade_and_no_rows_on_an_intermediate_page_are_not_the_end() -> None:
     ("1m", 1, "1/minute"), ("5m", 5, "5/minute"),
     ("15m", 15, "15/minute"), ("1h", 60, "1/hour"),
 ])
-def test_budget_counts_base_minutes(timeframe: str, minutes: int, span: str) -> None:
+def test_every_bar_size_has_its_own_budget(timeframe: str, minutes: int, span: str) -> None:
     replies = Replies(_page(), _page())
     source = provider("massive", request=replies)
+    cost = asyncio.run(source.reckon(*STOCK[:2], timeframe, JAN, FEB))
+    assert (cost["questions"], cost["seconds"]) == (2, 24)
+    assert cost["csv_bytes"] == (FEB - JAN) // (minutes * MINUTE) * 80 + 37
     data, facts = asyncio.run(source.month(*STOCK[:2], timeframe, JAN, FEB))
     assert len(replies.urls) == 2
     assert f"/range/{span}/{JAN}/{JAN + 28 * DAY - 1}?" in replies.urls[0]
     assert data == HEADER and facts["gaps"] == [[JAN, FEB]]
     assert facts["first_ms"] is facts["last_ms"] is None
     assert facts["covered_through_ms"] == FEB
-    assert (FEB - JAN) % (minutes * MINUTE) == 0
 
 
 @pytest.mark.parametrize("bad", [

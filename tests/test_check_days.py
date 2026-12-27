@@ -139,7 +139,7 @@ def test_what_is_wrong_is_found_behind_the_open_question(run: Run) -> None:
     rows[9] = rows[9].replace(",111,", ",1,", 1)  # A high below everything else.
     Path("coin.csv").write_text("\n".join(rows) + "\n")
     out, _ = run("pineforge-check coin.csv", 1)
-    assert "(day_stamp)?" in out.splitlines()[0] and "\nwrong: " in out
+    assert "(day_stamp)?" in out.splitlines()[0] and "\nstop: 1 bar can't be" in out
 
 
 def test_the_question_can_come_through_a_pipe(

@@ -459,10 +459,9 @@ def _day_question(argv: Sequence[str]) -> str:
     write = list2cmdline if os.name == "nt" else shlex.join
     said = [write(["pineforge-check", *argv, "--day-stamp", answer])
             for answer in ("beginning", "end")]
-    return ("A question first: does the time on each daily bar mark the beginning or the end of "
-            "that day (day_stamp)? The file doesn't say it. If you know it, use one of these "
-            f"commands:\n  {said[0]}\n  {said[1]}\n"
-            "Without the answer, this is what the check finds:")
+    return ("Does the time on each daily bar mark the beginning or the end of that day "
+            "(day_stamp)? The file doesn't say it. If you know it, use one of these commands:\n"
+            f"  {said[0]}\n  {said[1]}\nWithout an answer, the check finds this:")
 
 
 def _say(text: str) -> None:

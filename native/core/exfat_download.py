@@ -143,7 +143,7 @@ def trial():
         suffix = [*head, last]
         # Both openings precede the requested start. Clipping would hide this change.
         with patch.dict(replies, {probe: (200, page(1, 2)[1])}):
-            run(head, 2, "first bar has changed")
+            run(head, 2, "names another first bar")
         unchanged()
         for path, reply, status, reason in (
             (SPOT, (200, missing), 2, "tickSize"),

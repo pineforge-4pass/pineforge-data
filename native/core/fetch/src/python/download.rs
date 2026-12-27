@@ -430,8 +430,8 @@ fn run<'py>(
     let opening = first_opening(house, &item, size, &mut queue)?;
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+    let title = facts["title"].as_str().unwrap_or(name.0);
     if first >= end || start >= last {
-        let title = facts["title"].as_str().unwrap_or(name.0);
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
             format!("The market ended on {}", crate::clock::opening_utc(last))
@@ -452,7 +452,10 @@ fn run<'py>(
     let mut state = if let Some(prior) = store.checkpoint() {
         // Before this field existed only the clipped prefix can be checked below.
         if prior.get("opening_ms").is_some_and(|v| *v != json!(opening)) {
-            return Err(option("The market's first bar has changed. Start again with another file name"));
+            return Err(option(&format!(
+                "{title} now names another first bar for this market than when this download began. \
+                 Start again with another file name; what has come stays where it is"
+            )));
         }
         prior.clone()
     } else {

@@ -208,7 +208,7 @@ def oldest(
     except (ValueError, RecursionError) as exc:
         raise bad from exc
     if rows == []:
-        raise FetchError("market", f"Binance has no bar of {market.ticker} yet.")
+        raise FetchError("market", f"Binance has no bars of {market.ticker} yet.")
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], list):
         raise bad
     row = rows[0]
@@ -414,7 +414,7 @@ def check_question(
 ) -> None:
     check(status, headers, body, catalogue=question.get("tag") == "markets")
     if question.get("tag") == "first" and re.fullmatch(rb"\s*\[\s*\]\s*", body):
-        raise FetchError("market", f"Binance has no bar of {question['tv']} yet.")
+        raise FetchError("market", f"Binance has no bars of {question['tv']} yet.")
 
 
 def check_archive(

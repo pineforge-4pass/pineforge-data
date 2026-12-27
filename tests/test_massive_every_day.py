@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import time
 from datetime import UTC, date, datetime, timedelta
 from email.utils import formatdate
@@ -20,6 +21,7 @@ DAY = 24 * HOUR
 QUARTER = 15 * MINUTE
 NEW_YORK = ZoneInfo("America/New_York")
 BEGIN = date(2026, 10, 26)  # Monday; New York changes its clocks on Sunday, the first of November
+GUIDE = Path(__file__).parents[1] / "docs/providers/massive.md"
 
 
 def _ms(day, hour=0, zone=UTC):
@@ -31,11 +33,17 @@ FIRST = _ms(BEGIN)
 
 @pytest.fixture(scope="module")
 def guide():
-    text = (Path(__file__).parents[1] / "docs/providers/massive.md").read_text(encoding="utf-8")
     env = {}
-    for block in text.split("```python\n")[1:]:
+    for block in GUIDE.read_text(encoding="utf-8").split("```python\n")[1:]:
         exec(compile(block.split("```")[0], "massive.md", "exec"), env)
     return env
+
+
+def _evening(now):
+    """The free plan has a trading day from a quarter past eight in the evening on, not before."""
+    day = datetime.fromtimestamp(now / 1000, NEW_YORK).date()
+    ends = (_ms(day - timedelta(n), 20, NEW_YORK) for n in (0, 1))
+    return next(end for end in ends if end + QUARTER <= now)
 
 
 class Market:
@@ -52,6 +60,7 @@ class Market:
         self.split = None
         self.asked = []
         self.busy = 0
+        self.silent_after = None
 
     def says(self, now, first, end):
         """Each bar with its price and volume. After a split of ten to one all of them change."""
@@ -64,7 +73,8 @@ class Market:
 
         return [(at, price, volume(at)) for at in self.right if first <= at < end and at <= now]
 
-    def at(self, monkeypatch, now, *, header=True, status="OK"):
+    def answers(self, monkeypatch, now, *, header=True, status="OK", free=False):
+        """A function that answers as Massive does at that moment, and the moment of its prices."""
         monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000)
         monkeypatch.setattr(time, "time", lambda: now / 1000)
         seen = now - QUARTER if status == "DELAYED" else now
@@ -76,13 +86,21 @@ class Market:
             if self.busy:
                 self.busy -= 1
                 return 429, {"retry-after": "40"}, b""
+            if free and last >= _evening(now):
+                return 403, {}, b""
             rows = [dict(t=at, o=p, h=p + 1, l=p - 1, c=p, v=v)
                     for at, p, v in self.says(seen, first, last + 1)]
+            if self.silent_after is not None and len(self.asked) > self.silent_after:
+                rows = []
             page = dict(status=status, ticker=path[6], adjusted=True, results=rows,
                         queryCount=len(rows), resultsCount=len(rows))
             told = {"date": formatdate(now / 1000, usegmt=True)} if header else {}
             return 200, told, json.dumps(page).encode()
 
+        return request, seen
+
+    def at(self, monkeypatch, now, **how):
+        request, seen = self.answers(monkeypatch, now, **how)
         return provider("massive", request=request), seen
 
 
@@ -122,6 +140,26 @@ def test_only_the_last_week_is_asked_for_again(guide, monkeypatch, tmp_path):
     assert market.asked == [last - 7 * DAY]
 
 
+@pytest.mark.parametrize("status", ["OK", "DELAYED"])
+@pytest.mark.parametrize("hour,minute", [(9, 0), (20, 14), (20, 15), (23, 50)])
+def test_the_free_plan_is_asked_only_for_days_that_it_has(
+    guide, monkeypatch, tmp_path, hour, minute, status,
+):
+    market, path = Market(), tmp_path / "xmpl.csv"
+    for n in range(1, 44):
+        now = _ms(BEGIN + timedelta(n), hour, NEW_YORK) + minute * MINUTE
+        source, seen = market.at(monkeypatch, now, status=status, free=True)
+        until = guide["last_evening"]()
+        assert until == _evening(now)
+        parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST, until))
+        reached = parts[-1]["covered_through_ms"]
+        assert reached == until or (status == "DELAYED" and until - reached <= 4 * DAY)
+        assert _file(path) == market.says(seen, FIRST, reached)
+    with pytest.raises(Refusal) as error:
+        asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
+    assert error.value.code == "plan"
+
+
 def test_after_a_split_everything_comes_anew(guide, monkeypatch, tmp_path):
     market, path = Market(), tmp_path / "xmpl.csv"
     market.split = _ms(BEGIN + timedelta(16), 4, NEW_YORK)
@@ -136,17 +174,49 @@ def test_after_a_split_everything_comes_anew(guide, monkeypatch, tmp_path):
     assert prices == [{80}, {8}, {8}]
 
 
-@pytest.mark.parametrize("gone", ["the last week", "everything"])
+def test_a_later_first_day_takes_nothing_away_before_a_split(guide, monkeypatch, tmp_path):
+    """A plan that doesn't reach back to the first day any more makes people give a later one."""
+    market, path = Market(), tmp_path / "xmpl.csv"
+    market.split = _ms(BEGIN + timedelta(30), 4, NEW_YORK)
+    later = _ms(BEGIN + timedelta(21))  # behind the end of the file that the first start makes
+    for n, first, begins in [(20, FIRST, FIRST), (29, later, FIRST), (31, later, later),
+                             (32, later, later)]:
+        source, seen = market.at(monkeypatch, FIRST + n * DAY + 22 * HOUR)
+        parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", first))
+        # After the split no bar with an old price stays, whatever the first day is.
+        assert _file(path) == market.says(seen, begins, parts[-1]["covered_through_ms"])
+
+
+def test_a_quiet_share_goes_on_when_its_last_bar_was_taken_out(guide, monkeypatch, tmp_path):
+    market, path = Market(), tmp_path / "xmpl.csv"
+    bars = [_ms(BEGIN + timedelta(n), 10, NEW_YORK) for n in (0, 14, 16)]
+    market.right = dict.fromkeys(bars, 0)
+    for n, gone, left in [(14, None, bars[:2]), (15, bars[1], bars[:2]), (16, None, bars[::2])]:
+        market.right.pop(gone, None)
+        source, _ = market.at(monkeypatch, FIRST + n * DAY + 22 * HOUR)
+        growing = guide["grow"](source, path, "stock", "XMPL", "15m", FIRST)
+        if gone:
+            with pytest.raises(RuntimeError, match="Nothing was written"):
+                asyncio.run(growing)
+        else:
+            asyncio.run(growing)
+        assert [at for at, _, _ in _file(path)] == left
+
+
+@pytest.mark.parametrize("gone", ["the last week", "everything", "all but the week of a split"])
 def test_an_empty_answer_takes_nothing_away(guide, monkeypatch, tmp_path, gone):
     market, path = Market(), tmp_path / "xmpl.csv"
     now = FIRST + 18 * DAY + 22 * HOUR
     source, _ = market.at(monkeypatch, now)
     asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
     before = path.read_bytes()
-    since = now - 8 * DAY if gone == "the last week" else 0
-    market.right = {at: moment for at, moment in market.right.items() if at < since}
+    if gone == "all but the week of a split":
+        market.split, market.silent_after = now, len(market.asked) + 1
+    else:
+        since = now - 8 * DAY if gone == "the last week" else 0
+        market.right = {at: moment for at, moment in market.right.items() if at < since}
     source, _ = market.at(monkeypatch, now + DAY)
-    with pytest.raises(RuntimeError, match="stays as it is"):
+    with pytest.raises(RuntimeError, match="Nothing was written"):
         asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
     assert path.read_bytes() == before
 
@@ -185,9 +255,37 @@ def test_an_unknown_symbol_makes_no_file(guide, monkeypatch, tmp_path):
     market = Market()
     market.right = {}
     source, _ = market.at(monkeypatch, FIRST + 3 * DAY)
-    with pytest.raises(RuntimeError, match="xmpl: no bars came"):
+    with pytest.raises(RuntimeError, match=r"xmpl: no bars came .* letter for letter"):
         asyncio.run(guide["grow"](source, tmp_path / "x.csv", "stock", "xmpl", "15m", FIRST))
     assert not list(tmp_path.iterdir())
+
+
+def test_the_lines_to_copy_run_as_they_stand(monkeypatch, tmp_path):
+    """Without the made-up example in front of them, whose names they don't have."""
+    text = GUIDE.read_text(encoding="utf-8")
+    part = text[text.index("## Before you test with a share"):text.index("## Is something missing")]
+    env = {}
+    for block in re.findall(r"```python\n(.*?)```", part, re.DOTALL):
+        exec(compile(block, "massive.md", "exec"), env)
+    market, key = Market(), "typed-in"
+    answer, seen = market.answers(monkeypatch, FIRST + 19 * DAY + 10 * HOUR)  # a Saturday
+
+    async def send(method, url, headers, body):
+        assert headers == {"Authorization": f"Bearer {key}"}
+        return await answer(method, url, headers, body)
+
+    env["send"] = send
+    monkeypatch.setattr("getpass.getpass", lambda words: key)
+    monkeypatch.chdir(tmp_path)
+    whole, regular, free = re.findall(r"```text\n(.*?)```", part, re.DOTALL)
+    exec(compile(whole, "massive.md", "exec"), env)
+    every = _file(Path("xmpl.csv"))
+    assert every == market.says(seen, FIRST, every[-1][0] + 1) and len(every) == 15 * 64
+    exec(compile(regular, "massive.md", "exec"), env)
+    assert len(_file(Path("xmpl-day.csv"))) == 15 * 26
+    exec(compile(free, "massive.md", "exec"), env)
+    assert _file(Path("xmpl.csv")) == every
+    assert sorted(entry.name for entry in tmp_path.iterdir()) == ["xmpl-day.csv", "xmpl.csv"]
 
 
 def test_send_brings_every_answer_back_and_follows_no_redirect(guide):

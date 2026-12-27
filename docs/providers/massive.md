@@ -49,15 +49,22 @@ timestamp,open,high,low,close,volume
 
 ## Before you test with a share
 
+- **Your market first.** Put the row *A US share* of
+  [this table](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is) into a file `market.json`,
+  and name it in every run as shown there. Without it a backtest takes a market that never closes, in UTC, and its hours
+  begin on the full hour, too.
 - **Hours.** An hour of a share begins on the full hour at Massive. The bar of 9:00 holds half an hour from before the
   opening, and TradingView's ordinary chart begins at 9:30. So for a chart of hours take `15m` or `1m`, and let the
   backtest make the hours.
-- **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A backtest keeps every bar that
-  its file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
-  `regular_day` below. To keep them all, write three things into `market.json`, the file in which you
-  [say which market it is](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is):
-  `"session": "0400-2000"`, `"session_kind": "extended"` and `"regular_hours": "0930-1600"`. Without the third a
-  requested day would count the evening, too, and close at 20:00.
+- **Early, late and night trading.** Minutes of a share reach from 4:00 to 20:00 in New York, and since the evening of
+  6 December 2026 there is [a night, too](https://massive.com/docs/rest/stocks/overview), from 21:00 to 4:00, which
+  belongs to the day that follows. TradingView's chart with extended hours goes from 4:00 to 20:00 as before, and shows
+  the night only under [a choice of its own, 24h](https://www.tradingview.com/support/solutions/43000790593/). A backtest
+  keeps every bar that its file has, also if you name the hours 9:30 to 16:00. So make the file for a run with
+  `between`, below: from 9:30 to 16:00 for the regular day, or from 4:00 to 20:00 for extended hours. For the second one
+  write three things into `market.json`, the first in the place of its `session`: `"session": "0400-2000"`,
+  `"session_kind": "extended"` and `"regular_hours": "0930-1600"`. Without the third a requested day would count the
+  evening, too, and close at 20:00.
 - **Splits.** Prices are adjusted for every split up to today. A new split changes all older prices, so load all months
   anew after it: those that you had no longer fit the new ones. The program for [every day](#the-same-file-every-day)
   notices a split by itself.
@@ -67,19 +74,24 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 
-def regular_day(data):
-    """Only the bars from 9:30 to 16:00 in New York."""
+def between(data, begin, end):
+    """Only the bars that open from `begin` on and before `end`, by the clock in New York."""
     names, *rows = data.decode().splitlines(keepends=True)
     new_york = ZoneInfo("America/New_York")
 
-    def is_regular(row):
-        opening = datetime.fromtimestamp(int(row.split(",")[0]) / 1000, new_york)
-        return 9 * 60 + 30 <= opening.hour * 60 + opening.minute < 16 * 60
+    def minutes(clock):
+        hour, minute = clock.split(":")
+        return 60 * int(hour) + int(minute)
 
-    return "".join([names, *filter(is_regular, rows)]).encode()
+    def is_inside(row):
+        opening = datetime.fromtimestamp(int(row.split(",")[0]) / 1000, new_york)
+        return minutes(begin) <= 60 * opening.hour + opening.minute < minutes(end)
+
+    return "".join([names, *filter(is_inside, rows)]).encode()
 ```
 
-On the few days that close at 13:00 it leaves the bars from 13:00 to 16:00 in; take those out by hand.
+`between(data, "9:30", "16:00")` is the regular day, `between(data, "4:00", "20:00")` the one with extended hours. On the
+few days that close at 13:00 the regular day still has the bars from 13:00 to 16:00; take those out by hand.
 
 ## Your key
 
@@ -134,13 +146,16 @@ def authorized(send, key):
         if status != 200:
             return status, hints, b""
         if key.encode() in content:
-            raise Refusal("bad_response")
+            raise Refusal("unavailable")
         return status, {name: hints[name] for name in ("date",) if name in hints}, content
 
     return request
 ```
 
-Then `provider("massive", request=authorized(send, key))` reads with your key.
+Then `provider("massive", request=authorized(send, key))` reads with your key. `key = getpass("Key: ")`, with
+`from getpass import getpass`, asks you for it each time. A program that a timer starts can take it from the
+environment, `key = os.environ["MASSIVE_KEY"]` with `import os`. Don't write the key into the program: when something
+fails, Python shows the line that it happened in.
 
 ## What you can ask for
 
@@ -178,7 +193,7 @@ import asyncio
 import time
 from datetime import UTC, datetime
 
-from pineforge_data.page import Refusal
+from pineforge_data.page import Refusal, provider
 
 NAMES = "timestamp,open,high,low,close,volume\n"
 WEEK = 7 * 86_400_000
@@ -194,11 +209,11 @@ def next_month(moment):
     return int(datetime(year, month + 1, 1, tzinfo=UTC).timestamp()) * 1000
 
 
-async def load(source, kind, symbol, timeframe, start):
-    """The bars from `start` until now, and what the reader says of each month."""
+async def load(source, kind, symbol, timeframe, start, until=None):
+    """The bars from `start` to `until`, or to now, and what the reader says of each month."""
     rows, parts = [], []
-    while True:
-        end = next_month(start)
+    while until is None or start < until:
+        end = next_month(start) if until is None else min(next_month(start), until)
         try:
             data, facts = await source.month(kind, symbol, timeframe, start, end)
         except Refusal as refusal:
@@ -206,28 +221,29 @@ async def load(source, kind, symbol, timeframe, start):
                 await asyncio.sleep(max(1, refusal.wait_until_ms / 1000 - time.time()))
                 continue
             if parts and refusal.code in ("delayed", "invalid_request"):
-                return rows, parts  # no bar of the new month is over yet
+                break  # no bar of the new month is over yet
             raise
         rows += data.decode().splitlines(keepends=True)[1:]
         parts.append(facts)
         if facts["covered_through_ms"] < end:
-            return rows, parts  # the next month waits, so that no hole is left
+            break  # the next month waits, so that no hole is left
         start = end
+    return rows, parts
 
 
-async def grow(source, path, kind, symbol, timeframe, first):
+async def grow(source, path, kind, symbol, timeframe, first, until=None):
     """Load every bar since `first`, or only what is new if the file is there."""
     old = path.read_text().splitlines(keepends=True)[1:] if path.exists() else []
-    start = max(first, opening(old[-1]) - WEEK) if old else first
-    rows, parts = await load(source, kind, symbol, timeframe, start)
+    start = max(min(first, opening(old[0])), opening(old[-1]) - WEEK) if old else first
+    rows, parts = await load(source, kind, symbol, timeframe, start, until)
     twice = [row for row in rows if old and opening(row) <= opening(old[-1])]
-    if not rows or (old and not twice):
-        raise RuntimeError(f"{symbol}: no bars came where there have to be some. "
-                           f"{path} stays as it is.")
-    if old and len(set(twice).intersection(old)) <= len(twice) / 2:
+    if rows and old and len(set(twice).intersection(old)) <= len(twice) / 2:
         # Most of the bars that came twice are others now, as after a split.
-        start = first
-        rows, parts = await load(source, kind, symbol, timeframe, start)
+        start, old = first, []
+        rows, parts = await load(source, kind, symbol, timeframe, start, until)
+    if not rows:
+        raise RuntimeError(f"{symbol}: no bars came where there have to be some. "
+                           "Is the symbol right, letter for letter? Nothing was written.")
     kept = [row for row in old if opening(row) < start]
     whole = path.with_name(path.name + ".new")
     whole.write_text("".join([NAMES, *kept, *rows]), newline="\n")
@@ -235,16 +251,48 @@ async def grow(source, path, kind, symbol, timeframe, first):
     return parts
 ```
 
-For the minutes of `XMPL` since 1 January 2024, in milliseconds (UTC), with your key and `from pathlib import Path`:
+For the minutes of `XMPL` since 1 January 2026, in milliseconds (UTC), with the functions for your key:
 
 ```text
-source = provider("massive", request=authorized(send, key))
-asyncio.run(grow(source, Path("xmpl.csv"), "stock", "XMPL", "1m", 1704067200000))
+from getpass import getpass
+from pathlib import Path
+
+source = provider("massive", request=authorized(send, getpass("Key: ")))
+asyncio.run(grow(source, Path("xmpl.csv"), "stock", "XMPL", "1m", 1767225600000))
 ```
 
 At five questions a minute, a year takes about six minutes the first time. The file is written at the end, when
-everything is there; if the program stops earlier, the file is as it was. For the regular day alone, keep this file and
-make a second one from it with `regular_day`.
+everything is there; if the program stops earlier, the file is as it was. It grows only at its end: for an earlier first
+day begin a new file.
+
+This file has the night, too. Keep it, and make the one for a run from it, here with the regular day alone:
+
+```text
+Path("xmpl-day.csv").write_bytes(between(Path("xmpl.csv").read_bytes(), "9:30", "16:00"))
+```
+
+**Massive's free plan, Stocks Basic,** reaches two years back and has the bars of a trading day
+[only from 20:15 in New York on](https://massive.com/knowledge-base/article/on-the-free-basic-plan-when-can-i-pull-the-previous-trading-days-data).
+A question about a day that it doesn't have yet is refused with `plan`. So let the program end at the last 20:00 in New
+York that is at least a quarter of an hour ago:
+
+```python
+import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+
+def last_evening():
+    now = datetime.fromtimestamp(time.time() - 15 * 60, ZoneInfo("America/New_York"))
+    evening = now.replace(hour=20, minute=0, second=0, microsecond=0)
+    if evening > now:
+        evening -= timedelta(days=1)
+    return int(evening.timestamp()) * 1000
+```
+
+```text
+asyncio.run(grow(source, Path("xmpl.csv"), "stock", "XMPL", "1m", 1767225600000, last_evening()))
+```
 
 What the program takes care of, for one that you write yourself:
 
@@ -254,6 +302,9 @@ What the program takes care of, for one that you write yourself:
   `facts["settled_through_ms"]` is the moment a week behind the clock.
 - **No hole between two months.** One call takes one calendar month at most. `facts["covered_through_ms"]` says how far
   its bars reach. The next month is asked for only when that is the end of the month.
+- **No old price stays after a split.** When most of the bars that come twice are others now, the program loads
+  everything anew from your first day on. If your plan no longer reaches back that far, give a later first day: after a
+  split the file then begins there.
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
   long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen, and the prices
@@ -296,6 +347,6 @@ has a message for people and a `code` for programs:
 | `delayed` | no bar you asked for has been over for a quarter of an hour yet, or nothing shows that it has |
 | `rate_limit` | too many questions; `wait_until_ms` says when to go on |
 | `unavailable` | no answer, or one that says that something went wrong at Massive |
-| `bad_response`, `quality` | the answer was cut off, or its bars can't be right |
+| `bad_response`, `quality` | the answer was cut off on its way, or its bars can't be right; it isn't your doing |
 | `unknown_market`, `ambiguous_market` | no such pair, or more than one; write both currencies with a `/` |
 | `invalid_request` | a kind, symbol, bar size or range that can't be, or one in which no bar is over yet |

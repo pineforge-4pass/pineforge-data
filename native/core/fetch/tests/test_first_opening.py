@@ -193,12 +193,14 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             b = int(datetime.fromisoformat(query["end"]).timestamp()) * 1000 + 1000
             trace.append((interval, a, b))
             if interval == "60":
-                stamps = (t for t in minutes if t >= opening)
+                # Changing the reported trade must not move the candles:
+                # a minute can exist before that trade on the same day.
+                stamps = (t for t in minutes if t >= FIRST)
             else:
                 stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB - DAY, FEB]}[interval]
             data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1]) if interval == "60" else 7]
                     for t in stamps if a <= t < b]
-            within_budget = len(trace) <= 32 + len(pages)
+            within_budget = len(trace) <= 1 + len(history) + len(pages)
             replies[handler.path] = (200, data[::-1]) if within_budget else (400, {})
         elif url.path == "/bars":
             query = dict(parse_qsl(url.query))
@@ -232,7 +234,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
     journal = tmp_path / "bars.csv.fetching.json"
     req = dict(market=f"{venue}:MISTUSD", size="1m", start_ms=start, end_ms=stop, output=str(path))
     saved_opening = {"listed": FIRST, "null": None, "late": LATE}.get(legacy)
-    first = max(start, saved_opening or start) if legacy else max(start, FIRST)
+    bound = FIRST - FIRST % DAY if venue == "COINBASE" else FIRST
+    first = max(start, saved_opening or start) if legacy else max(start, bound)
     width = limit * MINUTE
     month, day, hour, minute = {
         "BYBIT": ("M", "D", "60", "1"), "OKX": ("1Mutc", "1Dutc", "1H", "1m"),
@@ -241,17 +244,23 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
     pages = [(minute, a, min(a + width, stop)) for a in range(first, stop, width)]
     if venue != "COINBASE":
         pages = [(key, a, b, (b - a) // MINUTE) for key, a, b in pages]
+    else:
+        # Coinbase reads each quiet or partially empty page twice.
+        pages = [page for page in pages for _ in range(2 if page[1] < FIRST else 1)]
+
+    def before_trade(trade):
+        midnight = trade - trade % DAY
+        return [(key, a, min(a + 300 * step, midnight))
+                for key, step in ((day, DAY), (hour, HOUR))
+                for a in range(start - start % step, midnight, 300 * step)]
+
+    history = before_trade(FIRST) if venue == "COINBASE" else []
 
     def check_probes(probes):
-        assert 1 <= len(probes) <= 32
         if venue == "COINBASE":
-            trade_day = opening - opening % DAY
-            daily = [
-                (day, a, min(a + 300 * DAY, trade_day))
-                for a in range(start - start % DAY, trade_day, 300 * DAY)
-            ]
-            assert probes == [("trade", opening), *daily]
+            assert probes == [("trade", opening), *before_trade(opening)]
             return
+        assert 1 <= len(probes) <= 32
         assert probes[0] == (minute, None, start, 1)
         if start > opening:
             assert len(probes) == 1
@@ -320,7 +329,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(req, adapter, cut)
         checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-        known = FIRST if venue == "COINBASE" or not after_launch else None
+        known = bound if venue == "COINBASE" or not after_launch else None
         assert checkpoint["opening_ms"] == (saved_opening if legacy else known)
         assert checkpoint["next_ms"] == first + width < END
         assert not path.exists() and part.read_bytes() == expected(first + width)
@@ -343,8 +352,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             assert result["missing_bars"] == (FIRST - start) // MINUTE
             assert not part.exists() and not journal.exists()
             return
-        assert trace[-1:] == pages[:1]
-        probes = trace[:-1]
+        first_calls = 2 if venue == "COINBASE" and first < FIRST else 1
+        assert trace[-first_calls:] == pages[:first_calls]
+        probes = trace[:-first_calls]
         if legacy:
             assert not probes
         else:
@@ -354,9 +364,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
         # discovered earlier minute makes the saved trim unsafe.
         with part.open("ab") as stream:
             stream.write(b"unfinished row")
-        if legacy == "late":
-            # The legacy aligned listing skipped 196 real minutes. Refuse
-            # before opening the store, even with an uncommitted tail.
+        if legacy == "late" or (venue == "COINBASE" and legacy == "listed"):
+            # A saved listing or trade-bar bound is later than today's bound.
+            # Refuse before opening the store, even with an uncommitted tail.
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
             with pytest.raises(core.FetchError, match="another first bar"):
@@ -364,7 +374,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
             check_probes(trace)
             return
-        resumed_pages = 1
+        resumed_pages = first_calls
         if retry:
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
@@ -380,10 +390,10 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             page = next(i for i, probe in enumerate(probes) if probe[3] == limit)
             assert trace == probes[:page + 1]
             assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
-        elif start < FIRST:
+        elif start < bound:
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
-            opening -= MINUTE
+            opening -= DAY if venue == "COINBASE" else MINUTE
             with pytest.raises(core.FetchError, match="another first bar"):
                 core.fetch(req, adapter)
             check_probes(trace)
@@ -403,12 +413,13 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             trace.clear()
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(req, adapter, cut)
-            check_probes(trace[:-1])
-            assert trace[-1:] == pages[1:2]
+            second_calls = 2 if venue == "COINBASE" and first + width < FIRST else 1
+            check_probes(trace[:-second_calls])
+            assert trace[-second_calls:] == pages[first_calls:first_calls + second_calls]
             checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-            assert checkpoint["opening_ms"] == FIRST
+            assert checkpoint["opening_ms"] == bound
             assert part.read_bytes() == expected(first + 2 * width)
-            resumed_pages = 2
+            resumed_pages += second_calls
 
         opening = FIRST
         trace.clear()
@@ -425,8 +436,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
     raw = expected(END)
     assert path.read_bytes() == fresh.read_bytes() == raw
     assert result["sha256"] == sha256(raw).hexdigest()
-    assert result["bars"] == (END - first) // MINUTE
+    assert result["bars"] == (END - max(first, FIRST)) // MINUTE
     missing = (first - start) // MINUTE
-    assert result["missing_bars"] == missing
+    assert result["missing_bars"] == (max(first, FIRST) - start) // MINUTE
     outside = dict(a=start, b=first, count=missing, kind="outside")
     assert result["gaps"] == ([outside] if missing else [])

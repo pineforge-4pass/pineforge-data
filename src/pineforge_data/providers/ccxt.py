@@ -472,7 +472,7 @@ class CcxtProvider:
         ended_ms = _newest_end(request.timeframe, timeframe_ms, min(request.end_ms, now_ms))
         waiting_ms = max(0, ended_ms + _SETTLE_MS - now_ms)
         if ended_ms - timeframe_ms < request.start_ms or timeframe_ms <= _SETTLE_MS:
-            # That bar begins before the request does. Or bars are so short that there always is one.
+            # That bar begins before the request does, or bars are so short that one always just ended.
             waiting_ms = 0
         return min(request.end_ms, now_ms - _SETTLE_MS), waiting_ms
 

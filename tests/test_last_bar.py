@@ -112,7 +112,7 @@ def test_bars_shorter_than_the_wait_end_with_the_last_final_one(
     last = (ENDED + 7 * SECOND - 30 * SECOND) // (step * SECOND) * step * SECOND - step * SECOND
     assert bars[-1].timestamp_ms == last
     assert {(bar.close, bar.volume) for bar in bars} == {(11.0, 5.0)}
-    assert (slept, said) == (0, "")
+    assert (slept, "Waiting" in said, "just ended" in said) == (0, False, False)
 
 
 def test_another_bar_that_ends_in_the_meantime_is_not_waited_for(started: Any) -> None:

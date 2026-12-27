@@ -509,6 +509,9 @@ def main(argv: list[str] | None = None) -> int:
             look()  # a run takes its time, and somebody's file may have come since
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
         return 0
+    except KeyboardInterrupt:
+        print("stopped." if rendered else "stopped. No report was written.", file=sys.stderr)
+        return 1
     except Exception as exc:
         if rendered is not None and args.output is not None:
             print(rendered)  # the run is done: its report isn't lost

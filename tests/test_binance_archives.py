@@ -187,19 +187,16 @@ def test_partial_perpetual_months_have_their_own_exact_fallback(size):
         assert all(BINANCE.layout(p)["format"] == "json" for p in wire)
 
 
-def test_weekly_bars_stay_direct():
-    left = 4 * DAY
-    question, = BINANCE.questions(pair("spot"), "1w", left, left + 12 * 7 * DAY, False)
-    assert BINANCE.layout(question)["format"] == "json"
-    assert "fallback" not in question and "checksum_url" not in question
-
-
 @pytest.mark.parametrize("kind", ["spot", "perpetual"])
-def test_three_day_bars_lie_on_no_common_grid(kind):
-    # Binance counts them from each market's own first day: those of BTCUSDT.P open two days
-    # beside those of LITUSDT.P, so one start for all markets can't be right.
-    with pytest.raises(FetchError, match="3d is unavailable"):
-        next(BINANCE.questions(pair(kind), "3d", 0, 36 * DAY, True))
+@pytest.mark.parametrize("size", ["3d", "1w"])
+def test_no_bars_longer_than_a_day(kind, size):
+    # Binance counts three-day bars from each market's own first day: those of BTCUSDT.P open two
+    # days beside those of LITUSDT.P. And its week of 9 December 2019 in ETHUSDT.P shows other
+    # prices and another volume than the seven days in it.
+    monday = 4 * DAY
+    with pytest.raises(FetchError, match=f"{size} is unavailable"):
+        next(BINANCE.questions(pair(kind), size, monday, monday + 21 * DAY, True))
+    assert max(BINANCE.describe()["sizes"].values()) == DAY
 
 
 @pytest.mark.parametrize(("period", "size", "date", "end"), [

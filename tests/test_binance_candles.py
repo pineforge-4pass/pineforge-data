@@ -214,19 +214,15 @@ def test_a_page_cannot_be_relabelled_as_another_market() -> None:
         binance.tag(PERP, replace(page, url=page.url.replace("RAINUSD", "SUNUSD")))
 
 
-def test_week_starts_on_monday_and_seconds_are_spot_only() -> None:
-    assert binance.ANCHOR_MS["1w"] == 345_600_000
+def test_seconds_are_spot_only() -> None:
     assert set(binance.sizes_for(SPOT)) - set(binance.sizes_for(PERP)) == {"1s"}
-    assert "1M" not in binance.sizes_for(SPOT)
-    (week,) = binance.pages(PERP, "1w", START, START + 604_800_000)
-    assert parse_qs(urlsplit(week.url).query)["limit"] == ["1"]
     (second,) = binance.pages(SPOT, "1s", START, START + 1000)
     assert parse_qs(urlsplit(second.url).query)["endTime"] == ["1704067200999"]
 
 
 @pytest.mark.parametrize(("market", "size", "a", "b"), [
     (PERP, "1s", 0, 1000), (SPOT, "1M", 0, 2_592_000_000),
-    (PERP, "1w", 0, 604_800_000), (SPOT, "1m", -MINUTE, 0),
+    (PERP, "1w", START, START + 604_800_000), (SPOT, "1m", -MINUTE, 0),
     (SPOT, "1m", False, MINUTE), (SPOT, "1m", START, START),
     (SPOT, "1m", START, START - MINUTE), (PERP, "1m", START + 1, START + MINUTE),
     (SPOT, "1m", START, START + MINUTE - 1), (replace(PERP, kind="spot"), "1m", 0, MINUTE),

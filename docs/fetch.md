@@ -59,11 +59,11 @@ pineforge-fetch --markets BINANCE:pepe
 
 ## What you get
 
-A file with the columns `timestamp,open,high,low,close,volume`. The timestamp is the time
-at which the bar opens, in milliseconds (UTC). The numbers are the exchange's own, digit by
-digit. Each bar stands there once, in order, and none that wasn't finished yet: a bar counts as
-finished half a minute after its end, because the exchange can still add trades to it in the
-first seconds.
+A file with the columns `timestamp,open,high,low,close,volume`. The bars are the exchange's
+own, as it publishes them, digit by digit. The timestamp is the time at which the bar opens, in
+milliseconds (UTC). Each bar stands there once, in order, and none that wasn't finished yet: a bar
+counts as finished half a minute after its end, because the exchange can still add trades to it
+in the first seconds.
 
 At the end the command says how many bars came, from when to when, and **what is missing**.
 If the file starts later than you asked, the command names the first bar it found.
@@ -143,17 +143,15 @@ and whether you may pass them on.**
   perpetuals at all. For all three, `fetch_bars.py` in the repository's
   [`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts) folder loads
   what the public archive has. Some of those files lack trades on a few days
-  ([known issue](https://github.com/pineforge-4pass/pineforge-engine/issues/1812)).
-- **Perpetuals begin on 1 February 2020** at the earliest. On a few days before 18 January 2020,
-  Binance's own bars of its first perpetuals lack most of their trades, as on 24 September 2019
-  in `BTCUSDT.P`, so the command leaves out what lies before and says so.
+  ([the days that we know of](https://github.com/pineforge-4pass/pineforge-engine/issues/1812)).
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h` and `1d`; for
   spot `1s` as well. [Longer bars](#bars-longer-than-a-day) are made of days.
 - **Where they come from:** bars come out of the month files in Binance's public archive, also
   for a part of a month, and each file is held against its published checksum; `1s` comes out
   of the day files. Where a file isn't there, the command asks Binance's public API.
 - **Days on which the two differ.** On a few days, such as 28 October 2024, bars in the archive
-  are empty or cut off while the API has their trades; now and then it is the other way round.
+  are empty or cut off while the API has more of their trades; now and then it is the other way
+  round.
   The command holds each month against the API's hourly bars. Where the two don't add up to
   the same, it asks the API for the bars as well, takes of each the one with more volume, and
   names these days, so that two people can see why their files differ. This doesn't find a bar

@@ -63,9 +63,14 @@ if(PINEFORGE_FEED_SERVE)
   include(FetchContent)
   set(PINEFORGE_FEED_CIVETWEB_ARCHIVE "https://github.com/civetweb/civetweb/archive/refs/tags/v1.16.tar.gz"
       CACHE STRING "CivetWeb 1.16 release archive, a URL or a local path; its SHA-256 is pinned")
+  # CMake 3.24 and later ask how to date the extracted files; earlier versions take the option for part of the hash.
+  set(PINEFORGE_FEED_CIVETWEB_TIMES)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+    set(PINEFORGE_FEED_CIVETWEB_TIMES DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+  endif()
   FetchContent_Declare(civetweb URL "${PINEFORGE_FEED_CIVETWEB_ARCHIVE}"
     URL_HASH SHA256=f0e471c1bf4e7804a6cfb41ea9d13e7d623b2bcc7bc1e2a4dd54951a24d60285
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE SOURCE_SUBDIR do-not-add-civetweb-cmake)
+    ${PINEFORGE_FEED_CIVETWEB_TIMES} SOURCE_SUBDIR do-not-add-civetweb-cmake)
   FetchContent_MakeAvailable(civetweb)
   add_library(pineforge_feed_civetweb STATIC "${civetweb_SOURCE_DIR}/src/civetweb.c")
   target_include_directories(pineforge_feed_civetweb SYSTEM PUBLIC "${civetweb_SOURCE_DIR}/include")

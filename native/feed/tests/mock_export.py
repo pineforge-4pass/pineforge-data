@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 import zipfile
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from decimal import Decimal, getcontext
 from fractions import Fraction
 
@@ -463,7 +463,8 @@ class ExportMockTests(unittest.TestCase):
     def test_archive_day_boundaries_name_the_missing_daily_file(self):
         # A window from 00:00 UTC has its predecessor in the previous day's file, and one to 24:00
         # has its fence in the next day's: export reads one daily file and says which one is needed.
-        day = int(datetime(2026, 10, 2, tzinfo=UTC).timestamp() * 1000)
+        # These tests run with the system's Python, from 3.9 on; datetime.UTC came with 3.11.
+        day = int(datetime(2026, 10, 2, tzinfo=timezone.utc).timestamp() * 1000)  # noqa: UP017
         prints = synthetic(1000, day, 3, 4) + synthetic(1012, day + 86400000 - 180000, 3, 4)
         archive = self.write_archive(f"{SYMBOL}-aggTrades-2026-10-02.csv", prints)
         result = self.export(day, day + 120000, extra=["--archive", str(archive)], expected=20)

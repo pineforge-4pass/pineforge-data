@@ -14,6 +14,7 @@ TIMESTAMP = "2013-06-30T17:49:59.999999Z"
 TRADE = {"trade_id": 1, "time": TIMESTAMP}
 EXACT = int(datetime(2013, 6, 30, 17, 49, 59, tzinfo=UTC).timestamp()) * 1000 + 999
 DAY = 86_400_000
+HOUR = 3_600_000
 TRADE_DAY = EXACT // DAY * DAY
 
 
@@ -21,44 +22,99 @@ def body(*rows):
     return json.dumps(rows).encode()
 
 
-@pytest.mark.parametrize("size", coinbase.SIZES)
-def test_trade_one_anchors_the_opening_on_its_own_day(size):
-    first_candle = EXACT - EXACT % 60_000 + 45 * 86_400_000
+@pytest.mark.parametrize("size", ["1h", "6h", "1d"])
+def test_hour_and_larger_never_ask_for_trade_one(size):
+    assert coinbase.oldest(PAIR, size, [], TRADE_DAY - 20 * DAY, TRADE_DAY + DAY) is None
+
+
+@pytest.mark.parametrize("size", ["1m", "5m", "15m"])
+def test_trade_one_preserves_its_whole_utc_day_and_exact_time(size):
     q = coinbase.oldest(PAIR, size, [])
     assert q["url"] == URL
     data = body(TRADE)
-    assert house("COINBASE").classify(q, 200, {}, data) == {"kind": "ok"}
-    assert coinbase.first_trade_ms(data) == EXACT
-    opening = coinbase.oldest(PAIR, size, [(q, {}, data)], start=TRADE_DAY, end=first_candle)
-    assert opening == EXACT - EXACT % coinbase.SIZES[size]
-    assert opening < first_candle
+    venue = house("COINBASE")
+    assert venue.classify(q, 200, {}, data) == {"kind": "ok"}
+    assert venue.first_trade_ms(data) == EXACT
+    opening = coinbase.oldest(PAIR, size, [(q, {}, data)], start=TRADE_DAY, end=TRADE_DAY + DAY)
+    assert opening == TRADE_DAY
 
 
 def day_row(day):
     return [day // 1000, 1, 1, 1, 1, 0]
 
 
-def witness(start, *pages, end=TRADE_DAY + DAY):
+def before(step, cursor):
+    stop = min(cursor + 300 * step, TRADE_DAY)
+    return {"tag": "first-before", "a": cursor, "b": stop,
+            "url": coinbase._url(PAIR.symbol, step, cursor, stop)}
+
+
+def witness(start, *pages, end=TRADE_DAY + DAY, size="1m", hours=()):
     replies = []
-    probe = coinbase.oldest(PAIR, "1m", replies, start, end)
+    probe = coinbase.oldest(PAIR, size, replies, start, end)
+    assert probe["url"] == URL
     replies.append((probe, {}, body(TRADE)))
-    cursor = start // DAY * DAY
-    for page in pages:
-        q = coinbase.oldest(PAIR, "1m", replies, start, end)
-        stop = min(cursor + 300 * DAY, TRADE_DAY)
-        assert isinstance(q, dict) and (q["a"], q["b"]) == (cursor, stop)
-        assert q["url"] == coinbase._url(PAIR.symbol, DAY, cursor, stop)
-        assert house("COINBASE").classify(q, 200, {}, page)["kind"] in ("ok", "missing")
-        replies.append((q, {}, page))
-        cursor = stop
-    return coinbase.oldest(PAIR, "1m", replies, start, end)
+    for step, answers in ((DAY, pages), (HOUR, hours)):
+        cursor = start // step * step
+        for page in answers:
+            q = coinbase.oldest(PAIR, size, replies, start, end)
+            assert q == before(step, cursor)
+            assert house("COINBASE").classify(q, 200, {}, page)["kind"] in ("ok", "missing")
+            replies.append((q, {}, page))
+            cursor = q["b"]
+    return coinbase.oldest(PAIR, size, replies, start, end)
 
 
+@pytest.mark.parametrize("size", ["1m", "5m", "15m"])
 @pytest.mark.parametrize("days", [1, 299, 300, 301, 600, 601, 15_000])
-def test_exact_daily_coverage_before_trade_one(days):
-    assert witness(TRADE_DAY - days * DAY, *([b"[]"] * ((days + 299) // 300))) == (
-        EXACT // 60_000 * 60_000
-    )
+def test_exact_daily_coverage_before_trade_one(days, size):
+    start = TRADE_DAY - days * DAY
+    # Replay the entire history once, even for ranges with over a thousand pages.
+    replies = [({"url": URL, "tag": "first-trade"}, {}, body(TRADE))]
+    for step in (DAY, HOUR):
+        for cursor in range(start, TRADE_DAY, 300 * step):
+            replies.append((before(step, cursor), {}, b"[]"))
+    assert coinbase.oldest(PAIR, size, replies, start, TRADE_DAY + DAY) == TRADE_DAY
+
+
+@pytest.mark.parametrize("size", ["1m", "5m", "15m"])
+@pytest.mark.parametrize("hours", [299, 300, 301])
+@pytest.mark.parametrize("minutes", [0, 45])
+def test_hours_follow_days_from_the_first_partial_hour(size, hours, minutes):
+    start = TRADE_DAY - hours * HOUR + minutes * 60_000
+    pages = [b"[]"] * ((hours + 299) // 300)
+    assert witness(start, b"[]", size=size, hours=pages) == TRADE_DAY
+
+
+@pytest.mark.parametrize("page", [b"[{}]", b"null", b"false", b"0", b"[] trailing", b"{"])
+def test_an_hour_or_bad_page_cancels_the_skip_at_once(page):
+    start = TRADE_DAY - 601 * HOUR
+    assert witness(start, b"[]", hours=[page]) is None
+    assert witness(start, b"[]", hours=[b"[]", page]) is None
+
+
+def test_hour_on_a_day_without_a_daily_bar_cancels_the_skip():
+    start = TRADE_DAY - 601 * HOUR
+    assert witness(start, b"[]", hours=[body(day_row(start))]) is None
+    assert witness(start, b"[]", hours=[b"[]", body(day_row(start + 300 * HOUR))]) is None
+
+
+def test_only_matching_hour_questions_may_fall_back():
+    start = TRADE_DAY - 301 * HOUR
+    venue = house("COINBASE")
+    hour = witness(start, b"[]")
+    assert hour == before(HOUR, start)
+    assert venue.classify(hour, 200, {}, b"[]")["kind"] == "ok"
+    assert venue.classify(hour, 200, {}, b"{")["kind"] == "missing"
+    assert venue.classify(hour, 404, {}, b"{}")["kind"] == "missing"
+    assert venue.classify(hour, 429, {}, b"")["kind"] == "wait"
+    assert venue.classify(hour, 503, {}, b"")["kind"] == "retry"
+    wrong = dict(hour, a=start - HOUR)
+    assert venue.classify(wrong, 200, {}, b"[]")["kind"] == "format"
+    replies = [(coinbase.oldest(PAIR, "1m", []), {}, body(TRADE)),
+               (before(DAY, start // DAY * DAY), {}, b"[]")]
+    with pytest.raises(FetchError, match="another request"):
+        coinbase.oldest(PAIR, "1m", [*replies, (wrong, {}, b"[]")], start)
 
 
 def test_any_daily_candle_keeps_the_entire_requested_range():
@@ -73,7 +129,7 @@ def test_any_daily_candle_keeps_the_entire_requested_range():
 
 def test_only_empty_lists_confirm_the_time_before_trade_one():
     start = TRADE_DAY - 301 * DAY
-    assert witness(start, b" [ ]\n", b"[]") == EXACT // 60_000 * 60_000
+    assert witness(start, b" [ ]\n", b"[]", hours=[b"[]"] * 25) == TRADE_DAY
     for page in (b"null", b"false", b"0", b'""', b"[{}]", b"[] trailing"):
         assert witness(start, b"[]", page) is None
 

@@ -747,8 +747,8 @@ void export_bars(const Config& config, const ExportOptions& options) {
         {"prints", number(chain->prints())}, {"bars", number(chain->bars())}, {"quiet_minutes", number(chain->quiet_minutes())},
         {"rule", Json::string(bar_rule)}, {"sha256", Json::string(sha256(csv))}});
     refuse_existing();
-    atomic_file(options.output, csv);
-    atomic_file(manifest_path, manifest.dump() + '\n');
+    atomic_file(options.output, csv, true);
+    atomic_file(manifest_path, manifest.dump() + '\n', true);
     log("info", "export_written", manifest);
 }
 }

@@ -649,8 +649,8 @@ void warmup(const Config& config, const std::string& output) {
         {"cut", Json::number(std::to_string(config.end))}, {"confirmed_ws_watermark", Json::number(std::to_string(watermark))},
         {"bars", Json::number(std::to_string(count))}, {"ws_cross_checked_bars", Json::number(std::to_string(cross_checked))},
         {"sha256", Json::string(sha256(csv))}});
-    atomic_file(output, csv);
-    atomic_file(output + ".manifest.json", manifest.dump() + '\n');
+    atomic_file(output, csv, true);
+    atomic_file(output + ".manifest.json", manifest.dump() + '\n', true);
     log("info", "warmup_verified", manifest);
 }
 }

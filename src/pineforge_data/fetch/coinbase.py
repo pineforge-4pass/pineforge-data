@@ -171,25 +171,6 @@ def _days(symbol: str, start: int, stop: int) -> Question:
             "a": start, "b": stop}
 
 
-def _daily_openings(body: bytes, start: int, stop: int) -> set[int] | None:
-    try:
-        rows = _json(body)
-    except FetchError:
-        return None
-    if not isinstance(rows, list) or len(rows) > (stop - start) // _DAY:
-        return None
-    seen: set[int] = set()
-    for row in rows:
-        if (not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int
-                or any(type(x) not in (int, Decimal) for x in row[1:])):
-            return None
-        ms = row[0] * 1000
-        if not start <= ms < stop or ms % _DAY or ms in seen:
-            return None
-        seen.add(ms)
-    return seen
-
-
 def oldest(
     market: Market, size: str, replies: Replies, start: int = 0, end: int | None = None,
     exchange_ms: int | None = None,
@@ -205,7 +186,8 @@ def oldest(
     trade = first_trade_ms(replies[0][2], market.symbol)
     if trade is None or (exchange_ms is not None and trade > exchange_ms):
         return None
-    # Coinbase can publish a filled series years before trade number one.
+    # Coinbase can fill candles before trade one. Their starting point
+    # depends on the page and size, so a daily row cannot bound other sizes.
     cursor = start // _DAY * _DAY
     trade_day = trade // _DAY * _DAY
     index = 1
@@ -218,14 +200,11 @@ def oldest(
         if actual != question:
             raise FetchError("form", "Daily reply belongs to another request.")
         index += 1
-        openings = _daily_openings(body, cursor, stop)
-        if openings is None:
+        try:
+            if _json(body) != []:
+                return None
+        except FetchError:
             return None
-        if openings:
-            first = max(start, min(openings))
-            if index != len(replies):
-                raise FetchError("form", "Unexpected reply after the first daily bar.")
-            return first if end is None or first < end else None
         cursor = stop
     if index != len(replies):
         raise FetchError("form", "Unexpected reply after the first trade.")

@@ -1,7 +1,7 @@
 """The licenses of everything that is compiled for the five systems, in one file.
 
-Cargo.lock says which crates are linked on the five systems, and each crate's package brings its
-own texts. The Rust toolchain says the same about its standard library, which is linked as well.
+Cargo resolves the selected binaries' dependencies for each system from Cargo.lock. Each crate
+brings its own texts. The Rust toolchain describes its standard library, which is linked as well.
 A crate without a text stops the build, and so does a license outside the short list.
 """
 
@@ -15,6 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import wheels
 from .contract import require
 
 ALLOWED = {
@@ -41,9 +42,8 @@ NO_TEXT = {".rs", ".toml", ".json", ".html", ".sh", ".py", ".yml", ".yaml"}
 HEAD = """\
 Licenses of the compiled part of pineforge-data
 
-The library pineforge_data/_core and the program pineforge-host, which only the wheels for Linux,
-macOS and Windows contain, include the software named below. The LICENSE of pineforge-data covers
-everything else.
+The compiled files in the Linux, macOS and Windows wheels include the software named below.
+The LICENSE of pineforge-data covers everything else.
 """
 
 
@@ -90,22 +90,48 @@ def allowed(expression: str) -> bool:
         return False
 
 
-def linked(metadata: dict[str, Any]) -> list[dict[str, Any]]:
-    """The crates that end up in the library: no macros, no build scripts, no tests."""
-    packages = {package["id"]: package for package in metadata["packages"]}
-    nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
-    root = metadata["resolve"]["root"]
-    waiting, found = [root], set()
-    while waiting:
-        current = waiting.pop()
-        kinds = {kind for target in packages[current]["targets"] for kind in target["kind"]}
-        if current in found or "proc-macro" in kinds:
+def linked(core: Path, target: str, package: str, *features: str) -> set[tuple[str, str]]:
+    """Ask Cargo for the normal dependencies of one build, with its own feature selection."""
+    tree = cargo(
+        core, "cargo", "tree", "--locked", "--target", target, "-p", package, *features,
+        "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}",
+        "--color", "never",
+    )
+    found = set()
+    for line in tree.splitlines():
+        # Cargo can append a path, source URL or a repeated-subtree marker.
+        match = re.fullmatch(r"([\w-]+) v(\S+)(?: .*)?", line)
+        if not match:
+            raise ValueError(f"unexpected cargo tree entry: {line}")
+        found.add((match[1], match[2]))
+    require(any(name == package for name, _ in found), f"no dependency tree for {package}")
+    return found
+
+
+def third_party(
+    metadata: dict[str, Any], core: Path, selected: set[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """Resolve each selected name and version to exactly one package and license directory."""
+    extension = core / "python/extension"
+    ours = {core, core / "fetch", core / "python", extension}
+    # Cargo may also make a vendored dependency a workspace member. Only these exact paths
+    # are covered by the package's Apache license; still follow their dependencies.
+    seen = set()
+    dependencies = []
+    for package in metadata["packages"]:
+        key = package["name"], package["version"]
+        if key not in selected:
             continue
-        found.add(current)
-        for dependency in nodes[current]["deps"]:
-            if any(kind["kind"] is None for kind in dependency["dep_kinds"]):
-                waiting.append(dependency["pkg"])
-    return [packages[name] for name in found - {root}]
+        require(key not in seen, f"ambiguous source for {key}")
+        seen.add(key)
+        folder = Path(package["manifest_path"]).parent
+        local = package["id"] in metadata["workspace_members"] and package["source"] is None
+        if folder in ours and local:
+            require(package["license"] == "Apache-2.0", f"{folder}: expected Apache-2.0")
+        else:
+            dependencies.append(package)
+    require(seen == selected, f"missing Cargo metadata for {sorted(selected - seen)}")
+    return dependencies
 
 
 def clean(text: str) -> str:
@@ -216,16 +242,23 @@ def cargo(core: Path, *words: str) -> str:
 
 
 def collect(core: Path) -> list[Part]:
-    packages = {}
+    core = core.resolve()
+    parts = wheels.parts(core)
+    features = ["--no-default-features"]
+    for name in sorted(parts - {"host"}):
+        features.extend(["--features", name])
+    selected = set()
     for target in TARGETS.values():
-        metadata = json.loads(cargo(  # The program has crates of its own, behind a feature.
-            core, "cargo", "metadata", "--locked", "--all-features", "--format-version", "1",
-            "--filter-platform", target,
-        ))
-        packages.update({package["id"]: package for package in linked(metadata)})
+        selected |= linked(core, target, "pineforge-data-core", *features)
+        if "host" in parts:
+            selected |= linked(core, target, "pineforge-price-core", "--features", "host")
+    # Metadata unifies features across the workspace. Use it for paths, never for selection.
+    metadata = json.loads(cargo(core, "cargo", "metadata", "--locked", "--all-features",
+                                "--format-version", "1"))
+    packages = third_party(metadata, core, selected)
     crates = [
         crate(package)
-        for package in sorted(packages.values(), key=lambda row: (row["name"], row["version"]))
+        for package in sorted(packages, key=lambda row: (row["name"], row["version"]))
     ]
     return crates + standard_library(Path(cargo(core, "rustc", "--print", "sysroot").strip()))
 

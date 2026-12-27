@@ -1,0 +1,26 @@
+[package]
+name = "pineforge-data-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "_core"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+default = ["fetch"]
+fetch = ["dep:pineforge-fetch-core"]
+
+[dependencies]
+pyo3 = { version = "=0.27.2", features = ["abi3-py311", "extension-module"] }
+pineforge-fetch-core = { path = "../../fetch", features = ["python"], optional = true }
+
+[build-dependencies]
+pyo3-build-config = "=0.27.2"
+
+[lints.rust]
+unsafe_code = "forbid"

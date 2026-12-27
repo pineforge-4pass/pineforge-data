@@ -1,7 +1,7 @@
 """The seven files of one version: source archive, plain wheel, and five with a compiled part.
 
-Each of the five is the finished plain wheel with a library, a program and their licenses added,
-so every system gets the same Python files. The source archive and the plain wheel are only read.
+Each of the five adds a library, the program if selected, and their licenses to the plain wheel.
+Every system gets the same Python files. The source archive and the plain wheel are only read.
 """
 
 from __future__ import annotations
@@ -39,6 +39,18 @@ CORES = {
     "cp311-abi3-win_amd64": WINDOWS,
 }
 LICENSES = "THIRD-PARTY-LICENSES.txt"  # crates.py writes it; the source archive carries it too.
+
+
+def parts(core: Path) -> set[str]:
+    """The release selects parts before compilation; artifacts cannot opt themselves in."""
+    path = core / "parts.txt"
+    names = path.read_text(encoding="utf-8").splitlines()
+    selected = set(names)
+    require(
+        0 < len(selected) == len(names) and selected <= {"fetch", "check", "host"},
+        f"{path}: expected one or more of fetch, check, host, each once on its own line",
+    )
+    return selected
 
 
 def file_names(version: str, tags: Iterable[str] = (PLAIN, *CORES)) -> set[str]:
@@ -140,23 +152,36 @@ def archived_licenses(archive: Path) -> bytes:
     raise ValueError(f"the source archive has no {LICENSES}")
 
 
+def pack_one(plain: Path, tag: str, built: Path, licenses: bytes, selected: set[str]) -> Path:
+    """Add one system's build directory to a copy of the plain wheel, beside it."""
+    library, program = CORES[tag]
+    expected = [library, program] if "host" in selected else [library]
+    paths = sorted(built.iterdir())
+    require(
+        [path.name for path in paths] == expected and all(path.is_file() for path in paths),
+        f"expected exactly {' and '.join(expected)} for {tag}; "
+        f"found {', '.join(path.name for path in paths) or 'nothing'}",
+    )
+    files = {path.name: path.read_bytes() for path in paths}
+    made = with_core(plain.read_bytes(), tag, files, licenses)
+    if "host" in selected:
+        with zipfile.ZipFile(io.BytesIO(made)) as finished:
+            check_host(finished, tag, plain.name.split("-")[1])
+    wheel = plain.with_name(plain.name.replace(PLAIN, tag))
+    wheel.write_bytes(made)
+    return wheel
+
+
 def pack(dist: Path, cores: Path) -> None:
     """Make the five beside the two finished files; cores holds one folder core-<tag>-* for each."""
     archives, plains = list(dist.glob("*.tar.gz")), list(dist.glob(f"*-{PLAIN}.whl"))
     require(len(archives) == len(plains) == 1, "expected one source archive and one plain wheel")
-    licenses, plain = archived_licenses(archives[0]), plains[0].read_bytes()
-    version = plains[0].name.split("-")[1]
-    for tag, places in CORES.items():
-        paths = sorted(path for path in cores.glob(f"core-{tag}-*/*") if path.is_file())
-        require(
-            [path.name for path in paths] == sorted(places),
-            f"expected exactly {' and '.join(places)} for {tag}; "
-            f"found {', '.join(path.name for path in paths) or 'nothing'}",
-        )
-        made = with_core(plain, tag, {path.name: path.read_bytes() for path in paths}, licenses)
-        with zipfile.ZipFile(io.BytesIO(made)) as finished:
-            check_host(finished, tag, version)
-        (dist / plains[0].name.replace(PLAIN, tag)).write_bytes(made)
+    selected = parts(Path("native/core"))
+    licenses = archived_licenses(archives[0])
+    for tag in CORES:
+        folders = list(cores.glob(f"core-{tag}-*"))
+        require(len(folders) == 1 and folders[0].is_dir(), f"expected one folder for {tag}")
+        pack_one(plains[0], tag, folders[0], licenses, selected)
     require_files([path.name for path in dist.iterdir()], all_seven=True)
 
 

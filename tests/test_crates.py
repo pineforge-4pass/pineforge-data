@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from release_chain import crates, wheels
@@ -65,27 +64,6 @@ def package(root: Path, name: str, license: str | None, *, kind: str = "lib", **
     })
 
 
-def metadata(packages: list[str], **uses: list[tuple[str, str | None]]) -> dict[str, Any]:
-    """What `cargo metadata` prints; uses says for each crate what it needs and for what."""
-    rows = [json.loads(row) for row in packages]
-    return {
-        "packages": rows,
-        "resolve": {
-            "root": "core",
-            "nodes": [
-                {
-                    "id": row["id"],
-                    "deps": [
-                        {"pkg": name, "dep_kinds": [{"kind": kind}]}
-                        for name, kind in uses.get(row["id"], [])
-                    ],
-                }
-                for row in rows
-            ],
-        },
-    }
-
-
 @pytest.fixture
 def toolchain(tmp_path: Path) -> Path:
     about = tmp_path / "sysroot/share/doc/rust"
@@ -132,23 +110,13 @@ def test_the_short_list_decides_every_expression(expression: str, answer: bool) 
     assert crates.allowed(expression) is answer
 
 
-def test_only_what_is_linked_counts(tmp_path: Path) -> None:
-    rows = [
-        package(tmp_path, "core", "Apache-2.0"),
-        package(tmp_path, "direct", "MIT"),
-        package(tmp_path, "behind", "MIT"),
-        package(tmp_path, "macro", "MIT", kind="proc-macro"),
-        package(tmp_path, "of-the-macro", "MIT"),
-        package(tmp_path, "builder", "MIT"),
-        package(tmp_path, "tester", "MIT"),
-    ]
-    data = metadata(
-        rows,
-        core=[("direct", None), ("macro", None), ("builder", "build"), ("tester", "dev")],
-        direct=[("behind", None), ("core", None)],
-        macro=[("of-the-macro", None)],
-    )
-    assert {row["name"] for row in crates.linked(data)} == {"direct", "behind"}
+def test_missing_or_ambiguous_license_directories_stop_the_build(tmp_path: Path) -> None:
+    dep = json.loads(package(tmp_path, "direct", "MIT"))
+    selected = {("direct", "1.2.3")}
+    with pytest.raises(ValueError, match="missing Cargo metadata"):
+        crates.third_party({"packages": []}, tmp_path, selected)
+    with pytest.raises(ValueError, match="ambiguous source"):
+        crates.third_party({"packages": [dep, dep], "workspace_members": []}, tmp_path, selected)
 
 
 def test_a_crate_brings_all_its_texts_and_no_code(tmp_path: Path) -> None:
@@ -242,34 +210,75 @@ def test_each_text_stands_once_under_everything_that_it_belongs_to() -> None:
     assert text.endswith("Other\n")
 
 
-def test_the_crates_of_all_five_systems_are_collected(
-    tmp_path: Path, toolchain: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("host", [False, True])
+def test_the_crates_of_the_selected_binaries_on_all_five_systems_are_collected(
+    tmp_path: Path, toolchain: Path, monkeypatch: pytest.MonkeyPatch, host: bool
 ) -> None:
     assert set(crates.TARGETS) == set(wheels.CORES)
-    core = package(tmp_path, "core", "Apache-2.0")
+    core = tmp_path / "core"
+    core.mkdir()
+    (core / "parts.txt").write_text("fetch\nhost\n" if host else "fetch\n")
+
+    def member(name: str, directory: str) -> str:
+        return json.dumps({
+            "id": name, "name": name, "version": "0.1.0", "license": "Apache-2.0",
+            "source": None, "manifest_path": str(core / directory / "Cargo.toml"),
+            "targets": [{"kind": ["lib"]}],
+        })
+
+    extension = member("pineforge-data-core", "python/extension")
+    fetch = member("fetch", "fetch")
+    program = member("pineforge-price-core", ".")
+    # Cargo can add path dependencies under a workspace as members automatically.
+    vendor = member("vendored", "vendor/helper")
+    (core / "vendor/helper").mkdir(parents=True)
+    (core / "vendor/helper/LICENSE").write_text("Vendor words\n")
     everywhere = package(tmp_path, "everywhere", "MIT", LICENSE="A\n")
     windows = package(tmp_path, "a-windows-thing", "MIT", LICENSE="B\n")
+    live = package(tmp_path, "only-for-the-program", "MIT", LICENSE="C\n")
+    optional = package(tmp_path, "unused-option", "MPL-2.0")
     asked = []
 
     def cargo(folder: Path, *words: str) -> str:
-        assert folder == tmp_path / "core"
+        assert folder == core
         if words[0] == "rustc":
             return f"{toolchain}\n"
-        assert words[:4] == ("cargo", "metadata", "--locked", "--all-features")
-        asked.append(words[-1])
-        uses = [("everywhere", None)]
-        rows = [core, everywhere]
-        if "windows" in words[-1]:
-            uses.append(("a-windows-thing", None))
-            rows.append(windows)
-        return json.dumps(metadata(rows, core=uses))
+        if words[1] == "metadata":
+            rows = [extension, fetch, everywhere, vendor, optional, windows, program, live]
+            return json.dumps({
+                "packages": [json.loads(row) for row in rows],
+                "workspace_members": ["pineforge-data-core", "fetch", "vendored",
+                                      "pineforge-price-core"],
+            })
+        assert words[:3] == ("cargo", "tree", "--locked")
+        assert words[words.index("--edges") + 1] == "normal,no-proc-macro"
+        target = words[words.index("--target") + 1]
+        if words[words.index("-p") + 1] == "pineforge-price-core":
+            assert words[words.index("--features") + 1] == "host"
+            return "pineforge-price-core v0.1.0\nonly-for-the-program v1.2.3\n"
+        asked.append(target)
+        rows = ["pineforge-data-core v0.1.0", "fetch v0.1.0", "everywhere v1.2.3",
+                "vendored v0.1.0 (local path)", "everywhere v1.2.3 (*)"]
+        if "windows" in target:
+            rows.append("a-windows-thing v1.2.3")
+        if "--no-default-features" not in words or "--all-features" in words:
+            rows.append("unused-option v1.2.3")
+        assert words[words.index("--features") + 1] == "fetch"
+        return "\n".join(rows)
 
     monkeypatch.setattr(crates, "cargo", cargo)
-    names = [part.name for part in crates.collect(tmp_path / "core")]
+    parts = crates.collect(core)
+    crates.check(parts)
+    names = [part.name for part in parts]
     assert sorted(asked) == sorted(crates.TARGETS.values())
     assert names == [
-        "a-windows-thing 1.2.3", "everywhere 1.2.3", "Rust standard library",
+        "a-windows-thing 1.2.3", "everywhere 1.2.3",
+        *(["only-for-the-program 1.2.3"] if host else []),
+        "vendored 0.1.0",
+        "Rust standard library",
         "hash-table 0.15.2 (in the Rust standard library)",
         "left_out 1.0.0 (in the Rust standard library)",
         "left_out 2.0.0 (in the Rust standard library)",
     ]
+    if not host:
+        assert "pineforge-host" not in crates.document(parts)

@@ -1,0 +1,429 @@
+"""Download years of candles of one market into one price file."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+from importlib import import_module
+from pathlib import Path
+from secrets import token_hex
+from time import monotonic, time_ns
+from typing import Any
+
+from ..fetch import FetchError, house, houses
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MILLISECOND = timedelta(milliseconds=1)
+_UNITS = {"s": 1_000, "m": 60_000, "h": 3_600_000, "d": 86_400_000, "w": 604_800_000}
+_PLACES = 10  # So many holes stand in the text; --json has them all.
+_NAMES = 200
+
+
+class Refused(ValueError):
+    """The command was used in a way that can't be done. Nothing was asked and nothing written."""
+
+
+def _compiled() -> Any:
+    """The compiled downloader. Importing it fails with a sentence where it isn't installed."""
+
+    return import_module("pineforge_data._core")
+
+
+def _now() -> int:
+    return time_ns() // 1_000_000
+
+
+def _moment(text: str) -> int:
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a day such as 2021-01-31") from None
+    if stamp.tzinfo is None:
+        if stamp.time() != stamp.min.time() or len(text) > 10:
+            raise argparse.ArgumentTypeError(
+                "expected a day such as 2021-01-31; a time needs its zone: 2021-01-31T08:00Z"
+            )
+        stamp = stamp.replace(tzinfo=UTC)
+    return (stamp - _EPOCH) // _MILLISECOND
+
+
+def _clock(ms: int) -> str:
+    return f"{_EPOCH + ms * _MILLISECOND:%Y-%m-%d %H:%M}"
+
+
+def _span(first: int, count: int, step: int) -> str:
+    """The beginnings of the first and the last of these bars."""
+
+    begins, ends = _clock(first), _clock(first + (count - 1) * step)
+    if count == 1:
+        return begins
+    return f"{begins} to {ends[11:] if ends[:10] == begins[:10] else ends}"
+
+
+def _bars(count: int) -> str:
+    return f"{count:,} bar{'' if count == 1 else 's'}"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Download a market's candles from a public exchange into one price file. Start the "
+            "same command again after a stop, and it goes on where it was."
+        ),
+        epilog="example: pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv",
+    )
+    parser.add_argument(
+        "market", nargs="?",
+        help=f"exchange and market as a TradingView chart names them; {', '.join(houses())}",
+    )
+    parser.add_argument("size", nargs="?", help="size of a bar, such as 1m, 4h or 1d")
+    parser.add_argument("start", nargs="?", type=_moment, help="first day, such as 2021-01-01, UTC")
+    parser.add_argument(
+        "end", nargs="?", type=_moment,
+        help="the day behind the last one; without it everything up to the last finished bar",
+    )
+    parser.add_argument("-o", "--output", type=Path, metavar="FILE", help="price file to write")
+    parser.add_argument(
+        "--market-file", type=Path, metavar="FILE",
+        help="also write the market's price step and size step, for pineforge-backtest --syminfo",
+    )
+    parser.add_argument(
+        "--overwrite", action="store_true", help="replace files of these names that are there"
+    )
+    parser.add_argument("--json", action="store_true", help="print the result as one line of JSON")
+    parser.add_argument(
+        "--markets", metavar="EXCHANGE[:TEXT]", help="list the markets whose name has this text"
+    )
+    return parser
+
+
+def _named(text: str) -> tuple[str, str]:
+    name, colon, market = text.partition(":")
+    if not colon or not name or not market:
+        raise Refused(f"{text}: expected a market such as BINANCE:BTCUSDT.P")
+    return name.upper(), market
+
+
+def _size(text: str, sizes: Mapping[str, int], venue: str) -> str:
+    """The exchange's own name of a size, also for what a chart calls it: 5, 240, D."""
+
+    if text in sizes:
+        return text
+    # A capital M alone is a month on a chart, and a month has no fixed length.
+    if text and (match := re.fullmatch(r"(\d*)([smhdwSHDW]?)", text)):
+        length = int(match[1] or 1) * _UNITS[match[2].lower() or "m"]
+        for name, step in sizes.items():
+            if step == length:
+                return name
+    raise Refused(f"{venue} has no bars of {text}. It has {', '.join(sizes)}")
+
+
+def _whole_bars(
+    start: int, end: int | None, facts: Mapping[str, Any], size: str
+) -> tuple[int, int | None]:
+    """The days cut to whole bars. An end that is left out stays so.
+
+    Whether a day has come yet is the exchange's clock to say, not this computer's.
+    """
+
+    if end is not None and end <= start:
+        raise Refused("the second day has to come after the first; it isn't in the file any more")
+    step, anchor = facts["sizes"][size], facts.get("anchor_ms", {}).get(size, 0)
+    first = start + (anchor - start) % step
+    last = None if end is None else end - (end - anchor) % step
+    if last is not None and first >= last:
+        raise Refused(f"no whole bar of {size} lies between these days")
+    if first != start:
+        print(
+            f"note: bars of {size} begin on {_clock(first)} (UTC); the days before belong to a bar "
+            "that began earlier", file=sys.stderr,
+        )
+    return first, last
+
+
+class _Progress:
+    """How far it is: one line that renews itself, or a line now and then for a log."""
+
+    def __init__(self, start: int, end: int) -> None:
+        self.start, self.whole, self.begun = start, end - start, monotonic()
+        self.said = self.begun - 10
+        self.found: tuple[float, float] | None = None  # When it first spoke, and how far it was.
+        self.live = sys.stderr.isatty()
+
+    def __call__(self, step: Mapping[str, Any]) -> None:
+        now = monotonic()
+        if now - self.said < (0.2 if self.live else 10):
+            return
+        self.said = now
+        words = f"{_clock(step['next_ms'])[:10]}: {_bars(step['bars'])}"
+        if self.whole > 0:  # Without a last day it hangs on this computer's clock.
+            share = min(1.0, max(0.0, (step["next_ms"] - self.start) / self.whole))
+            words += f", {share:.0%}".replace("%", " %")
+            self.found = self.found or (now, share)
+            since, had = now - self.found[0], share - self.found[1]
+            if had > 0 and since >= 15:
+                left = since * (1 - share) / had / 60
+                words += f", about {left:.0f} minutes left" if left >= 1.5 else ", a minute left"
+        print(f"\r{words}\x1b[K" if self.live else words, end="" if self.live else "\n",
+              file=sys.stderr, flush=True)
+
+    def close(self) -> None:
+        if self.live:
+            print("\r\x1b[K", end="", file=sys.stderr, flush=True)
+
+
+def _mended(runs: Sequence[Sequence[Any]]) -> list[str]:
+    """By day: which bars the exchange has in two forms, and which of the two is in the file."""
+
+    days: dict[str, dict[str, int]] = {}
+    for first, _, count, source in runs:
+        by = days.setdefault(_clock(first)[:10], {"interface": 0, "archive": 0})
+        by[source] += count
+    if not days:
+        return []
+    lines = [
+        f"On {len(days):,} day{'' if len(days) == 1 else 's'} the exchange's month files and its "
+        "answers of today differ. Of each bar the one with more volume is in the file:"
+    ]
+    for day, count in sorted(days.items())[:_PLACES]:
+        parts = [
+            f"{_bars(count[source])} from {words}"
+            for source, words in (("interface", "today's answers"), ("archive", "the month files"))
+            if count[source]
+        ]
+        lines.append(f"  {day}: {', '.join(parts)}")
+    if (more := len(days) - _PLACES) > 0:
+        lines.append(
+            f"  and {more:,} day{'' if more == 1 else 's'} more; --json lists them all"
+        )
+    return lines
+
+
+def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> list[str]:
+    """What lies in the file, what doesn't, and what one has to know of it."""
+
+    step = facts["sizes"][size]
+    holes = [gap for gap in result["gaps"] if gap["kind"] != "outside"]
+    outside = [gap for gap in result["gaps"] if gap["kind"] == "outside"]
+    lines = []
+    if outside:
+        count = sum(gap["count"] for gap in outside)
+        where = " and ".join(_span(gap["a"], gap["count"], step) for gap in outside)
+        lines.append(
+            f"{_bars(count)} lie{'s' if count == 1 else ''} outside of what the exchange has of "
+            f"this market: {where}."
+        )
+    if holes:
+        count = sum(gap["count"] for gap in holes)
+        why = (
+            "This exchange writes no bar where nobody has traded:" if facts["quiet"]
+            else "The exchange was asked twice and has none there:"
+        )
+        lines.append(
+            f"{_bars(count)} {'is' if count == 1 else 'are'} missing in {len(holes):,} "
+            f"place{'' if len(holes) == 1 else 's'}. {why}"
+        )
+        lines += [
+            f"  {_span(gap['a'], gap['count'], step)}, {_bars(gap['count'])}"
+            for gap in holes[:_PLACES]
+        ]
+        if len(holes) > _PLACES:
+            lines.append(f"  and {len(holes) - _PLACES:,} places more; --json lists them all")
+    if not outside and not holes:
+        lines.append("Nothing is missing.")
+    lines += _mended(result.get("mended", ()))
+    if runs := result.get("empty_runs"):
+        lines.append(
+            "A market that trades all the time stands still here, by the exchange's own bars:"
+        )
+        lines += [f"  {_span(a, count, step)}, {_bars(count)}" for a, count in runs[:_PLACES]]
+        if len(runs) > _PLACES:
+            lines.append(f"  and {len(runs) - _PLACES:,} places more; --json lists them all")
+        lines.append(
+            "Exchanges fill such a place later, if they have trades for it. Download recent days "
+            "once more tomorrow."
+        )
+    if result["volume_unit"] == "contracts":
+        lines.append("The volume counts contracts, not coins.")
+    return [*lines, *result["notes"]]
+
+
+def _market_facts(result: Mapping[str, Any]) -> dict[str, object]:
+    """The market file of a backtest. The steps come as the exchange writes them."""
+
+    market = result["market"]
+    facts: dict[str, object] = {
+        "ticker": market["tv"], "type": "crypto", "timezone": "UTC", "session": "24x7",
+        "currency": market["quote"], "basecurrency": market["base"],
+        "mintick": float(result["price_step"]),
+    }
+    if result["volume_unit"] == "base":
+        facts["mincontract"] = float(result["size_step"])
+    return facts
+
+
+def _refuse_file(path: Path, overwrite: bool) -> None:
+    if path.is_dir() or (path.exists() and not overwrite):
+        raise Refused(f"{path} is there already. Name another file, or add --overwrite.")
+
+
+def _write_market(path: Path, facts: Mapping[str, object], overwrite: bool) -> None:
+    """A file of this name that has come during the download stays, and no link is followed."""
+
+    text = json.dumps(facts, indent=2) + "\n"
+    if not overwrite:
+        with path.open("x", encoding="utf-8") as file:
+            file.write(text)
+        return
+    part = path.with_name(f"{path.name}.{token_hex(6)}.part")
+    with part.open("x", encoding="utf-8") as file:
+        file.write(text)
+    try:
+        os.replace(part, path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+def _why(error: Any, output: str) -> str:
+    """The compiled part's own sentence, without its key word in front."""
+
+    kind, _, words = str(error).partition(": ")
+    if error.code == "exists":
+        return f"{output} is there already. Name another file, or add --overwrite."
+    if kind == "conflict":
+        return f"another command has begun {output}: {words}. Name another file for this one."
+    return words if kind in ("lock", "io") else str(error)
+
+
+def _list_markets(core: Any, text: str) -> int:
+    venue, _, query = text.partition(":")
+    venue = venue.upper()
+    try:
+        found = core.markets(house(venue), query)
+    except KeyboardInterrupt:
+        print("stopped.", file=sys.stderr)
+        return 1
+    except core.FetchError as error:
+        print(f"error: {str(error).rstrip('.')}.", file=sys.stderr)
+        return int(error.exit_code)
+    for market in found[:_NAMES]:
+        if "fault" in market:
+            fault = market["fault"].rstrip(".")
+            print(f"{venue}:{market['tv']}  can't be downloaded: {fault}")
+            continue
+        print(
+            f"{venue}:{market['tv']}  {market['kind']}, price step {market['price_step']}, "
+            f"size step {market['size_step']}"
+        )
+    if len(found) > _NAMES:
+        print(f"and {len(found) - _NAMES:,} more; name more of it")
+    if not found:
+        print(f"{venue} has no market with {query} in its name", file=sys.stderr)
+    return 0 if found else 1
+
+
+def _download(core: Any, args: argparse.Namespace) -> int:
+    if args.market is None or args.size is None or args.start is None:
+        raise Refused(
+            "a market, a size and a first day are needed, such as "
+            "pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01"
+        )
+    venue, market = _named(args.market)
+    source = house(venue)
+    facts = source.describe()
+    size = _size(args.size, facts["sizes"], venue)
+    start, end = _whole_bars(args.start, args.end, facts, size)
+    if args.output is None:
+        days = "-".join(_clock(ms)[:10] for ms in (args.start, args.end) if ms is not None)
+        name = re.sub(r"[^A-Za-z0-9.]+", "-", market)
+        args.output = Path(f"{venue}-{name}-{size}-{days}.csv")
+    output = str(args.output)
+    if args.market_file is not None:
+        if args.market_file.absolute() == args.output.absolute():
+            raise Refused("the price file and the market file need two names")
+        _refuse_file(args.market_file, args.overwrite)
+    request = {
+        "market": f"{venue}:{market}", "size": size, "start_ms": start, "end_ms": end,
+        "output": output, "overwrite": args.overwrite,
+    }
+    progress = _Progress(start, _now() if end is None else end)
+    resume = (
+        f"What has come stays beside {output}. Start the same command again, and it goes on there."
+    )
+    try:
+        result = core.fetch(request, source, progress)
+    except KeyboardInterrupt:
+        progress.close()
+        print(f"stopped. {resume}", file=sys.stderr)
+        return 1
+    except core.FetchError as error:
+        progress.close()
+        words = _why(error, output).rstrip(".")
+        print(f"error: {words}." + (f" {resume}" if error.exit_code == 1 else ""), file=sys.stderr)
+        return int(error.exit_code)
+    progress.close()
+    problem = ""
+    if args.market_file is not None:
+        try:
+            _write_market(args.market_file, _market_facts(result), args.overwrite)
+        except OSError as error:
+            problem = (
+                f"error: {output} is ready, but {args.market_file} can't be written: "
+                f"{error.strerror or error}. The steps stand above."
+            )
+    if args.json:
+        print(json.dumps(result, separators=(",", ":")))
+        if problem:
+            print(problem, file=sys.stderr)
+        return 2 if problem else 0
+    name = f"{venue}:{result['market']['tv']}"
+    if result["bars"]:
+        span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
+        print(
+            f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
+            "beginning)."
+        )
+    else:
+        print(f"{output}: no bars of {size}, {name}.")
+    print("\n".join(_report(result, facts, size)))
+    if args.market_file is not None and not problem:
+        print(
+            f"{args.market_file} has the steps of this market for a backtest: "
+            f"--syminfo {args.market_file}"
+        )
+    else:
+        print(
+            f"Price step {result['price_step']}, size step {result['size_step']}. For a backtest "
+            "of this file say so with --syminfo; --market-file writes that file for you."
+        )
+    print(f"{venue}'s terms say what you may do with these prices: {result['terms']}")
+    print(f"sha256 {result['sha256']}")
+    if problem:
+        print(problem, file=sys.stderr)
+    return 2 if problem else 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run one download. 0: the file is there; 1: start it again; 2: used wrongly."""
+
+    args = build_parser().parse_args(argv)
+    try:
+        core = _compiled()
+        if args.markets is not None:
+            return _list_markets(core, args.markets)
+        return _download(core, args)
+    except (Refused, FetchError, ImportError) as error:
+        words = str(error).rstrip(".")
+        if isinstance(error, FetchError) and error.code == "market":
+            words += f". This version has {', '.join(houses())}"
+        print(f"error: {words}.", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

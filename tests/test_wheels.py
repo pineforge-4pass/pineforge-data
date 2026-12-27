@@ -77,7 +77,16 @@ def source_archive(**files: bytes) -> bytes:
 
 
 @pytest.fixture
-def folders(tmp_path: Path) -> tuple[Path, Path]:
+def selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "native/core/parts.txt"
+    path.parent.mkdir(parents=True)
+    path.write_text("fetch\nhost\n", encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def folders(tmp_path: Path, selection: Path) -> tuple[Path, Path]:
     """The two files that hatchling has built, and the compiled ones of each system."""
     dist, cores = tmp_path / "dist", tmp_path / "cores"
     dist.mkdir()
@@ -120,6 +129,42 @@ def test_five_wheels_join_the_two_files_and_leave_them_alone(folders) -> None:
         f"pineforge_data-{VERSION}-cp311-abi3-win_amd64.whl",
     }
     assert {name: after[name] for name in before} == before
+
+
+@pytest.mark.parametrize("parts", ["fetch\n", "check\n", "fetch\ncheck\n"])
+def test_five_libraries_without_the_program(folders, selection: Path, parts: str) -> None:
+    dist, cores = folders
+    selection.write_text(parts, encoding="utf-8")
+    for tag in wheels.CORES:
+        _, program = built(tag)
+        (cores / f"core-{tag}-3" / program).unlink()
+    wheels.pack(dist, cores)
+    plain = members(dist / f"pineforge_data-{VERSION}-{PLAIN}.whl")
+    for tag in wheels.CORES:
+        library, _ = built(tag)
+        made = members(dist / f"pineforge_data-{VERSION}-{tag}.whl")
+        assert set(made) - set(plain) == {
+            f"pineforge_data/{library}", f"{ABOUT}/licenses/THIRD-PARTY-LICENSES.txt",
+        }
+        assert made[f"pineforge_data/{library}"][0] == built(tag)[library]
+        assert not any(row[2] >> 16 & 0o111 for row in made.values())
+
+
+def test_a_program_cannot_select_itself(folders, selection: Path) -> None:
+    dist, cores = folders
+    selection.write_text("fetch\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"expected exactly _core\.abi3\.so for .*pineforge-host"):
+        wheels.pack(dist, cores)
+    assert len(list(dist.iterdir())) == 2
+
+
+@pytest.mark.parametrize("parts", ["", "fetch\nhost\nhost\n", "unknown\nhost\n", "fetch host\n"])
+def test_an_ambiguous_selection_stops_the_build(folders, selection: Path, parts: str) -> None:
+    dist, cores = folders
+    selection.write_text(parts, encoding="utf-8")
+    with pytest.raises(ValueError, match=r"parts\.txt"):
+        wheels.pack(dist, cores)
+    assert len(list(dist.iterdir())) == 2
 
 
 @pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
@@ -175,7 +220,7 @@ def test_the_same_cores_give_the_same_bytes(folders, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
-@pytest.mark.parametrize("fault", ["library", "program", "both", "extra", "another-attempt"])
+@pytest.mark.parametrize("fault", ["library", "program", "both", "extra"])
 def test_anything_but_the_two_compiled_files_is_refused(folders, tag: str, fault: str) -> None:
     dist, cores = folders
     folder = cores / f"core-{tag}-3"
@@ -186,10 +231,23 @@ def test_anything_but_the_two_compiled_files_is_refused(folders, tag: str, fault
         (folder / program).unlink()
     if fault == "extra":
         (folder / "notes.txt").write_bytes(b"what else lay there")
-    if fault == "another-attempt":
-        (cores / f"core-{tag}-4").mkdir()
-        (cores / f"core-{tag}-4" / program).write_bytes(b"the same from another run")
     with pytest.raises(ValueError, match=f"expected exactly {library} and {program} for {tag};"):
+        wheels.pack(dist, cores)
+    assert not list(dist.glob(f"*{tag}*"))
+
+
+@pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
+@pytest.mark.parametrize("split", [False, True], ids=["duplicate", "split"])
+def test_two_attempts_never_make_one_wheel(folders, tag: str, split: bool) -> None:
+    dist, cores = folders
+    another = cores / f"core-{tag}-4"
+    another.mkdir()
+    _, name = built(tag)
+    program = cores / f"core-{tag}-3" / name
+    (another / program.name).write_bytes(program.read_bytes())
+    if split:
+        program.unlink()
+    with pytest.raises(ValueError, match=tag):
         wheels.pack(dist, cores)
     assert not list(dist.glob(f"*{tag}*"))
 

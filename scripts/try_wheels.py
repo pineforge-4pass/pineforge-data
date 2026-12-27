@@ -94,14 +94,17 @@ def look(tag: str, version: str | None, tries: Path) -> None:
     listed = {path for path in files.values() if path.match("pineforge_data/_core*")}
     assert present == listed, f"left behind: {present - listed}, lost: {listed - present}"
     # Look for the program as a shell does: on the path, and with the right to start it.
-    program = shutil.which(PROGRAM, path=str(Path(sys.executable).parent))
+    command = Path(sys.executable).with_name(f"{PROGRAM}.exe" if WINDOWS else PROGRAM)
+    program = shutil.which(PROGRAM, path=str(command.parent))
     promised = any(path.stem == PROGRAM for path in files.values())
+    assert command.is_file() == promised, f"{command} disagrees with the wheel's list"
     assert (program is not None) == promised, f"{PROGRAM} on the path: {program}"
     print(f"{PACKAGE} {installed.version} {tags}: {len(files)} files on Python {sys.version}")
 
     if version is None:  # The version before this one: it may have had the plain wheel alone.
         assert tags in ([PLAIN], [tag]), tags
         return
+    assert "pineforge_data._core" not in sys.modules, "import pineforge_data loaded the core"
     assert installed.version == version, installed.version
     assert tags == [tag], f"pip took {tags}, not {tag}"
     if tag == PLAIN:
@@ -117,14 +120,18 @@ def look(tag: str, version: str | None, tries: Path) -> None:
         else:
             raise AssertionError("the plain wheel can't have a compiled part")
         return
-    assert program is not None
-    said = subprocess.run(
-        [program, "--version"], check=True, capture_output=True, text=True, timeout=60
-    ).stdout.strip()
-    print(f"{program} --version: {said}")
-    assert said == f"{PROGRAM} {version}", f"{PROGRAM} belongs to another version"
+    parts = (tries / "parts.txt").read_text(encoding="utf-8").splitlines()
+    host = "host" in parts
+    assert (program is not None) == host, f"{PROGRAM} for {parts}: {program}"
+    if program is not None:
+        said = subprocess.run(
+            [program, "--version"], check=True, capture_output=True, text=True, timeout=60
+        ).stdout.strip()
+        print(f"{program} --version: {said}")
+        assert said == f"{PROGRAM} {version}", f"{PROGRAM} belongs to another version"
     own = sorted(tries.glob("try_*.py"))
-    assert own, f"{tries} has nothing to try"
+    assert tries / "try_core.py" in own, f"{tries} has no library test"
+    assert (tries / "try_host.py" in own) == host, f"try_host.py must match {parts}"
     for script in own:
         runpy.run_path(str(script), run_name="__main__")
         print(f"{script.name} passed")
@@ -137,7 +144,7 @@ def main() -> None:
     parser.add_argument("--dist", type=Path, help="the folder with the finished files")
     parser.add_argument("--tag", help=f"what pip has to take here, for example {PLAIN}")
     parser.add_argument(
-        "--tries", type=Path, required=True, help="the folder whose try_*.py know the compiled part"
+        "--tries", type=Path, required=True, help="the folder with parts.txt and its try_*.py"
     )
     parser.add_argument("--installed", help=argparse.SUPPRESS)
     parser.add_argument("--version", help=argparse.SUPPRESS)

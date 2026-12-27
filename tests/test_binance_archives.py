@@ -1,0 +1,161 @@
+"""Public archive questions, their exact alternative ranges and refusal boundaries."""
+
+import hashlib
+from datetime import UTC, datetime
+from io import BytesIO
+from itertools import pairwise
+from urllib.parse import parse_qs, urlsplit
+from zipfile import ZipFile
+
+import pytest
+
+from pineforge_data.fetch import FetchError, binance, house
+from pineforge_data.fetch._types import Market, Page
+
+MINUTE = 60_000
+DAY = 1440 * MINUTE
+BINANCE = house("BINANCE")
+
+
+def utc(day):
+    return int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp()) * 1000
+
+
+def pair(kind):
+    return {
+        "id": "CLOUDUSDT", "tv": "CLOUDUSDT" + (".P" if kind == "perpetual" else ""),
+        "kind": kind, "base": "CLOUD", "quote": "USDT", "price_step": "0.01",
+        "size_step": "1", "volume_unit": "base", "first_ms": None, "end_ms": None,
+    }
+
+
+@pytest.mark.parametrize(("kind", "path"), [("spot", "spot"), ("perpetual", "futures/um")])
+def test_archive_across_year_with_exact_rest_fallback_and_recheck(kind, path):
+    first, middle, last = map(utc, ["2024-12-31", "2025-01-01", "2025-02-01"])
+    root = f"https://data.binance.vision/data/{path}"
+    market = pair(kind)
+    questions = list(BINANCE.questions(market, "1m", first, last + MINUTE, False))
+    assert questions[:-2] == list(BINANCE.questions(market, "1m", first, middle, True))
+    month, tail = questions[-2:]
+    assert (month["a"], month["b"], tail["a"], tail["b"]) == (middle, last, last, last + MINUTE)
+    assert month["url"] == root + "/monthly/klines/CLOUDUSDT/1m/CLOUDUSDT-1m-2025-01.zip"
+    assert "checksum_url" not in tail and BINANCE.layout(tail)["format"] == "json"
+    assert month["checksum_url"] == month["url"] + ".CHECKSUM"
+    assert BINANCE.layout(month) == {
+        "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
+        "unit": "auto", "skip": "auto", "width": 12,
+    }
+    left, right = month["a"], month["b"]
+    wire = list(BINANCE.questions(market, "1m", left, right, True))
+    assert wire == month["fallback"]
+    for part in wire:
+        assert part["a"] == left and "checksum_url" not in part
+        assert BINANCE.layout(part)["width"] == 12
+        query = parse_qs(urlsplit(part["url"]).query)
+        assert int(query["startTime"][0]) == left
+        assert int(query["endTime"][0]) == part["b"] - 1
+        assert 0 < part["b"] - left <= 1000 * MINUTE
+        left = part["b"]
+    assert left == right
+    assert list(BINANCE.questions(market, "1m", middle, last + MINUTE, False)) == [month, tail]
+
+
+def test_leap_month_restart_midday_and_short_gap_use_only_requested_bars():
+    market = pair("spot")
+    start, stop = utc("2024-02-01"), utc("2024-03-01")
+    month, = BINANCE.questions(market, "1h", start, stop, False)
+    assert month["url"].endswith("/CLOUDUSDT-1h-2024-02.zip")
+    edge = stop - DAY
+    split = edge - 3_600_000
+    initial, = BINANCE.questions(market, "1h", split, stop, False)
+    assert (initial["a"], initial["b"], BINANCE.layout(initial)["format"]) == (split, stop, "json")
+    retry, = BINANCE.questions(market, "1h", edge, stop, True)
+    assert (retry["a"], retry["b"]) == (edge, stop)
+    assert "fallback" not in retry
+
+
+def test_only_an_absent_zip_may_select_another_download():
+    start = utc("2025-04-01")
+    archive, = BINANCE.questions(pair("spot"), "1d", start, utc("2025-05-01"), False)
+    assert BINANCE.classify(archive, 404, {}, b"No such key")["kind"] == "missing"
+    assert BINANCE.classify(archive, 503, {}, b"Unavailable")["kind"] == "retry"
+    assert BINANCE.classify(archive, 451, {}, b"Location restricted")["kind"] == "region"
+    assert BINANCE.classify(archive, 200, {}, b"<html>error</html>")["kind"] == "format"
+    assert BINANCE.classify(archive, 429, {"retry-after": "500"}, b"")["seconds"] == 500
+    checksum = {**archive, "url": archive["checksum_url"]}
+    assert BINANCE.classify(checksum, 404, {}, b"missing")["kind"] == "format"
+    assert BINANCE.classify(checksum, 200, {}, b"garbled")["kind"] == "format"
+    with pytest.raises(FetchError):
+        BINANCE.layout({**archive, "url": archive["url"].replace("CLOUD", "RAIN")})
+
+
+def test_archive_and_checksum_envelopes_are_bound_to_the_calendar_month():
+    left, right = utc("2025-05-01"), utc("2025-06-01")
+    archive, = BINANCE.questions(pair("spot"), "1m", left, right, False)
+    name = archive["url"].rsplit("/", 1)[1]
+    stream = BytesIO()
+    with ZipFile(stream, "w") as bundle:
+        bundle.writestr(name.replace(".zip", ".csv"), f"{left * 1000},1,3,1,2,5\n")
+    data = stream.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    body = f"{digest}  {name}\n".encode()
+    checksum = {**archive, "url": archive["checksum_url"]}
+    assert BINANCE.classify(archive, 200, {}, data)["kind"] == "ok"
+    assert BINANCE.classify(checksum, 200, {}, body)["kind"] == "ok"
+    wrong_name = body.replace(b"05.zip", b"04.zip")
+    assert BINANCE.classify(checksum, 200, {}, wrong_name)["kind"] == "format"
+    for question, content in ((archive, data), (checksum, body)):
+        short = {**question, "b": right - DAY}
+        assert BINANCE.classify(short, 200, {}, content)["kind"] == "format"
+
+
+def test_seconds_use_complete_utc_days_and_direct_requests_at_both_ends():
+    market = pair("spot")
+    start, stop = utc("2024-12-31"), utc("2025-01-02")
+    before, first, second, after = BINANCE.questions(
+        market, "1s", start - 1000, stop + 1000, False
+    )
+    assert [before] == list(BINANCE.questions(market, "1s", start - 1000, start, True))
+    assert [after] == list(BINANCE.questions(market, "1s", stop, stop + 1000, True))
+    for item, day, left in [(first, "2024-12-31", start), (second, "2025-01-01", start + DAY)]:
+        name = f"CLOUDUSDT-1s-{day}.zip"
+        url = "https://data.binance.vision/data/spot/daily/klines/CLOUDUSDT/1s/" + name
+        assert (item["a"], item["b"], item["url"]) == (left, left + DAY, url)
+        assert item["checksum_url"] == url + ".CHECKSUM"
+        assert BINANCE.layout(item)["format"] == "zip_csv"
+        assert BINANCE.classify(item, 404, {}, b"")["kind"] == "missing"
+        checksum = {**item, "url": item["checksum_url"]}
+        assert BINANCE.classify(checksum, 404, {}, b"")["kind"] == "format"
+        data = BytesIO()
+        with ZipFile(data, "w") as bundle:
+            bundle.writestr(name.replace(".zip", ".csv"), f"{left},1,2,1,2,3,4,5,6,7,8,9\n")
+        content = data.getvalue()
+        digest = hashlib.sha256(content).hexdigest()
+        assert BINANCE.classify(item, 200, {}, content)["kind"] == "ok"
+        body = f"{digest}  {name}\n".encode()
+        assert BINANCE.classify(checksum, 200, {}, body)["kind"] == "ok"
+        wire = item["fallback"]
+        assert len(wire) == 87
+        assert wire == list(BINANCE.questions(market, "1s", left, left + DAY, True))
+        assert wire[0]["a"] == left and wire[-1]["b"] == left + DAY
+        assert all(p["b"] == q["a"] for p, q in pairwise(wire))
+        assert all("fallback" not in p and "interval=1s" in p["url"] for p in wire)
+
+
+@pytest.mark.parametrize(("period", "size", "date", "end"), [
+    ("monthly", "1s", "2024-12", "2025-01-01"),
+    ("daily", "1m", "2024-12-01", "2024-12-02"),
+    ("daily", "1s", "2024-12-02", "2024-12-02"),
+    ("daily", "1s", "2024-12-01", "2024-12-03"),
+])
+def test_archive_period_date_and_range_must_agree(period, size, date, end):
+    url = f"https://data.binance.vision/data/spot/{period}/klines/CLOUDUSDT/{size}/"
+    url += f"CLOUDUSDT-{size}-{date}.zip"
+    a, b = utc("2024-12-01"), utc(end)
+    market = Market("CLOUDUSDT", "CLOUDUSDT", "CLOUD", "USDT", "spot")
+    with pytest.raises(FetchError):
+        binance.tag(market, Page(url, a, b, url + ".CHECKSUM"))
+    item = dict(url=url, checksum_url=url + ".CHECKSUM", a=a, b=b, tag="archive:spot:CLOUDUSDT")
+    with pytest.raises(FetchError):
+        BINANCE.layout(item)
+    assert BINANCE.classify(item, 404, {}, b"")["kind"] == "format"

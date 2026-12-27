@@ -22,6 +22,7 @@ exchange / CSV / database
 | Goal | Guide |
 |---|---|
 | Install the package and run a first backtest | [Getting started](getting-started.md) |
+| Download years of candles from an exchange | [Download candles](fetch.md) |
 | Check a price file before a backtest | [Check a price file](price-check.md) |
 | Understand instruments, contracts, bars, trades, and macro vintages | [Data model](data-model.md) |
 | Choose a provider and open its API guide | [Provider catalog](providers.md) |
@@ -34,7 +35,8 @@ exchange / CSV / database
 
 ## Package boundaries
 
-- `pineforge-data` is Python-only and owns external data integration.
+- `pineforge-data` owns external data integration. Its wheels for Linux, macOS and
+  Windows carry a compiled downloader; everything else in it is Python.
 - `pineforge-release` owns Pine transpilation, C++ compilation, and the engine
   runtime image.
 - `pineforge-engine` receives normalized arrays and must not depend on provider

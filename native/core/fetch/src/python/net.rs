@@ -1,0 +1,285 @@
+use super::failure;
+use crate::clock::Clock;
+use crate::pace::{cooldown, retry_ms, Pace};
+use pyo3::prelude::*;
+use pyo3::types::PyBytes;
+use reqwest::blocking::Client;
+use reqwest::{redirect, Url};
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io::Read;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, Instant, SystemTime};
+
+pub(super) struct Reply {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn date(&self) -> Result<Option<i64>, String> {
+        self.headers.get("date").map(|text| {
+            httpdate::parse_http_date(text).ok()
+                .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                .and_then(|d| i64::try_from(d.as_millis()).ok())
+                .ok_or_else(|| "Invalid response Date".into())
+        }).transpose()
+    }
+}
+
+pub(super) struct Queue {
+    client: Client,
+    venue: String,
+    hosts: Vec<String>,
+    clock: Instant,
+    pace: Pace,
+    pub requests: u64,
+    pub first_clock: Option<Clock>,
+}
+
+fn public_url(url: &str, hosts: &[String]) -> Option<Url> {
+    let target = Url::parse(url).ok()?;
+    let host = target.domain()?;
+    (target.scheme() == "https"
+        && target.username().is_empty()
+        && target.password().is_none()
+        && target.port().is_none()
+        && target.fragment().is_none()
+        && hosts.iter().any(|h| host.eq_ignore_ascii_case(h)))
+    .then_some(target)
+}
+
+enum Problem {
+    Retry(String, Option<u64>),
+    Invalid(String),
+    Trust,
+    TooLarge,
+}
+
+const TRUST: &str = "Cannot verify the HTTPS certificate. Install or update ca-certificates and check SSL_CERT_FILE.";
+
+fn transport_error(error: reqwest::Error) -> Problem {
+    // reqwest deliberately omits the underlying TLS cause from Display.
+    let mut cause = error.source();
+    while let Some(inner) = cause {
+        let text = inner.to_string();
+        if text.contains("UnknownIssuer") || text.contains("zero valid certificates") {
+            return Problem::Trust;
+        }
+        cause = inner.source();
+    }
+    Problem::Retry(error.without_url().to_string(), None)
+}
+
+fn retry_after(headers: &BTreeMap<String, String>) -> Result<Option<u64>, Problem> {
+    let Some(value) = headers.get("retry-after") else { return Ok(None) };
+    let now = headers.get("date").and_then(|date| httpdate::parse_http_date(date).ok())
+        .unwrap_or_else(SystemTime::now);
+    delay(value, now).map(Some).ok_or_else(|| Problem::Invalid("Invalid Retry-After".into()))
+}
+
+fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Reply, Problem> {
+    const LIMIT: usize = 64 * 1024 * 1024;
+    let mut response = client.get(target).send().map_err(transport_error)?;
+    let status = response.status().as_u16();
+    let mut headers = BTreeMap::new();
+    for (name, value) in response.headers() {
+        if let Ok(text) = value.to_str() {
+            let prior = headers.insert(name.to_string(), text.to_owned());
+            if prior.is_some() && matches!(name.as_str(), "date" | "retry-after") {
+                return Err(Problem::Invalid(format!("ambiguous {name} header")));
+            }
+        } else if matches!(name.as_str(), "date" | "retry-after") {
+            return Err(Problem::Invalid(format!("invalid {name} header")));
+        }
+    }
+    if response.content_length().is_some_and(|n| n > LIMIT as u64) {
+        return Err(Problem::TooLarge);
+    }
+    let mut body = Vec::new();
+    let mut buf = [0; 32 * 1024];
+    loop {
+        if cancel.try_recv() != Err(mpsc::TryRecvError::Empty) {
+            return Err(Problem::Invalid("Download interrupted".into()));
+        }
+        // The blocking client applies its timeout to each Read. A slow but
+        // moving response therefore has no fixed deadline for the whole body.
+        match response.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) if body.len() + n > LIMIT => return Err(Problem::TooLarge),
+            Ok(n) => body.extend_from_slice(&buf[..n]),
+            Err(e) => return Err(Problem::Retry(e.to_string(), retry_after(&headers)?)),
+        }
+    }
+    Ok(Reply { status, headers, body })
+}
+
+// Only the caller touches Python, the writer or the retry queue. Dropping
+// `alive` cancels a read at its next chunk; an idle socket has a finite timeout.
+fn interruptible(py: Python<'_>, client: Client, url: Url) -> PyResult<Result<Reply, Problem>> {
+    let (alive, cancel) = mpsc::channel();
+    let (sender, mut receiver) = mpsc::sync_channel(1);
+    std::thread::Builder::new().spawn(move || {
+        let _ = sender.send(get(&client, url, &cancel));
+    }).map_err(|e| failure(py, "io", &e.to_string(), None))?;
+    loop {
+        let rx = &mut receiver;
+        let result = py.detach(move || rx.recv_timeout(Duration::from_millis(75)));
+        py.check_signals()?;
+        match result {
+            Ok(reply) => {
+                drop(alive);
+                return Ok(reply);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(failure(py, "io", "The download worker stopped", None));
+            }
+        }
+    }
+}
+
+fn delay(value: &str, now: SystemTime) -> Option<u64> {
+    let value = value.trim();
+    if value.bytes().all(|b| b.is_ascii_digit()) {
+        return value.parse::<u64>().ok()?.checked_mul(1000);
+    }
+    let at = httpdate::parse_http_date(value).ok()?;
+    u64::try_from(at.duration_since(now).unwrap_or_default().as_millis()).ok()
+}
+
+impl Queue {
+    pub fn new(facts: &Bound<'_, PyAny>) -> PyResult<Self> {
+        let py = facts.py();
+        let hosts = facts.get_item("hosts")?.extract::<Vec<String>>()?;
+        let pace = Pace::new(facts.get_item("per_minute")?.extract()?)
+            .map_err(|why| failure(py, "format", &why, None))?;
+        if hosts.is_empty() || facts.get_item("concurrency")?.extract::<u32>()? == 0 {
+            return Err(failure(py, "format", "Missing hosts or concurrency", None));
+        }
+        let venue = facts.get_item("name").and_then(|v| v.extract::<String>())
+            .unwrap_or_else(|_| "The exchange".to_string());
+        let client = py.detach(|| Client::builder()
+            .https_only(true)
+            .redirect(redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .user_agent("PineForge-data")
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()).map_err(|e| match transport_error(e) {
+                Problem::Trust => failure(py, "io", TRUST, None),
+                _ => failure(py, "io", "Could not start the HTTPS client", None),
+            })?;
+        Ok(Self { client, venue, hosts, clock: Instant::now(), pace, requests: 0, first_clock: None })
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
+    pub fn ask(
+        &mut self,
+        house: &Bound<'_, PyAny>,
+        question: &Bound<'_, PyAny>,
+    ) -> PyResult<Reply> {
+        let py = house.py();
+        let url: String = question.get_item("url")?.extract()?;
+        let target = public_url(&url, &self.hosts)
+            .ok_or_else(|| failure(py, "format", "URL outside the public HTTPS hosts", None))?;
+        let bound = |key| question.get_item(key).ok()?.extract::<i64>().ok();
+        let range = bound("a").zip(bound("b"));
+        let retry_error = |msg: String| failure(py, "retry", &msg, range);
+        let mut attempt = 0;
+        let mut throttles = 0;
+        loop {
+            let slot = self.pace.reserve(self.now()).map_err(retry_error)?;
+            while let Some(left) = slot.checked_sub(self.now()).filter(|&n| n > 0) {
+                py.detach(|| std::thread::sleep(Duration::from_millis(left.min(100))));
+                py.check_signals()?;
+            }
+            py.check_signals()?;
+            self.requests += 1;
+            let reply = interruptible(py, self.client.clone(), target.clone())?;
+            self.pace.completed(self.now()).map_err(retry_error)?;
+            let (why, instructed) = match reply {
+                Err(Problem::Retry(message, wait)) => {
+                    throttles = 0;
+                    (message, wait)
+                }
+                Err(Problem::Invalid(message)) => return Err(failure(py, "format", &message, range)),
+                Err(Problem::Trust) => return Err(failure(py, "io", TRUST, range)),
+                Err(Problem::TooLarge) => return Err(failure(py, "format", &format!(
+                    "{} sent more than 64 MiB for one question", self.venue
+                ), range)),
+                Ok(reply) => {
+                    let received = SystemTime::now();
+                    let decision = house.call_method1("classify", (
+                        question, reply.status, &reply.headers, PyBytes::new(py, &reply.body),
+                    ))?;
+                    let kind: String = decision.get_item("kind")?.extract()?;
+                    if kind == "ok" {
+                        if reply.status == 200 {
+                            if self.first_clock.is_none() {
+                                let local = received.duration_since(SystemTime::UNIX_EPOCH).ok()
+                                    .and_then(|d| i64::try_from(d.as_millis()).ok())
+                                    .ok_or_else(|| failure(py, "option", "Invalid clock", None))?;
+                                let date = reply.date().map_err(|e| failure(py, "format", &e, range))?;
+                                self.first_clock = Some(Clock::new(local, date));
+                            }
+                            return Ok(reply);
+                        }
+                        return Err(failure(py, "format", "Unexpected HTTP status for data", range));
+                    }
+                    let why: String = decision.get_item("message")?.extract()?;
+                    if !matches!(kind.as_str(), "wait" | "retry") {
+                        return Err(failure(py, &kind, &why, range));
+                    }
+                    let server = retry_after(&reply.headers)
+                        .map_err(|_| retry_error("Invalid Retry-After".into()))?;
+                    let adapter = if decision.contains("seconds")? {
+                        let ms = decision.get_item("seconds")?.extract::<u64>().ok()
+                            .and_then(|s| s.checked_mul(1000));
+                        Some(ms.ok_or_else(|| retry_error("Invalid retry duration".into()))?)
+                    } else {
+                        None
+                    };
+                    let wait = if kind == "wait" {
+                        let value = cooldown(server, adapter, throttles);
+                        throttles += 1;
+                        value
+                    } else {
+                        throttles = 0;
+                        server.max(adapter)
+                    };
+                    (why, wait)
+                }
+            };
+            if let Some(ms) = instructed.filter(|ms| *ms > 300_000 || (attempt >= 3 && *ms > 0)) {
+                let at = SystemTime::now().checked_add(Duration::from_secs(ms.div_ceil(1000) + 1))
+                    .filter(|at| at.duration_since(SystemTime::UNIX_EPOCH)
+                        .is_ok_and(|d| d.as_secs() < 253_402_300_800))
+                    .ok_or_else(|| retry_error("Retry time is outside the calendar".into()))?;
+                let utc = httpdate::fmt_http_date(at).replace("GMT", "UTC");
+                let error = retry_error(format!("{why}: wait until {utc}"));
+                let deadline = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+                error.value(py).getattr("details")?.set_item("retry_at_ms", deadline * 1000)?;
+                return Err(error);
+            }
+            let wait = retry_ms(attempt, instructed).map_err(|e| retry_error(format!("{why}: {e}")))?;
+            if instructed.is_some() {
+                let seconds = wait.div_ceil(1000);
+                let unit = if seconds == 1 { "second" } else { "seconds" };
+                let notice = format!("{} asked us to wait. Retrying in {seconds} {unit}.\n",
+                                     self.venue);
+                let stderr = py.import("sys")?.getattr("stderr")?;
+                if !stderr.is_none() {
+                    stderr.call_method1("write", (notice,))?;
+                    stderr.call_method0("flush")?;
+                }
+            }
+            self.pace.defer(self.now(), wait).map_err(retry_error)?;
+            attempt += 1;
+        }
+    }
+}

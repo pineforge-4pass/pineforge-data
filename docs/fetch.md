@@ -174,7 +174,8 @@ and whether you may pass them on.**
 
 - **Markets:** spot, such as `BYBIT:BTCUSDT`, and the perpetuals against USDT and USDC, such as
   `BYBIT:BTCUSDT.P`.
-- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d` and `1w`.
+- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
+  [Longer bars](#bars-longer-than-a-day) are made of days.
 - **The volume** counts coins.
 
 ## OKX

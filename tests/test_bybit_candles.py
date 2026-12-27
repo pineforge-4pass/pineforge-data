@@ -45,12 +45,11 @@ def test_empty_page_is_not_a_logical_failure():
 
 @pytest.mark.parametrize(("size", "interval", "step"), [
     ("3m", "3", 180_000), ("2h", "120", 7_200_000), ("12h", "720", 43_200_000),
-    ("1d", "D", 86_400_000), ("1w", "W", 604_800_000),
+    ("1d", "D", 86_400_000),
 ])
 def test_native_sizes_and_alternate_symbol(size, interval, step):
-    start = 345_600_000 if size == "1w" else 0  # Monday, 5 January 1970.
     market = Market("DYEUSDC", "DYEUSDC", "DYE", "USDC", "spot")
-    page, = bybit.pages(market, size, start, start + 1000 * step)
+    page, = bybit.pages(market, size, 0, 1000 * step)
     params = parse_qs(urlsplit(page.url).query)
     assert (params["symbol"], params["interval"], params["limit"]) == (
         ["DYEUSDC"], [interval], ["1000"],
@@ -60,6 +59,7 @@ def test_native_sizes_and_alternate_symbol(size, interval, step):
 
 @pytest.mark.parametrize(("size", "start", "end"), [
     ("8h", 0, 28_800_000), ("1M", 0, 2_678_400_000), ("1m", 0, 0),
+    ("1w", 345_600_000, 950_400_000),  # A whole week from Monday, 5 January 1970.
     ("1m", 2 * MINUTE, MINUTE), ("1m", 1, MINUTE + 1), ("1m", 0, MINUTE - 1),
 ])
 def test_unplannable_range(size, start, end):
@@ -402,9 +402,7 @@ def test_paginated_linear_listing_preserves_cursor_and_coin_identity():
         bybit.markets(linear, reply("linear", [item | {"settleCoin": "USDT"}], nextPageCursor=""))
 
 
-def test_wrong_weekday_and_changed_question_cannot_shift_bars():
-    with pytest.raises(FetchError):
-        list(bybit.pages(SPOT, "1w", 0, 7 * 24 * 60 * MINUTE))
+def test_changed_question_cannot_shift_bars():
     page, = bybit.pages(PERP, "6h", 0, 360 * MINUTE)
     question = dict(url=page.url, a=0, b=page.stop_ms, tag=bybit.tag(PERP, page))
     assert parse_qs(urlsplit(page.url).query)["interval"] == ["360"]

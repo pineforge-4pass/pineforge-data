@@ -29,9 +29,9 @@ _MINUTES = {
     "1m": 1, "3m": 3, "5m": 5, "15m": 15, "30m": 30,
     "1h": 60, "2h": 120, "4h": 240, "6h": 360, "12h": 720,
 }
-_INTERVALS = {size: str(n) for size, n in _MINUTES.items()} | {"1d": "D", "1w": "W"}
-SIZES = {size: n * 60_000 for size, n in _MINUTES.items()} | {"1d": 86_400_000, "1w": 604_800_000}
-ANCHOR_MS = {"1w": 4 * SIZES["1d"]}  # Monday, 1970-01-05 UTC.
+# Nothing longer than a day, as at the other exchanges: a week is made of its days.
+_INTERVALS = {size: str(n) for size, n in _MINUTES.items()} | {"1d": "D"}
+SIZES = {size: n * 60_000 for size, n in _MINUTES.items()} | {"1d": 86_400_000}
 _KINDS = {"spot": "spot", "linear": "perpetual"}
 
 
@@ -60,14 +60,13 @@ def _category(market: Market) -> str:
 
 def _step(size: str, start: int, stop: int) -> int:
     step = SIZES.get(size)
-    anchor = ANCHOR_MS.get(size, 0)
     if (
         not step
         or type(start) is not int
         or type(stop) is not int
         or not 0 <= start < stop
-        or (start - anchor) % step
-        or (stop - anchor) % step
+        or start % step
+        or stop % step
     ):
         raise FetchError("form", "Expected whole bars of a supported Bybit interval.")
     return step

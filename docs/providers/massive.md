@@ -87,9 +87,10 @@ Your key lies in your own `request` function, in memory, and nowhere else. The r
 it, keep it in a file or put it into an error.
 
 Send the key in the header `Authorization`, never in an address: addresses end up in logs. Don't print the text of a
-failed answer, because it can quote the key. And don't follow a redirect: Python does that by itself and takes the key
-along. These functions keep to all three. `send` asks one question and returns the status, the headers with their names
-in small letters, and the answer as bytes. A function of your own that does the same can take its place.
+failed answer, because it can quote the key. And don't follow a redirect: Python's `urllib` does that by itself and
+takes the key along. These functions keep to all three. `send` asks one question and returns the status, the headers
+with their names in small letters, and the answer as bytes. A function of your own that does the same can take its
+place.
 
 ```python
 import asyncio
@@ -143,7 +144,7 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 
 ## What you can ask for
 
-Lines with `await` belong into an `async` function of yours. To try them by hand, start `python -m asyncio`: there they
+Lines with `await` belong in an `async` function of yours. To try them by hand, start `python -m asyncio`: there they
 work as they stand.
 
 | | shares | coins |
@@ -169,7 +170,8 @@ at five a minute. An answer in several pages takes extra questions. Let all your
 
 ## The same file, every day
 
-This program loads every bar since a first day into a file. Start it again on another day, and it adds what is new:
+This program loads every bar since a first day into a file. Start it again on another day, and it adds what is new. It
+is for bars of up to a day, not for `1w` and `1M`.
 
 ```python
 import asyncio
@@ -260,8 +262,8 @@ What the program takes care of, for one that you write yourself:
 
 ## Is something missing?
 
-`facts["warning"]` has a sentence on it if a month has a pause that is too long, and otherwise nothing. To check the
-minute bars from the example, continue with:
+`facts["warning"]` has a sentence if a month has a pause that is too long, and is empty otherwise. To check the minute
+bars from the example, continue with:
 
 ```python
 from pineforge_data.coverage import month_coverage

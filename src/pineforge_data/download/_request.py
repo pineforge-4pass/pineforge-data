@@ -11,20 +11,20 @@ Reply = tuple[int, dict[str, str], bytes]
 Request = Callable[[str, str, dict[str, str], bytes | None], Awaitable[Reply]]
 
 _MESSAGES = {
-    "key": "The key wasn't accepted. Look for a missing sign or a blank in it, or whether it "
-           "has expired.",
+    "key": "The key wasn't accepted. Check it for a missing character or a blank, and whether "
+           "it has expired.",
     "plan": "Your plan doesn't have these data. Its page says which markets and days it covers.",
     "delayed": "The bars you asked for are too new: late trades can still change them. "
                "Ask for a longer range, or again later.",
     "invalid_request": "Check the market, the bar size and the times. A range lies in one month "
-                       "(UTC), begins and ends with a whole bar, and one of its bars has to be "
-                       "over.",
+                       "(UTC), begins and ends with a whole bar, and at least one of its bars "
+                       "has to be over.",
     "unknown_market": "This market is not in the list of tradeable markets.",
     "ambiguous_market": "More than one pair matches. Specify both currencies, separated by /.",
     "rate_limit": "Too many questions for now: wait before you ask again. wait_until_ms has the "
                   "moment.",
-    "unavailable": "No answer that can be used: the source has a fault, or your own function "
-                   "that asks it. No month was saved.",
+    "unavailable": "No usable answer came: the fault lies with the source, or with your own "
+                   "function that asks it. No month was saved.",
     "bad_response": "The answer was cut off or has another form than expected. Ask once more.",
     "quality": "The bars do not match the requested times or price rules.",
 }

@@ -1,9 +1,8 @@
-"""The standing alarm of failed runs that no release event names: when it speaks, and what closes it."""
+"""The standing alarm of failed runs without a release event: when it speaks, what closes it."""
 
 import copy
 
 import pytest
-
 from release_chain import automation, reporting
 
 REPO = "pineforge-4pass/pineforge-data"

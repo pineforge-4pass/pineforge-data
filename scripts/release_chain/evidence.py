@@ -54,6 +54,7 @@ TESTS = {
         "test_report_structures_match_the_release_header",
         "test_in_process_runner_matches_the_release_harness",
         "test_server_handles_concurrent_requests_and_reuses_compile_cache",
+        "test_ctrl_c_ends_a_real_run_with_its_container",
     },
     "database": {
         "test_made_up_rows_are_well_formed_minutes",

@@ -51,7 +51,7 @@ fn public_url(url: &str, hosts: &[String]) -> Option<Url> {
 }
 
 enum Problem {
-    Retry(String, Option<u64>),
+    Retry(String, Option<u64>, SystemTime),
     Invalid(String),
     Trust,
     TooLarge,
@@ -69,14 +69,16 @@ fn transport_error(error: reqwest::Error) -> Problem {
         }
         cause = inner.source();
     }
-    Problem::Retry(error.without_url().to_string(), None)
+    Problem::Retry(error.without_url().to_string(), None, SystemTime::now())
 }
 
-fn retry_after(headers: &BTreeMap<String, String>) -> Result<Option<u64>, Problem> {
-    let Some(value) = headers.get("retry-after") else { return Ok(None) };
+fn retry_after(headers: &BTreeMap<String, String>) -> Result<(Option<u64>, SystemTime), Problem> {
     let now = headers.get("date").and_then(|date| httpdate::parse_http_date(date).ok())
         .unwrap_or_else(SystemTime::now);
-    delay(value, now).map(Some).ok_or_else(|| Problem::Invalid("Invalid Retry-After".into()))
+    let wait = headers.get("retry-after").map(|value| {
+        delay(value, now).ok_or_else(|| Problem::Invalid("Invalid Retry-After".into()))
+    }).transpose()?;
+    Ok((wait, now))
 }
 
 fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Reply, Problem> {
@@ -109,7 +111,10 @@ fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Repl
             Ok(0) => break,
             Ok(n) if body.len() + n > LIMIT => return Err(Problem::TooLarge),
             Ok(n) => body.extend_from_slice(&buf[..n]),
-            Err(e) => return Err(Problem::Retry(e.to_string(), retry_after(&headers)?)),
+            Err(e) => {
+                let (wait, now) = retry_after(&headers)?;
+                return Err(Problem::Retry(e.to_string(), wait, now));
+            }
         }
     }
     Ok(Reply { status, headers, body })
@@ -202,10 +207,10 @@ impl Queue {
             self.requests += 1;
             let reply = interruptible(py, self.client.clone(), target.clone())?;
             self.pace.completed(self.now()).map_err(retry_error)?;
-            let (why, instructed) = match reply {
-                Err(Problem::Retry(message, wait)) => {
+            let (why, instructed, reference) = match reply {
+                Err(Problem::Retry(message, wait, reference)) => {
                     throttles = 0;
-                    (message, wait)
+                    (message, wait, reference)
                 }
                 Err(Problem::Invalid(message)) => return Err(failure(py, "format", &message, range)),
                 Err(Problem::Trust) => return Err(failure(py, "io", TRUST, range)),
@@ -235,7 +240,7 @@ impl Queue {
                     if !matches!(kind.as_str(), "wait" | "retry") {
                         return Err(failure(py, &kind, &why, range));
                     }
-                    let server = retry_after(&reply.headers)
+                    let (server, reference) = retry_after(&reply.headers)
                         .map_err(|_| retry_error("Invalid Retry-After".into()))?;
                     let adapter = if decision.contains("seconds")? {
                         let ms = decision.get_item("seconds")?.extract::<u64>().ok()
@@ -252,17 +257,20 @@ impl Queue {
                         throttles = 0;
                         server.max(adapter)
                     };
-                    (why, wait)
+                    (why, wait, reference)
                 }
             };
             if let Some(ms) = instructed.filter(|ms| *ms > 300_000 || (attempt >= 3 && *ms > 0)) {
-                let at = SystemTime::now().checked_add(Duration::from_secs(ms.div_ceil(1000) + 1))
-                    .filter(|at| at.duration_since(SystemTime::UNIX_EPOCH)
-                        .is_ok_and(|d| d.as_secs() < 253_402_300_800))
+                // Keep the wait and its UTC deadline on the same clock, even
+                // when the server sent only headers and an incomplete body.
+                let deadline = reference.checked_add(Duration::from_millis(ms))
+                    .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() + u64::from(d.subsec_nanos() != 0))
+                    .filter(|&s| s < 253_402_300_800)
                     .ok_or_else(|| retry_error("Retry time is outside the calendar".into()))?;
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(deadline);
                 let utc = httpdate::fmt_http_date(at).replace("GMT", "UTC");
                 let error = retry_error(format!("{why}: wait until {utc}"));
-                let deadline = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
                 error.value(py).getattr("details")?.set_item("retry_at_ms", deadline * 1000)?;
                 return Err(error);
             }

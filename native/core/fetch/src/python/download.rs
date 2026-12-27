@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
 
+// Version 4 changes the winner when the sources agree only on volume.
+const ARCHIVE_POLICY: u32 = 4;
+
 fn json_of(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     let py = obj.py();
     let text: String = py.import("json")?.call_method1("dumps", (obj,))?.extract()?;
@@ -384,7 +387,7 @@ fn run<'py>(
         || previous > i64::MAX as u64 {
         return Err(io("inconsistent download checkpoint".into()));
     }
-    if store.checkpoint().is_some() && (state["archive_rechecks"] != 3 || !state["mended"].is_array()) {
+    if store.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY || !state["mended"].is_array()) {
         return Err(io("checkpoint predates archive checks".into()));
     }
     if store.checkpoint().is_some() {
@@ -418,7 +421,7 @@ fn run<'py>(
             state["requests"] = json!(previous + download.queue.requests);
             state["next_ms"] = json!(b);
             state["plan_complete"] = json!(b == last);
-            state["archive_rechecks"] = json!(3);
+            state["archive_rechecks"] = json!(ARCHIVE_POLICY);
             py.detach(|| store.append(&rows, &state)).map_err(io)?;
             cursor = b;
             if let Some(callback) = progress {

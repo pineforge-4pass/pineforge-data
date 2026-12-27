@@ -168,7 +168,7 @@ def test_it_waits_as_long_as_massive_says(guide, monkeypatch, tmp_path):
 
 def test_a_refusal_leaves_the_file_alone(guide, monkeypatch, tmp_path):
     path = tmp_path / "xmpl.csv"
-    path.write_text("timestamp,open,high,low,close,volume\n%d,80,81,79,80,3\n" % (FIRST + DAY))
+    path.write_text(f"timestamp,open,high,low,close,volume\n{FIRST + DAY},80,81,79,80,3\n")
     before = path.read_bytes()
     monkeypatch.setattr(time, "time_ns", lambda: (FIRST + 3 * DAY) * 1_000_000)
 

@@ -2,11 +2,13 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
+from ._oldest import Question, Replies, discover
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, retry_message, unreadable, wait_message
 from ._words import page as login_page
@@ -135,6 +137,18 @@ def _url(symbol: str, step: int, start: int, stop: int) -> str:
     # the first opening of the following page, even when asked for again.
     query = urlencode({"granularity": step // 1000, "start": _utc(start), "end": _utc(stop - 1000)})
     return f"{_PRODUCTS}/{symbol}/candles?{query}"
+
+
+def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 6, start)
+
+
+def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:
+    check_question(q, 200, headers, body)
+    rows = _json(body)
+    if not isinstance(rows, list):
+        raise FetchError("form", "Expected Coinbase candles.")
+    return rows
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:

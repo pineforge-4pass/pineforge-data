@@ -28,14 +28,14 @@ fn file_error(py: Python<'_>, why: String) -> PyErr {
 }
 
 fn first_opening<'py>(
-    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, queue: &mut Queue,
+    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, queue: &mut Queue,
 ) -> PyResult<Option<i64>> {
     let py = house.py();
     let replies = PyList::empty(py);
     let mut seen = HashSet::new();
     let mut bytes = 0;
     loop {
-        let answer = house.call_method1("oldest", (item, size, &replies))?;
+        let answer = house.call_method1("oldest", (item, size, &replies, start))?;
         if answer.is_none() {
             return Ok(None);
         }
@@ -505,10 +505,26 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let opening = first_opening(house, &item, size, &mut queue)?;
+    let found = first_opening(house, &item, size, start, &mut queue)?;
+    let title = facts["title"].as_str().unwrap_or(name.0);
+    // A journal describes the prefix actually scanned, even across adapter upgrades.
+    let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {
+        None => found,
+        Some(Value::Null) => None,
+        Some(saved) => {
+            let prior = saved.as_i64().filter(|&ms| ms >= 0 && aligned(ms))
+                .ok_or_else(|| io("invalid checkpoint opening".into()))?;
+            if found.unwrap_or(start) < prior {
+                return Err(option(&format!(
+                    "{title} now names another first bar for this market than when this download began. \
+                     Start again with another file name; what has come stays where it is"
+                )));
+            }
+            Some(prior)
+        }
+    };
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
-    let title = facts["title"].as_str().unwrap_or(name.0);
     if first >= end || start >= last {
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
@@ -522,13 +538,6 @@ fn run<'py>(
         return Err(option("No complete bars within the known listing range"));
     }
     let quiet = facts["quiet"] == true;
-    // Before this field existed only the clipped prefix can be checked below.
-    if pending.checkpoint().and_then(|prior| prior.get("opening_ms")).is_some_and(|v| *v != json!(opening)) {
-        return Err(option(&format!(
-            "{title} now names another first bar for this market than when this download began. \
-             Start again with another file name; what has come stays where it is"
-        )));
-    }
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
     let mut store = Store::start(pending).map_err(io)?;

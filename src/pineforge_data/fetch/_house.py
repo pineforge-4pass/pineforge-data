@@ -96,20 +96,20 @@ class House:
         }
 
     def oldest(
-        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]]
+        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]],
+        start: int = 0,
     ) -> int | Record | None:
         listing = _market(market)
+        if hasattr(self.source, "oldest"):
+            # Even a listing on the grid can precede the first actual candle.
+            result: int | Record | None = self.source.oldest(listing, size, replies, start)
+            return result
         if listing.first_ms is not None:
-            # A listing between openings cannot identify the first candle.
             step = self.source.SIZES[size]
             anchor = getattr(self.source, "ANCHOR_MS", {}).get(size, 0)
-            if (listing.first_ms - anchor) % step:
-                return None
-            return listing.first_ms
-        if not hasattr(self.source, "oldest"):
-            return None
-        result: int | Record | None = self.source.oldest(listing, size, replies)
-        return result
+            if not (listing.first_ms - anchor) % step:
+                return listing.first_ms
+        return None
 
     def _question(self, listing: Market, page: Page) -> Record:
         return {

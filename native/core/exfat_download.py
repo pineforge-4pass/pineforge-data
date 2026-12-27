@@ -158,8 +158,8 @@ def trial():
         missing = catalogue()
         del missing["symbols"][0]["filters"][0]["tickSize"]
         suffix = [*head, FEBRUARY, last]
-        # Both openings precede the requested start. Clipping would hide this change.
-        with patch.dict(replies, {probe: (200, page(1, 2)[1])}):
+        # Compare before clipping: an earlier opening must still be refused.
+        with patch.dict(replies, {probe: (200, page(-1, 0)[1])}):
             run(head, 2, "names another first bar")
         unchanged()
         for path, reply, status, reason in (
@@ -172,7 +172,9 @@ def trial():
                 run([SPOT, PERP] if path == SPOT else suffix, status, reason)
             unchanged()
             print(f"Refused ({status}): {reason}; both old files and checkpoint intact")
-        resumed = run(suffix)
+        # A later opening preserves the wider coverage of the saved prefix.
+        with patch.dict(replies, {probe: (200, page(1, 2)[1])}):
+            resumed = run(suffix)
         assert resumed == fresh, "resumed prices, report or market file differ"
 
 

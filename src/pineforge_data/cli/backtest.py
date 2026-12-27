@@ -81,6 +81,8 @@ def source_timeframe_to_pine(timeframe: str) -> str:
 def _pine_timeframe(text: str) -> str:
     """Pine's own spelling stays as it is. What a chart shows, such as 4h, is understood too."""
 
+    if not text:  # Some programs hand in an empty text where they want nothing.
+        return text
     if re.fullmatch(r"[1-9][0-9]*[smhHdw]", text):
         return source_timeframe_to_pine(text.lower())
     if not re.fullmatch(r"[1-9][0-9]*[SDWM]?|[SDWM]", text):

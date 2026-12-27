@@ -2,11 +2,13 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 from urllib.parse import parse_qsl, quote_from_bytes, unquote_to_bytes, urlencode, urlsplit
 
+from ._oldest import Question, Replies, discover
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, retry_message, unreadable, wait_message
 from ._words import page as login_page
@@ -239,11 +241,33 @@ def _catalogue(url: str) -> str:
     raise FetchError("form", "Expected a Bybit instruments URL.")
 
 
+def _month(category: str, symbol: str) -> Question:
+    query = urlencode({"category": category, "symbol": symbol, "interval": "M", "limit": 1000})
+    return {"url": f"{_KLINE}?{query}", "tag": "first-month"}
+
+
+def oldest(market: Market, size: str, replies: Replies) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 7,
+                    _month(_category(market), market.symbol))
+
+
+def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[Any]:
+    result = _result(body, headers)
+    check_identity(q, body)
+    rows: list[Any] = result["list"]
+    return rows
+
+
 def check_identity(question: dict[str, Any], body: bytes) -> None:
     result = _result(body, {})
     url = question.get("url")
     if not isinstance(url, str):
         raise FetchError("form", "Expected a Bybit URL.")
+    if question.get("tag") == "first-month":
+        symbol = result.get("symbol")
+        if not isinstance(symbol, str) or question != _month(result["category"], symbol):
+            _bad("the answer is for another market")
+        return
     if url.startswith(_KLINE + "?"):
         category, symbol = _question(question)
         if result.get("symbol") != symbol:

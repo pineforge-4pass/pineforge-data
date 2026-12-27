@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation, localcontext
@@ -9,6 +10,7 @@ from html.parser import HTMLParser
 from typing import NoReturn
 from urllib.parse import parse_qs, urlencode
 
+from ._oldest import Question, Replies, discover
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, page, retry_message, unreadable, wait_message
 
@@ -261,6 +263,17 @@ def _validate(market: Market) -> None:
         market.base, market.quote, market.ticker
     ):
         raise FetchError("market", "OKX: inconsistent market identifiers or volume unit.")
+
+
+def oldest(market: Market, size: str, replies: Replies) -> int | Question | None:
+    _validate(market)
+    query = urlencode({"instId": market.symbol, "bar": "1Mutc", "limit": _LIMIT})
+    month = {"url": f"{_HISTORY}?{query}", "tag": "first-month"}
+    return discover(sys.modules[__name__], market, size, replies, 9, month)
+
+
+def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:
+    return _data(200, headers, body)
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:

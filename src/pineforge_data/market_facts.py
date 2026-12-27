@@ -92,9 +92,9 @@ def read_json_file(option: str, path: Path, holds: str = "options") -> dict[str,
     """The JSON object in a file that an option names. Each fault names the option and the file."""
 
     if str(path).lstrip().startswith("{"):
-        raise ValueError(
-            f"{option} takes the name of a file. Write {path} into one, such as options.json, "
-            f"and say {option} options.json"
+        raise ValueError(  # without a word of what was typed: it can hold a key
+            f"{option} takes the name of a file. Write what stands between the quotes into one, "
+            f"such as options.json, and say {option} options.json"
         )
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -234,10 +234,17 @@ def run_warnings(report: Mapping[str, object]) -> list[str]:
         if code == "symbol_facts_by_default" and _named(args.get("facts")):
             taken = _named(args["facts"])
             words = f"nobody named these facts of the market, so the run took {taken}"
-            if {"session", "timezone"} & cast(dict[str, object], args["facts"]).keys():
+            unnamed = cast(dict[str, object], args["facts"]).keys()
+            if "session" in unnamed:
+                where = "UTC" if "timezone" in unnamed else "in the market's time zone"
                 words += (
-                    ". Its days, weeks and months are cut at midnight UTC then, which is wrong for "
-                    "a share and for a currency pair"
+                    f". Its days, weeks and months are cut at midnight {where} then, which is "
+                    "wrong for a share and for a currency pair"
+                )
+            elif "timezone" in unnamed:
+                words += (
+                    ". The trading hours are read as UTC then, so days, weeks and months can begin "
+                    "at a wrong hour"
                 )
         elif code == "quantity_step_missing":
             words = "the smallest order size isn't known, so sizes keep six digits"

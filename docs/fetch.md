@@ -113,9 +113,9 @@ fills in those days, too.
 It also asks for the end of the file once more: for up to a day of bars, at least ten and at
 most 1,000. An exchange can still fill in a minute hours later. Of each bar the one with more
 volume counts, and with the same volume the exchange's; the command says how many bars have
-changed. Nothing in front of that is touched, and no bar is taken out. If most of these bars
-aren't what the exchange has, the file belongs to another market or has bars of another size.
-The command says so and leaves it as it is.
+changed. Nothing in front of that is touched, and no bar is taken out. If half of these bars
+or more aren't what the exchange has, the file belongs to another market or has bars of
+another size. The command says so and leaves it as it is.
 
 If it stops on the way, your file is whole, as it was before, and the same line goes on from
 there. While it works, it needs room on the disk for the file a second time.

@@ -182,13 +182,18 @@ class DockerBacktestRuntime:
         options: BacktestOptions,
         strategy_params: Mapping[str, JsonValue] | None = None,
         strategy_overrides: Mapping[str, JsonValue] | None = None,
+        syminfo: Mapping[str, JsonValue] | None = None,
     ) -> dict[str, object]:
-        """Run PineScript and normalized OHLCV in pineforge-release."""
+        """Run PineScript and normalized OHLCV in pineforge-release.
+
+        ``syminfo`` holds market facts as the image's market file does; they count over those of
+        the ``instrument``.
+        """
 
         image = self.ensure_image()
         with tempfile.TemporaryDirectory(prefix="pineforge-data-") as temporary:
             workspace = Path(temporary)
-            write_release_inputs(workspace, pine_source, bars, instrument)
+            write_release_inputs(workspace, pine_source, bars, instrument, syminfo)
             environment = release_environment(
                 "/in",
                 instrument,

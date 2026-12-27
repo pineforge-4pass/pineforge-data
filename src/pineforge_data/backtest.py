@@ -427,6 +427,9 @@ class PineForgeBacktestRunner:
         if hasattr(library, "strategy_set_syminfo_session"):
             library.strategy_set_syminfo_session.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
             library.strategy_set_syminfo_session.restype = None
+        if hasattr(library, "strategy_set_syminfo_mintick"):
+            library.strategy_set_syminfo_mintick.argtypes = [ctypes.c_void_p, ctypes.c_double]
+            library.strategy_set_syminfo_mintick.restype = None
         if hasattr(library, "strategy_set_trade_start_time"):
             library.strategy_set_trade_start_time.argtypes = [ctypes.c_void_p, ctypes.c_int64]
             library.strategy_set_trade_start_time.restype = None
@@ -444,6 +447,8 @@ class PineForgeBacktestRunner:
             library.strategy_set_syminfo_timezone(state, instrument.timezone.encode())
         if instrument.session and hasattr(library, "strategy_set_syminfo_session"):
             library.strategy_set_syminfo_session(state, instrument.session.encode())
+        if instrument.price_step and hasattr(library, "strategy_set_syminfo_mintick"):
+            library.strategy_set_syminfo_mintick(state, instrument.price_step)
         if options.trade_start_time_ms is not None:
             if not hasattr(library, "strategy_set_trade_start_time"):
                 raise EngineBacktestError(

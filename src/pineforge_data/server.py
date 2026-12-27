@@ -15,7 +15,7 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 from uuid import uuid4
 
 from fastapi import FastAPI, Header
@@ -101,6 +101,8 @@ class BacktestApiRequest(BaseModel):
     options: ApiBacktestOptions = Field(default_factory=ApiBacktestOptions)
     strategy_params: dict[str, InputValue] = Field(default_factory=dict)
     strategy_overrides: dict[str, InputValue] = Field(default_factory=dict)
+    # Market facts as the image's market file has them; the run itself checks them.
+    syminfo: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_timestamps(self) -> BacktestApiRequest:
@@ -419,6 +421,7 @@ class BacktestService:
                     pine_source,
                     bars,
                     instrument,
+                    request.syminfo,
                 )
                 release_environment(
                     str(workspace),

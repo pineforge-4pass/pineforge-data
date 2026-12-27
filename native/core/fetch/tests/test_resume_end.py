@@ -32,6 +32,119 @@ def origin(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
+    "append", "resume", "stale", "wrong", "half", "shorter", "alias", "flags",
+    "added", "changed", "torn", "grid",
+])
+def test_append(monkeypatch, tmp_path, origin, case):
+    core, loopback = origin
+    adapter = house("COINBASE")
+    source = adapter.source
+    monkeypatch.setattr(source, "HOSTS", ["localhost"])
+    monkeypatch.setattr(source, "_PRODUCTS", "https://localhost/products")
+    monkeypatch.setattr(source, "PER_MINUTE", 6000)
+    product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
+                   quote_increment="0.01", base_increment="0.001")
+    replies = {"/products": (200, [product])}
+    path = tmp_path / "daily.csv"
+    header = b"timestamp,open,high,low,close,volume\n"
+    hour = 3_600_000
+
+    def stamp(i):
+        return OLD + i * hour
+
+    def line(i, close=4):
+        return f"{stamp(i)},2,5,1,{close},{0 if i in (0, 32) else i+1}\n".encode()
+
+    prefix = header + line(0) + line(22) + line(23)
+    old = prefix + b"".join(line(i, 3 if i == 47 else 4)
+                           for i in range(24, 48) if i not in (30, 41))
+    if case == "torn":
+        old = old[:-1]
+    if case == "grid":
+        old = old.replace(str(stamp(22)).encode(), str(stamp(22) + MINUTE).encode())
+    path.write_bytes(old)
+    req = dict(market="COINBASE:MISTUSD", size="1h", start_ms=stamp(-500),
+               end_ms=stamp(47 if case == "shorter" else 355), output=str(path),
+               append=True, overwrite=case == "flags")
+    urls = []
+    for a, b in [(24, 48), (48, 347), (347, 355)]:
+        url = urlsplit(source._url("MIST-USD", hour, stamp(a), stamp(b)))
+        urls.append(url.path + "?" + url.query)
+        # The venue omitted 31, filled 30, revised 47 and has less volume at 33.
+        # The half case matches only 10 (36 through 46 except 41) of 21 shared bars.
+        replies[urls[-1]] = (200, [
+            [stamp(i) // 1000, 1, 5, 2, 2 if case == "wrong" or (case == "half" and i < 36)
+             else 4, 1 if i == 33 else 0 if i == 32 else i + 1]
+            for i in range(a, b) if i not in (31, 41, 100)
+        ])
+    with loopback.server(replies) as calls:
+        if case in ("flags", "shorter", "wrong", "half", "torn", "grid"):
+            with pytest.raises(core.FetchError) as bad:
+                core.fetch(req, adapter)
+            assert bad.value.exit_code == 2 and path.read_bytes() == old
+            assert calls == ([] if case == "flags" else ["/products"] + (
+                [urls[0], urls[0]] if case in ("wrong", "half") else []))
+            if case in ("wrong", "half"):
+                assert "doesn't look like COINBASE:MISTUSD in 1h" in str(bad.value)
+                assert f"only {10 if case == 'half' else 0} of its last 22 bars" in str(bad.value)
+            if case == "torn":
+                assert "its last line has no line end, so it may be cut off" in str(bad.value)
+            if case == "grid":
+                assert "line 3 begins at 2025-02-01 22:01, and no bar of 1h does" in str(bad.value)
+            if case == "shorter":
+                assert "goes to 2025-02-02 23:00 (UTC) already" in str(bad.value)
+            # An unaccepted market must not claim this file against the
+            # corrected command or leave a half download behind.
+            assert list(tmp_path.iterdir()) == [path]
+            return
+        if case != "append":
+            def cut(update):
+                if update["next_ms"] == stamp(347):
+                    raise KeyboardInterrupt
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(req, adapter, cut)
+            assert path.read_bytes() == old
+            assert calls == ["/products", urls[0], urls[0], urls[1], urls[1]]
+            calls.clear()
+            if case in ("stale", "alias", "added", "changed"):
+                part = tmp_path / "daily.csv.fetching"
+                note = tmp_path / "daily.csv.fetching.json"
+                if case == "alias":
+                    part.rename(tmp_path / "saved")
+                    part.hardlink_to(path)
+                elif case == "stale":
+                    path.write_bytes(old.replace(b",2,5,", b",3,5,", 1))
+                else:
+                    envelope = json.loads(note.read_bytes())
+                    record = envelope["fetch_v1"]
+                    record["checkpoint"][case] = 2**64 - 1
+                    body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+                    envelope["sha256"] = sha256(body).hexdigest()
+                    note.write_text(json.dumps(envelope))
+                saved = path.read_bytes(), part.read_bytes(), note.read_bytes()
+                with pytest.raises(core.FetchError) as bad:
+                    core.fetch(req, adapter)
+                if case != "alias":
+                    assert f"Move {part} and {note} away" in str(bad.value)
+                assert calls == ["/products"]
+                assert (path.read_bytes(), part.read_bytes(), note.read_bytes()) == saved
+                return
+        updates = []
+        result = core.fetch(req, adapter, updates.append)
+        assert calls == (["/products", urls[2]] if case == "resume" else
+                         ["/products", urls[0], urls[0], urls[1], urls[1], urls[2]])
+        expected = prefix + b"".join(line(i) for i in range(24, 355) if i not in (41, 100))
+        assert path.read_bytes() == expected and result["sha256"] == sha256(expected).hexdigest()
+        assert (result["added"], result["changed"], result["bars"]) == (307, 1, 332)
+        assert result["first_ms"] == OLD and result["last_ms"] == stamp(354)
+        assert result["empty_bars"] == 0 and result["empty_runs"] == []
+        assert result["missing_bars"] == 1 and result["gaps"] == []
+        assert result["asked_from_ms"] == stamp(24) and result["append_start_ms"] == stamp(48)
+        assert updates and all(u["asked_from_ms"] == stamp(24) and u["stop_ms"] == stamp(355)
+                               for u in updates)
+
+
+@pytest.mark.parametrize("case", [
     "resume", "json", "callback", "edited", "short", "lost", "damaged", "published-edit",
     "behind", "behind-edited",
 ])
@@ -306,7 +419,7 @@ def test_resume_across_archives(monkeypatch, tmp_path, origin):
         "/fapi/v1/exchangeInfo": (200, {"symbols": []}),
         base + "0&limit=1": (200, rows[:1]), jan: (404, {}), feb: (404, {}),
     }
-    for a, b in [(start, cut_at), (cut_at, OLD), (start, OLD), (OLD, LATER)]:
+    for a, b in [(start, cut_at), (cut_at, OLD), (start, OLD), (OLD, LATER), (cut_at, LATER)]:
         page = f"{base}{a}&endTime={b - 1}&limit={(b - a) // MINUTE}"
         replies[page] = 200, [row for row in rows if a <= row[0] < b]
 
@@ -352,6 +465,14 @@ def test_resume_across_archives(monkeypatch, tmp_path, origin):
         assert result["end_ms"] == LATER
         assert jan + ".CHECKSUM" in calls and feb in calls
         other = core.fetch(dict(req, output=str(fresh)), adapter)
+        daily = tmp_path / "daily.csv"
+        core.fetch(dict(req, output=str(daily), end_ms=cut_at), adapter)
+        calls.clear()
+        appended = core.fetch(dict(req, output=str(daily), append=True), adapter)
+        assert jan + ".CHECKSUM" in calls and feb in calls
+        assert daily.read_bytes() == fresh.read_bytes()
+        assert appended["added"] == (LATER - cut_at) // MINUTE
+        assert appended["changed"] == 0
     assert result["bars"] == len(rows)
     for field in ("end_ms", "stop_ms", "bars", "missing_bars", "gaps", "sha256"):
         assert result[field] == other[field]

@@ -1,0 +1,231 @@
+"""Exercise the real command with a stand-in for the compiled downloader."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from pineforge_data.cli import fetch
+
+ARGS = ["BINANCE:MISTUSD", "1m", "2020-01-01", "-o", "daily.csv", "--append"]
+MARKET = ["--market-file", "steps.json"]
+STEPS = {
+    "ticker": "MISTUSD", "type": "crypto", "timezone": "UTC", "session": "24x7",
+    "basecurrency": "MIST", "currency": "USD", "mintick": 0.1, "mincontract": 0.01,
+    "pointvalue": 1,
+}
+
+
+@pytest.fixture
+def core(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    fake = Mock()
+    fake.fetch.return_value = {
+        "added": 1440, "changed": 1, "bars": 2880, "first_ms": 1609459200000,
+        "last_ms": 1609631940000, "sha256": "bc" * 32, "file": "daily.csv",
+        "asked_from_ms": 1609485600000, "append_start_ms": 1609545600000,
+        "market": {"tv": "MISTUSD", "base": "MIST", "quote": "USD", "kind": "spot"},
+        "volume_unit": "base", "price_step": "0.1", "size_step": "0.01",
+        "gaps": [], "missing_bars": 0, "notes": [], "terms": "example.org",
+    }
+    monkeypatch.setattr(fetch, "_compiled", lambda: fake)
+    return fake
+
+
+@pytest.mark.parametrize("append", [False, True])
+def test_percent_counts_only_the_days_asked_for(core, capsys, monkeypatch, append):
+    monkeypatch.setattr(fetch.sys.stderr, "isatty", lambda: True)
+
+    def download(request, adapter, progress):
+        progress(dict(asked_from_ms=fetch._moment("2025-01-01"),
+                      stop_ms=fetch._moment("2025-01-11"),
+                      next_ms=fetch._moment("2025-01-02"), bars=1440))
+        return core.fetch.return_value
+
+    core.fetch.side_effect = download
+    args = ["BINANCE:MISTUSD", "1m", "2017-01-01", "2025-01-11"]
+    assert fetch.main(args + (["--append"] if append else [])) == 0
+    assert "2025-01-02: 1,440 bars, 10 %" in capsys.readouterr().err
+
+
+def test_incompatible_flags(core, capsys):
+    Path("daily.csv").write_bytes(b"mine")
+    with pytest.raises(SystemExit) as stop:
+        fetch.main([*ARGS, "--overwrite"])
+    said = capsys.readouterr()
+    assert stop.value.code == 2 and not said.out
+    assert "--overwrite" in said.err.split("error:")[-1] and "--append" in said.err
+    assert Path("daily.csv").read_bytes() == b"mine"
+    core.fetch.assert_not_called()
+
+
+def test_append_help():
+    text = " ".join(fetch.build_parser().format_help().split())
+    assert ("--append add what is new to the end of the file; "
+            "if there is none yet, load it whole") in text
+
+
+@pytest.mark.parametrize("mode", ["append", "overwrite"])
+def test_conflict_names_saved_option(core, capsys, mode):
+    class Conflict(Exception):
+        code = "lock"
+        exit_code = 2
+
+    core.FetchError = Conflict
+    request = dict(market="BINANCE:OTHER", size="1m", start_ms=0, end_ms=None)
+    request[mode] = True
+    owner = json.dumps({"request": request})
+    core.fetch.side_effect = Conflict(f"conflict: download started by {owner}")
+    assert fetch.main(ARGS) == 2
+    assert f"BINANCE:OTHER 1m, 1970-01-01 to now --{mode}." in capsys.readouterr().err
+
+
+def test_result_and_request(core, capsys):
+    assert fetch.main([*ARGS, "--json"]) == 0
+    request = core.fetch.call_args.args[0]
+    assert request["append"] is True and request["overwrite"] is False
+    result = json.loads(capsys.readouterr().out)
+    assert result["asked_from_ms"] == 1609485600000
+    assert result == {k: v for k, v in core.fetch.return_value.items() if k != "append_start_ms"}
+    assert fetch.main(ARGS[:-1]) == 0
+    assert "append" not in core.fetch.call_args.args[0]
+    assert "added" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("key", [
+    "added", "changed", "bars", "first_ms", "last_ms", "sha256", "asked_from_ms",
+])
+def test_incomplete_result(core, capsys, key):
+    del core.fetch.return_value[key]
+    assert fetch.main([*ARGS, *MARKET, "--json"]) == 2
+    assert not capsys.readouterr().out and not Path("steps.json").exists()
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_summary(core, capsys, monkeypatch, terminal):
+    monkeypatch.setattr(fetch.sys.stdout, "isatty", lambda: terminal)
+    assert fetch.main(ARGS) == 0
+    text = capsys.readouterr().out
+    assert "1,440 bars added" in text
+    assert "1 bar that was there is different at Binance now, and the file has the new one." in text
+    assert "2,880 bars of 1m" in text
+    assert "from 2021-01-01 00:00 to 2021-01-02 23:59" in text
+    assert ("daily.csv begins on 2021-01-01 00:00 (UTC). --append adds only at its end; "
+            "for older bars load it anew with --overwrite.") in text
+    assert "Price step" not in text and "example.org" not in text
+    assert f"sha256 {core.fetch.return_value['sha256']}" in text
+    core.fetch.return_value.update(added=0, changed=3)
+    assert fetch.main(ARGS) == 0
+    text = capsys.readouterr().out
+    assert ("3 bars that were there are different at Binance now, "
+            "and the file has the new ones.") in text
+    assert "nothing new" not in text
+    core.fetch.return_value.update(changed=0, notes=["clock note"], missing_bars=2)
+    assert fetch.main(ARGS) == 0
+    said = capsys.readouterr()
+    assert said.out == "daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
+    assert not said.err
+
+
+def test_unchanged_does_not_repeat_alignment_note(core, capsys):
+    core.fetch.return_value.update(added=0, changed=0)
+    assert fetch.main([*ARGS[:2], "2020-01-01T00:00:30Z", *ARGS[3:]]) == 0
+    said = capsys.readouterr()
+    assert said.out == "daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
+    assert not said.err
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_scheduled_append_has_no_progress(core, capsys, as_json):
+    result = core.fetch.return_value
+    result.update(missing_bars=3, gaps=[dict(a=1609545600000, b=1609545780000,
+                                            count=3, kind="empty")],
+                  empty_runs=[[1609545840000, 2]])
+
+    def download(request, adapter, progress):
+        progress.resumed(1000, result["first_ms"] + 999 * 60_000)
+        progress(dict(next_ms=result["last_ms"] + 60_000, bars=result["bars"]))
+        return result
+
+    core.fetch.side_effect = download
+    assert fetch.main(ARGS + (["--json"] if as_json else [])) == 0
+    said = capsys.readouterr()
+    assert not said.err
+    if as_json:
+        assert json.loads(said.out) == {k: v for k, v in result.items() if k != "append_start_ms"}
+    else:
+        assert 1 <= len(said.out.splitlines()) <= 2
+        assert "1,440 bars added" in said.out and "1 bar that was there" in said.out
+        assert "3 bars are missing" in said.out and "2021-01-02 00:00 to 00:02" in said.out
+        assert "2021-01-02 00:04 to 00:05" in said.out and result["sha256"] in said.out
+        assert "2021-01-02 23:59" in said.out and "%" not in said.out
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_first_download_keeps_full_report(core, capsys, monkeypatch, terminal):
+    monkeypatch.setattr(fetch.sys.stdout, "isatty", lambda: terminal)
+    del core.fetch.return_value["append_start_ms"]
+    core.fetch.return_value.update(added=2880, changed=0)
+    assert fetch.main(ARGS) == 0
+    text = capsys.readouterr().out
+    assert "Price step 0.1" in text and "example.org" in text
+    assert "--overwrite" not in text and "added" not in text
+    assert core.fetch.return_value["sha256"] in text
+
+
+def test_market_steps(core, capsys):
+    path = Path("steps.json")
+    assert fetch.main([*ARGS, *MARKET]) == 0
+    assert json.loads(path.read_bytes()) == STEPS
+    before = path.stat()
+    assert fetch.main([*ARGS, *MARKET]) == 0
+    assert path.stat().st_ino == before.st_ino and path.stat().st_mtime_ns == before.st_mtime_ns
+    capsys.readouterr()
+    core.fetch.return_value.update(size_step="0.005", price_step="0.01", added=0, changed=0)
+    assert fetch.main([*ARGS, *MARKET]) == 0
+    assert json.loads(path.read_bytes()) == {**STEPS, "mincontract": 0.005, "mintick": 0.01}
+    assert path.stat().st_ino != before.st_ino
+    text = capsys.readouterr().out
+    assert "steps.json has Binance's new price step, 0.01 in place of 0.1." in text
+    assert "steps.json has Binance's new size step, 0.005 in place of 0.01." in text
+
+
+@pytest.mark.parametrize("content", [
+    "mine", "[]", json.dumps({**STEPS, "ticker": "OTHER"}),
+    json.dumps({**STEPS, "memo": "mine"}), json.dumps({**STEPS, "mintick": True}),
+    json.dumps(STEPS) + " " * 1_000_000, '{"ticker":"OTHER",' + json.dumps(STEPS)[1:],
+])
+def test_protect_other_files(core, content):
+    path = Path("steps.json")
+    path.write_text(content)
+    assert fetch.main([*ARGS, *MARKET]) == 2
+    assert path.read_text() == content
+    core.fetch.assert_not_called()
+
+
+def test_hardlink(core, capsys):
+    Path("mine").write_text(json.dumps(STEPS))
+    Path("steps.json").hardlink_to("mine")
+    core.fetch.return_value.update(size_step="0.005")
+    assert fetch.main([*ARGS, *MARKET]) == 0
+    assert json.loads(Path("steps.json").read_bytes()) == {**STEPS, "mincontract": 0.005}
+    assert Path("mine").read_text() == json.dumps(STEPS)
+    text = capsys.readouterr().out
+    assert "steps.json has Binance's new size step, 0.005 in place of 0.01." in text
+
+
+def test_destination_changed_during_download(core, capsys):
+    path = Path("steps.json")
+    path.write_text(json.dumps(STEPS))
+
+    def download(*args):
+        path.write_text("mine")
+        return core.fetch.return_value
+
+    core.fetch.side_effect = download
+    assert fetch.main([*ARGS, *MARKET]) == 2
+    assert path.read_text() == "mine"
+    said = capsys.readouterr()
+    assert "error:" in said.err and "steps.json" in said.err
+    assert "new price step" not in said.out and "stand above" not in said.err

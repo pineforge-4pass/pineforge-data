@@ -1,5 +1,9 @@
 # Backtesting with PineForge Data
 
+> **The price step of your market.** From an exchange (`--provider ccxt`) there is nothing to do: `pineforge-backtest` takes the price step, the smallest order size and both currencies out of the exchange's own list. With a file or a database of your own name your market yourself, `--syminfo market.json`, for a currency pair with `{"type": "forex", "mintick": 0.00001, "session": "1700-1700:23456", "timezone": "America/New_York"}` in it: that is the kind of the market, its price step, its hours and their time zone; days off can stand there, too ([how to write that file](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)). The same goes for the few exchanges that name no fixed step, such as Bitfinex and Bithumb. If nobody names a step, the run counts in whole cents and says so.
+>
+> **Up to version 0.6.3 every run of `pineforge-backtest` counted in whole cents and didn't say so.** Coins and currency pairs with a smaller step, such as DOGE, SHIB and PEPE, got no trades or trades at wrong prices. Where the step is larger, such as 0.1 for Bitcoin's perpetual, stops and targets that a script gives in steps lay too close. Run such backtests again. The result of others can change a little as well, because sizes now follow the exchange's own step.
+
 The harness accepts raw PineScript. Data acquisition stays in Python while
 transpilation, compilation, and deterministic execution stay in
 `pineforge-release`.
@@ -41,7 +45,8 @@ pineforge-backtest \
 |---|---|
 | Strategy | `--pine`, `--strategy-params`, `--strategy-overrides` |
 | Data source | `--provider`, `--venue`/`--exchange`, `--symbol`, `--timeframe`, `--start`, `--end`, `--limit`, `--warmup-bars`, `--provider-config` |
-| Pine context | `--timezone`, `--session`, `--engine-timeframe`, `--script-timeframe` |
+| Market | `--syminfo`, `--timezone`, `--session` |
+| Pine context | `--engine-timeframe`, `--script-timeframe` |
 | Fill modeling | `--bar-magnifier`, `--magnifier-samples` |
 | Local runtime | `--runtime-image`/`--image`, `--pull-policy`, `--execution-timeout` |
 | Remote runtime | `--server-url`, `--server-api-key-env`, `--execution-timeout` |
@@ -57,6 +62,59 @@ the disk is full.
 end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion
 of the provider timeframe, and `--script-timeframe` defaults to the engine
 timeframe.
+
+### What the run knows of your market
+
+A run has to know the smallest step of a price. It puts the price of every order on
+that step, and a stop or a target that the script gives in steps (`loss=`, `profit=`)
+counts in it.
+
+With `--provider ccxt` the exchange's own list of markets names the price step, the
+smallest step of a size and both currencies, and the command hands them on. For a file
+or a database nobody knows them but you. Name them in a small file:
+
+```json
+{"type": "forex", "mintick": 0.00001, "session": "1700-1700:23456", "timezone": "America/New_York"}
+```
+
+That is the kind of the market, its price step, its hours and their time zone. Hand the
+file to the command:
+
+```bash
+pineforge-backtest --syminfo market.json ...
+```
+
+It is the same file that the release image reads, and it can hold everything that stands
+there: [which facts there are](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is).
+For a share name its hours, its days off and its short days as well:
+
+```json
+{
+  "type": "stock",
+  "timezone": "America/New_York",
+  "session": "0930-1600:23456",
+  "mintick": 0.01,
+  "mincontract": 1,
+  "session_holidays": [20251127, 20251225],
+  "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]
+}
+```
+
+What you name counts over what the exchange says. `--timezone` and `--session` do the
+same as `timezone` and `session` in the file.
+
+Some exchanges name no price step, such as Tokocrypto, or one that moves with the price,
+such as Bitfinex and Bithumb. If nobody knows the step, the run counts in steps of 0.01,
+and the command says so on the screen. It also says how many of your prices don't lie on
+the step: an exchange names today's step, and years ago it can have been a finer one.
+Then name that one in the file.
+
+If the script counts in another currency than the prices, say in US dollars on a market
+priced in euros, the run counts one for one and the command says so. Name the rates in the
+file as `currency_rates`, or leave `currency` out of `strategy()`.
+
+Whatever the run itself warns of stands on the screen, too, with its code in brackets.
+You find the whole warning in the report, in `backtest.diagnostics.warnings`.
 
 ### Trading hours
 
@@ -206,6 +264,8 @@ The harness combines provider provenance with the release report:
       "symbol": "BTC/USD",
       "provider_id": "btcusd",
       "market_type": "spot",
+      "price_step": 0.01,
+      "size_step": 1e-08,
       "contract": null
     }
   },
@@ -222,7 +282,18 @@ The harness combines provider provenance with the release report:
     "warning": null,
     "warmup_bars_requested": 500,
     "warmup_bars_loaded": 500,
-    "trade_start_time_ms": 1751328000000
+    "trade_start_time_ms": 1751328000000,
+    "syminfo": {
+      "ticker": "BTC/USD",
+      "timezone": "UTC",
+      "session": "24x7",
+      "type": "crypto",
+      "currency": "USD",
+      "basecurrency": "BTC",
+      "pointvalue": 1,
+      "mintick": 0.01,
+      "mincontract": 1e-08
+    }
   },
   "strategy": {
     "pine": "/path/to/strategy.pine",
@@ -246,10 +317,11 @@ The harness combines provider provenance with the release report:
 `data` says what the backtest had to work with. `longest_gap_bars` is the number
 of bars missing in the longest gap between two requested bars, and
 `longest_gap_after_ms` the bar in front of it. `warning` is a sentence if no bars
-came for a long stretch at the beginning or the end of the request, for example
-because the market is younger than `--start`. The command prints the same
-sentence before the engine starts. An ordinary pause of a quiet market gives none,
-and neither does a night or a weekend where `--session` names trading hours.
+came for a long stretch at the beginning, in the middle or at the end of the
+request, for example because the market is younger than `--start`. The command
+prints the same sentence before the engine starts. An ordinary pause of a quiet
+market gives none, and neither does a night or a weekend where trading hours are
+named. `syminfo` holds what the run was told of its market.
 
 Remote responses include a request ID. Server runtime provenance also includes
 the generated C++ digest, compile-cache key/hit, and engine/codegen/release

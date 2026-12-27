@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from pineforge_data import CompileCache
+from pineforge_data.release_contract import write_release_inputs
 from pineforge_data.server import (
     BacktestApiRequest,
     BacktestService,
@@ -201,3 +203,28 @@ def test_request_maps_trade_start_to_domain_options() -> None:
     ).domain_values()
 
     assert domain_options.trade_start_time_ms == 1_000
+
+
+@pytest.mark.parametrize(("sent", "written"), [
+    (None, {"ticker": "BTC/USD", "timezone": "UTC", "session": "24x7"}),
+    ({"syminfo": {"ticker": "X", "timezone": None, "session": None, "mintick": 0.5}},
+     {"ticker": "X", "mintick": 0.5}),
+    ({"type": "stock", "session": "0930-1600"},
+     {"ticker": "BTC/USD", "timezone": "UTC", "session": "0930-1600", "type": "stock"}),
+])
+def test_the_run_gets_the_market_facts_of_the_request(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, sent: object, written: dict[str, object],
+) -> None:
+    seen: list[dict[str, object]] = []
+
+    def keep(workspace, *args: object) -> None:
+        write_release_inputs(workspace, *args)  # type: ignore[arg-type]
+        seen.append(json.loads((workspace / "syminfo.json").read_text(encoding="utf-8")))
+        raise ValueError("enough")
+
+    monkeypatch.setattr("pineforge_data.server.write_release_inputs", keep)
+    service = BacktestService(cache=CompileCache(tmp_path, max_entries=1, max_bytes=1_000))
+    payload = request_payload() if sent is None else {**request_payload(), "syminfo": sent}
+    with pytest.raises(BacktestServiceError, match="enough"):
+        asyncio.run(service.run(BacktestApiRequest.model_validate(payload), "one"))
+    assert seen == [{"syminfo": written}]

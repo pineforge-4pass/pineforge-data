@@ -71,6 +71,9 @@ Normalized catalog metadata includes:
 - base, quote, and settlement assets;
 - spot, swap, future, or option market type;
 - active and margin-support flags;
+- the smallest step of a price and of a size, if the exchange's list names them. The
+  size counts coins for linear contracts as well. For inverse contracts it is left out,
+  and so is a price step that changes with the price;
 - contract size, linear/inverse flags, expiry, strike, and option side when
   supplied by the exchange.
 

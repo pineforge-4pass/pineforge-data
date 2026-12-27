@@ -5,6 +5,12 @@
 [![CI](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml/badge.svg)](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://pineforge-4pass.github.io/pineforge-data/)
 
+> **The price step of your market.** From an exchange (`--provider ccxt`) there is nothing to do: `pineforge-backtest` takes the price step, the smallest order size and both currencies out of the exchange's own list. With a file or a database of your own name your market yourself, `--syminfo market.json`, for a currency pair with `{"type": "forex", "mintick": 0.00001, "session": "1700-1700:23456", "timezone": "America/New_York"}` in it: that is the kind of the market, its price step, its hours and their time zone; days off can stand there, too ([how to write that file](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)). The same goes for the few exchanges that name no fixed step, such as Bitfinex and Bithumb. If nobody names a step, the run counts in whole cents and says so.
+>
+> **Up to version 0.6.3 every run of `pineforge-backtest` counted in whole cents and didn't say so.** Coins and currency pairs with a smaller step, such as DOGE, SHIB and PEPE, got no trades or trades at wrong prices. Where the step is larger, such as 0.1 for Bitcoin's perpetual, stops and targets that a script gives in steps lay too close. Run such backtests again. The result of others can change a little as well, because sizes now follow the exchange's own step.
+
+<!-- two separate notes -->
+
 > **Coinbase's own bars:** outside the busiest markets a bar can hold trades that were made after its end, some of them many minutes later. Its close is then a later price, and in the quietest markets such a trade counts again in the one-minute bar to which it belongs. We compared the one-minute bars of 14 October and 9 December 2026 with the single trades. The close was another one in fewer than 1 of 100 bars of BTC-USD, 8 of LTC-USD, 23 of LINK-USD, 34 of BAT-USD, and 38 to 43 of FARM-USD, SNX-USD and CHZ-USD. The largest difference was 0.1 to 0.3 percent in the first three markets and 1.3 to 4.6 percent in the others. In the last five markets hourly bars differ even more often, and at least half of the daily bars do (compared over longer stretches of October and December). Bars made of Coinbase's single trades are right; this package doesn't make them yet.
 
 Fetch normalized market data and run raw PineScript strategies through
@@ -154,6 +160,12 @@ after the last one. `pineforge-backtest` reads the file with `--provider csv`.
 ```bash
 python3 scripts/fetch_bars.py BINANCE:ETHUSDT.P 15m 2025-01-01 2026-01-01 -o bars.csv
 ```
+
+On a few days the archive's files lack trades that Binance's public API has.
+The script compares every file with the API. Of two versions of a bar it takes
+the one with more volume, and it names the days on which it took bars from the
+API. If the API gives no answer, the bars stay as the archive has them, and the
+script says so.
 
 `fetch_prices.py` builds the eight price files that PineForge's checks,
 benchmarks, and tutorial read, the same to the byte everywhere. It loads about

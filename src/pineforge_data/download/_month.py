@@ -23,6 +23,7 @@ class Month:
         self.last: int | None = None
         self.rows = 0
         self._gap_ms = 0
+        self._second_ms = 0
         self._after_ms: int | None = None
         self.csv = BytesIO()
         self.csv.write(b"timestamp,open,high,low,close,volume\n")
@@ -50,7 +51,10 @@ class Month:
         if self.first is None:
             self.first = at
         elif at - self.cursor > self._gap_ms:
+            self._second_ms = self._gap_ms
             self._gap_ms, self._after_ms = at - self.cursor, self.last
+        elif at - self.cursor > self._second_ms:
+            self._second_ms = at - self.cursor
         self.rows += 1
         self.last = at
         self.cursor = at + self.step
@@ -62,6 +66,7 @@ class Month:
         coverage = _coverage(
             rows=self.rows, first_ms=self.first, last_ms=self.last,
             gap_ms=self._gap_ms, after_ms=self._after_ms, timeframe_ms=self.step,
+            second_ms=self._second_ms,
             start_ms=self.start, end_ms=stop, closes=facts.get("kind") == "stock",
         )
         return self.csv.getvalue(), {

@@ -53,25 +53,29 @@ def bar_coverage(
 
     A quiet market may pause at the ends of a request, too. The warning therefore speaks only of
     an empty end more than twice as long as the longest gap between two bars, longer than three
-    bars, and longer than an hour, or than a long weekend where the market ``closes``.
+    bars, and longer than an hour, or than a long weekend where the market ``closes``. A hole
+    between two bars is measured in the same way against the second longest gap.
     """
 
-    gap_ms = 0
+    gap_ms = second_ms = 0
     after_ms: int | None = None
     for earlier, later in pairwise(bars):
         between_ms = later.timestamp_ms - earlier.timestamp_ms - timeframe_ms
         if between_ms > gap_ms:
-            gap_ms, after_ms = between_ms, earlier.timestamp_ms
+            gap_ms, second_ms, after_ms = between_ms, gap_ms, earlier.timestamp_ms
+        elif between_ms > second_ms:
+            second_ms = between_ms
     return _coverage(
         rows=len(bars), first_ms=bars[0].timestamp_ms if bars else None,
         last_ms=bars[-1].timestamp_ms if bars else None, gap_ms=gap_ms, after_ms=after_ms,
         timeframe_ms=timeframe_ms, start_ms=start_ms, end_ms=end_ms,
-        cut_by_limit=cut_by_limit, closes=closes,
+        cut_by_limit=cut_by_limit, closes=closes, second_ms=second_ms,
     )
 
 
 def _coverage(
     *, rows: int, first_ms: int | None, last_ms: int | None, gap_ms: int, after_ms: int | None,
+    second_ms: int | None,
     timeframe_ms: int, start_ms: int, end_ms: int, closes: bool, cut_by_limit: bool = False,
 ) -> BarCoverage:
     gap_bars = round(gap_ms / timeframe_ms)  # a month is a day longer or shorter than another one
@@ -96,6 +100,15 @@ def _coverage(
                 f"no bars came for {' and '.join(missing)}. {rows} bars came, "
                 f"from {_utc(first_ms)} to {_utc(last_ms)} (UTC); {gap}"
             )
+        if second_ms is not None and after_ms is not None and gap_ms > max(
+            2 * second_ms, 3 * timeframe_ms, 4 * _DAY_MS if closes else _HOUR_MS,
+        ):
+            begin_ms = after_ms + timeframe_ms
+            hole = (
+                f"no bars came for {_long(gap_ms)} in the middle, from {_utc(begin_ms)} to "
+                f"{_utc(begin_ms + gap_ms)} (UTC)"
+            )
+            warning = hole if warning is None else f"{warning}. And {hole}"
     return BarCoverage(gap_bars, after_ms if gap_bars else None, warning)
 
 
@@ -134,6 +147,36 @@ def _month_bars(
     return rows, first, last, gap_ms, after
 
 
+def _second_gap(
+    gaps: object, first: int, last: int, step: int, count: int, longest: int, after: int | None,
+) -> int:
+    """Rank interior gaps only. The caller joins the two edges across slices."""
+    if not isinstance(gaps, (list, tuple)):
+        raise ValueError("Expected a list of gaps.")
+    largest = second = total = 0
+    before = None
+    previous = first
+    for gap in gaps:
+        if not isinstance(gap, (list, tuple)) or len(gap) != 2:
+            raise ValueError("Expected two bounds for each gap.")
+        a, b = gap
+        if type(a) is not int or type(b) is not int or a >= b or a % step or b % step:
+            raise ValueError("Expected increasing gap bounds aligned to bars.")
+        if b == first or a == last + step:
+            continue
+        if not previous < a < b <= last:
+            raise ValueError("Expected ordered gaps between bars.")
+        previous = b
+        total += b - a
+        if b - a > largest:
+            largest, second, before = b - a, largest, a - step
+        elif b - a > second:
+            second = b - a
+    if total != last - first + step - count * step or (largest, before) != (longest, after):
+        raise ValueError("The gap list does not match the monthly bars.")
+    return second
+
+
 def month_coverage(
     parts: Iterable[Mapping[str, object]], *, timeframe_ms: int, closes: bool = False,
 ) -> BarCoverage:
@@ -152,7 +195,8 @@ def month_coverage(
     first_ms: int | None = None
     last_ms: int | None = None
     after_ms: int | None = None
-    rows = gap_ms = 0
+    rows = gap_ms = second_ms = 0
+    complete = True
     for part in parts:
         if not isinstance(part, Mapping):
             raise ValueError("Expected a mapping of monthly facts.")
@@ -169,6 +213,7 @@ def month_coverage(
             raise ValueError("Expected consecutive intervals for the same source and market.")
         end_ms = stop
 
+        complete = complete and "gaps" in part
         bars = _month_bars(part, start, stop, timeframe_ms)
         if bars is None:
             continue
@@ -178,9 +223,17 @@ def month_coverage(
         else:
             between_ms = first - last_ms - timeframe_ms
             if between_ms > gap_ms:
-                gap_ms, after_ms = between_ms, last_ms
+                gap_ms, second_ms, after_ms = between_ms, gap_ms, last_ms
+            elif between_ms > second_ms:
+                second_ms = between_ms
         if interior_ms > gap_ms:
-            gap_ms, after_ms = interior_ms, after
+            gap_ms, second_ms, after_ms = interior_ms, gap_ms, after
+        elif interior_ms > second_ms:
+            second_ms = interior_ms
+        if "gaps" in part:
+            second_ms = max(second_ms, _second_gap(
+                part["gaps"], first, last, timeframe_ms, count, interior_ms, after,
+            ))
         rows += count
         last_ms = last
 
@@ -188,5 +241,6 @@ def month_coverage(
         raise ValueError("Expected at least one covered interval.")
     return _coverage(
         rows=rows, first_ms=first_ms, last_ms=last_ms, gap_ms=gap_ms, after_ms=after_ms,
+        second_ms=second_ms if complete else None,
         timeframe_ms=timeframe_ms, start_ms=start_ms, end_ms=end_ms, closes=closes,
     )

@@ -9,14 +9,17 @@ stream to many runners over a local WebSocket).
 
 ## Venues and modes
 
-| `--venue` `--market` | Example `--symbol` | `bars` (confirmed 1m) | Ticks |
-|---|---|---|---|
-| `binance spot` | `BTCUSDT` | `kline_1m`, `x=true` | `ticks`: raw `trade`, ID+1, healed by `historicalTrades` |
-| `binance usdm` | `BTCUSDT` | routed `/market` `kline_1m`, `x=true` | `agg-ticks` only: aggregate prints, healed by `aggTrades` within 48 h; the bars built from them can differ from Binance klines at minute edges (use `bars` for kline-exact bars) |
-| `okx spot` | `BTC-USDT` | `candle1m`, confirm `"1"` | `ticks`: `trades-all`, ID+1, healed by `history-trades` within 3 months |
-| `okx swap` | `BTC-USDT-SWAP` | `candle1m`, confirm `"1"`, base volume | `ticks`: `trades-all`, base quantities |
-| `bybit spot`, `bybit linear` | `BTCUSDT` | `kline.1`, `confirm=true` | refused |
-| `coinbase` | | refused: deferred | refused: deferred |
+| `--venue` `--market` | Example `--symbol` | `bars` (confirmed 1m) | Ticks | Public addresses |
+|---|---|---|---|---|
+| `binance spot` | `BTCUSDT` | `kline_1m`, `x=true` | `ticks`: raw `trade`, ID+1, healed by `historicalTrades` | `https://api.binance.com`, `wss://stream.binance.com:443` |
+| `binance usdm` | `BTCUSDT` | routed `/market` `kline_1m`, `x=true` | `agg-ticks` only: aggregate prints, healed by `aggTrades` within 48 h; the bars built from them can differ from Binance klines at minute edges (use `bars` for kline-exact bars) | `https://fapi.binance.com`, `wss://fstream.binance.com` |
+| `okx spot` | `BTC-USDT` | `candle1m`, confirm `"1"` | `ticks`: `trades-all`, ID+1, healed by `history-trades` within 3 months | `https://www.okx.com`, `wss://ws.okx.com:443` |
+| `okx swap` | `BTC-USDT-SWAP` | `candle1m`, confirm `"1"`, base volume | `ticks`: `trades-all`, base quantities | `https://www.okx.com`, `wss://ws.okx.com:443` |
+| `bybit spot`, `bybit linear` | `BTCUSDT` | `kline.1`, `confirm=true` | refused | `https://api.bybit.com`, `wss://stream.bybit.com` |
+| `coinbase` | | refused: deferred | refused: deferred | |
+
+The feed uses these addresses by itself, and `--help` prints them. `--rest-url`
+and `--ws-url` name others.
 
 Gates are checked at startup, before any network access. Bybit tick modes stop
 with 23: Bybit trade IDs are not a contiguous cursor and its public REST cannot
@@ -29,7 +32,8 @@ exist. OKX inverse swaps are refused (their contracts are quote-denominated).
 
 ## Build
 
-Requirements: CMake >= 3.20, a C++17 compiler, OpenSSL Crypto, threads, and
+Requirements: CMake >= 3.20, Ninja, a C++17 compiler, OpenSSL Crypto, threads,
+Python 3 (configure looks for it, for the tests), and
 **libcurl >= 8.14.1 with both `ws` and `wss`**. Configure executes a linked
 feature check, and every running binary checks the actually loaded libcurl.
 Cross-compilation without an executable feature check is not qualified.
@@ -42,38 +46,49 @@ compiled: no TLS, CGI, Lua, Duktape, WebDAV, SSI or file serving. For an offline
 build, point `-DPINEFORGE_FEED_CIVETWEB_ARCHIVE=/path/to/civetweb-1.16.tar.gz` at
 a local copy of the same archive; its hash is still checked.
 
+Ubuntu 24.04's own libcurl is too old. There, this builds everything from the
+repository's folder, the CI-pinned curl first:
+
 ```sh
+sudo apt update && sudo apt install ca-certificates cmake curl g++ libssl-dev \
+  ninja-build perl python3 xz-utils
+bash native/feed/tests/build_ci_curl.sh "$PWD/build-curl"
 cmake -S native/feed -B build-feed -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCURL_DIR=/path/to/qualified-curl/lib/cmake/CURL
+  -DCURL_DIR="$PWD/build-curl/lib/cmake/CURL"
 cmake --build build-feed -j4
 ctest --test-dir build-feed --output-on-failure
 ```
 
-`tests/build_ci_curl.sh PREFIX` builds the CI-pinned curl with WebSockets and
-OpenSSL. The isolated `.github/workflows/native-feed.yml` defines Linux amd64,
-Linux arm64 and macOS Release builds, ASan+UBSan, and a separate Linux TSan
-build. The Python sdist excludes `native/` and the Python CI asserts it; the
-wheel is unchanged. Python 3.9+ is used only for the synthetic mock tests;
-public qualification uses Python 3.10+.
+With a qualified curl of your own, leave out the second command and point
+`-DCURL_DIR` at its `lib/cmake/CURL`. `tests/build_ci_curl.sh PREFIX` builds
+curl with WebSockets and OpenSSL; it needs `curl`, `xz`, Ninja, and `shasum`,
+which comes with Perl. The isolated `.github/workflows/native-feed.yml` defines
+Linux amd64, Linux arm64 and macOS Release builds, ASan+UBSan, and a separate
+Linux TSan build. The Python sdist excludes `native/` and the Python CI asserts
+it; the wheel is unchanged. Python 3.9+ is used only for the synthetic mock
+tests; public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 
-**If you run a strategy live at OKX with the `pineforge-feed` of 2.0.0 or 2.0.2:
-it gets no prices any more, and nothing stops.** OKX shuts port 8443 on 11 January
-2027 ([its announcement](https://www.okx.com/help/okx-websocket-port-8443-discontinuation-announcement))
-and says so on every new connection; that feed takes it for the end of the
-connection, connects anew every five seconds, and no bar and no trade comes. The
-log repeats `source_retiring_reconnect`. Start it anew with
-`--ws-url wss://ws.okx.com:443`, with a new folder behind `--state-dir` and
-without `--resume`, for the old folder belongs to the old port and is refused
-(`resume source identity changed`): then bars and trades came at once in our
-test, and nothing changes for you on that day. A run that has waited in the
-meantime holds its position without a price, so look at your account first. Then
-begin by step 5 of
+**If you run a strategy live at OKX with a `pineforge-feed` from before 0.6.3, the
+one of 2.0.0 and 2.0.2 among them: it gets no prices.** It asks at port 8443, and
+11 January 2027 is the day on which OKX shuts that port
+([its announcement](https://www.okx.com/help/okx-websocket-port-8443-discontinuation-announcement)).
+Before that day OKX greets every connection there with this news. Such a feed
+takes it for the end of the connection and connects anew every five seconds: no
+bar and no trade comes, and nothing stops; the log repeats
+`source_retiring_reconnect`. With the port shut it stops by itself with 20, after
+two to four minutes.
+
+A run that has waited in the meantime holds its position without a price, so look
+at your account first. Then take the feed that is built from this page: it uses
+port 443 and goes on with `--resume` in the old folder. Or start the older one
+anew with `--ws-url wss://ws.okx.com:443`, with a new folder behind `--state-dir`
+and without `--resume`, for it refuses the folder of the old port (`resume source
+identity changed`): bars and trades came at once in our test. Either way, begin by
+step 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 what the feed brings sends its orders now, the bars that were missed as well.
-Built from this page, the feed uses port 443 and goes on with `--resume` in the
-old folder.
 
 **Don't let `pineforge-live` 2.0.0 or 2.0.2 send real orders from closed bars
 (`--mode bars`): every market order leaves one chart bar late,** on an hourly
@@ -107,7 +122,6 @@ build-feed/pineforge-feed run --venue binance --market spot --symbol BTCUSDT \
     --webhook-url https://receiver.example/actions
 # OKX swap ticks and USD-M aggregate prints both feed the runner's tick mode:
 build-feed/pineforge-feed run --venue okx --market swap --symbol BTC-USDT-SWAP \
-  --ws-url wss://ws.okx.com:443 \
   --mode ticks --state-dir okx-state --start 2026-10-03T03:20:00Z |
   pineforge-live run --strategy strategy.so --warmup okx-warmup.csv --mode ticks ...
 build-feed/pineforge-feed run --venue binance --market usdm --symbol BTCUSDT \

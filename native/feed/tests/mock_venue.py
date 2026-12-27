@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import socket
@@ -2335,6 +2336,31 @@ class FeedMockTests(unittest.TestCase):
         self.assertEqual(result.stdout, "")
         self.assertIn("Coinbase is deferred", result.stderr)
         self.assertFalse((self.directory / "state").exists())
+
+    def test_help_and_readme_name_the_built_in_addresses(self):
+        """--help prints the very table that the feed uses. The README names the same addresses, and
+        none of its examples needs --ws-url: a venue that moves is changed in one place."""
+        told = subprocess.run([BINARY, "--help"], capture_output=True, text=True, timeout=10)
+        self.assertEqual(told.returncode, 0, told.stderr)
+        rows = re.findall(r"^  (\w+ \w+) +(https://\S+) +(wss://\S+)$", told.stdout, re.M)
+        built_in = {market: {rest, ws} for market, rest, ws in rows}
+        self.assertEqual(
+            sorted(built_in),
+            ["binance spot", "binance usdm", "bybit linear", "bybit spot", "okx spot", "okx swap"],
+        )
+        for market in ("okx spot", "okx swap"):
+            self.assertIn("wss://ws.okx.com:443", built_in[market])
+        readme = (pathlib.Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+        table = [line for line in readme.splitlines() if line.startswith("| `")]
+        named = {
+            market: set(re.findall(r"`((?:https|wss)://[^`]+)`", line))
+            for line in table
+            for market in re.findall(r"`(\w+ \w+)`", line.split("|")[1])
+        }
+        self.assertEqual(named, built_in)
+        examples = "".join(re.findall(r"```sh\n(.*?)```", readme, re.S))
+        self.assertIn("--venue okx", examples)
+        self.assertNotIn("--ws-url", examples)
 
     def serve(
         self, server, mode="bars", extra=(), resume=False, environment=None, listen="127.0.0.1:0"

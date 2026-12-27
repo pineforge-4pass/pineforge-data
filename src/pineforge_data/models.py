@@ -98,9 +98,17 @@ class Instrument:
     settle: str = ""
     provider_id: str = ""
     contract: ContractSpec | None = None
+    #: Smallest step of a price, as the source names it, or ``None`` if it doesn't.
+    price_step: float | None = None
+    #: Smallest step of an order's size in units of ``base``, or ``None``.
+    size_step: float | None = None
 
     def __post_init__(self) -> None:
         _non_empty(self.symbol, "symbol")
+        for name in ("price_step", "size_step"):
+            step = getattr(self, name)
+            if step is not None and (not isfinite(step) or step <= 0):
+                raise ValueError(f"{name} must be finite and positive")
         _non_empty(self.timezone, "timezone")
         _non_empty(self.session, "session")
         _non_empty(self.volume_unit, "volume_unit")

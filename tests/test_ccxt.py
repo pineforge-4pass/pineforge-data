@@ -456,6 +456,16 @@ def test_a_limit_that_ends_earlier_leaves_nothing_to_say() -> None:
     assert [bar.timestamp_ms for bar in got] == [START, START + MINUTE]
 
 
+@pytest.mark.parametrize("seconds", [1, 15, 30])
+def test_bars_shorter_than_half_a_minute_are_never_waited_for(seconds: int) -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    exchange.parse_timeframe = lambda _: float(seconds)
+    request = BarRequest(
+        Instrument("BTC/USDT", venue="fake"), f"{seconds}s", START, START + 9 * MINUTE
+    )
+    assert CcxtProvider("fake", exchange=exchange).seconds_until_final(request) == 0
+
+
 def test_an_end_that_lies_further_back_is_kept() -> None:
     exchange = StillTrading(START + 3 * MINUTE + 1_000)
     instrument = Instrument("BTC/USDT", venue="fake")

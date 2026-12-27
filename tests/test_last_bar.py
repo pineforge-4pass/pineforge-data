@@ -39,7 +39,7 @@ class Exchange:
     async def fetch_ohlcv(
         self, _symbol: str, _timeframe: str, since: int, limit: int, _params: Mapping[str, object]
     ) -> Sequence[Sequence[object]]:
-        first = ENDED - 50 * self.step
+        first = ENDED - 100 * self.step
         times = [time for time in range(first, self.now + 1, self.step) if time >= since]
         final = self.now - self.step - 11 * SECOND
         return [[time, *(FINAL if time <= final else EARLY)] for time in times[:limit]]
@@ -57,13 +57,16 @@ def started(
         received.extend(bars)
         return {"runtime": {}, "backtest": {}}
 
-    def start(timeframe: str, step: int, seconds: int, end: int) -> tuple[list[Any], float, str]:
+    def start(
+        timeframe: str, step: int, seconds: int, end: int, *, back: int = 10, late: int = 0
+    ) -> tuple[list[Any], float, str]:
         exchange = Exchange(ENDED + seconds * SECOND, step)
         slept: list[float] = []
 
         async def sleep(wait: float) -> None:
+            assert not slept, "it waits a second time"
             slept.append(wait)
-            exchange.now += round(wait * SECOND)
+            exchange.now += round(wait * SECOND) + late * SECOND
 
         monkeypatch.setattr(asyncio, "sleep", sleep)
         monkeypatch.setattr(
@@ -73,7 +76,7 @@ def started(
         monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
         received.clear()
         words = f"--provider ccxt --venue made --symbol BTC/USDT --timeframe {timeframe}"
-        times = ["--start", str(ENDED - 10 * step), "--end", str(end)]
+        times = ["--start", str(ENDED - back * step), "--end", str(end)]
         assert backtest.main([*words.split(), *times, "--pine", str(pine)]) == 0
         return list(received), sum(slept), capsys.readouterr().err
 
@@ -92,10 +95,34 @@ def test_the_bar_that_has_just_ended_is_there_and_whole(
     assert [bar.timestamp_ms for bar in bars] == [ENDED - n * step for n in range(10, 0, -1)]
     assert {(bar.close, bar.volume) for bar in bars} == {(11.0, 5.0)}
     waiting = 30 - seconds
-    assert slept == waiting
+    assert 0 <= slept - waiting < 1  # a timer can end a little early
     line = f"Waiting {waiting} second{'s' * (waiting > 1)}: the exchange can still add trades to"
     assert said.count("Waiting") == said.count(line) == (waiting > 0)
     assert "just ended" not in said and "no bars came" not in said
+
+
+@pytest.mark.parametrize(("timeframe", "step"), [("1s", 1), ("15s", 15), ("30s", 30)])
+@pytest.mark.parametrize("ahead", [False, True])
+def test_bars_shorter_than_the_wait_end_with_the_last_final_one(
+    started: Any, timeframe: str, step: int, ahead: bool
+) -> None:
+    end = ENDED + 7 * SECOND + (3_600 * SECOND if ahead else 0)
+    bars, slept, said = started(timeframe, step * SECOND, 7, end, back=60)
+
+    last = (ENDED + 7 * SECOND - 30 * SECOND) // (step * SECOND) * step * SECOND - step * SECOND
+    assert bars[-1].timestamp_ms == last
+    assert {(bar.close, bar.volume) for bar in bars} == {(11.0, 5.0)}
+    assert (slept, said) == (0, "")
+
+
+def test_another_bar_that_ends_in_the_meantime_is_not_waited_for(started: Any) -> None:
+    """The computer slept, or the exchange took its time: one wait, never a second."""
+
+    bars, slept, said = started("1m", 60 * SECOND, 5, ENDED + 86_400 * SECOND, late=40)
+
+    assert [bar.timestamp_ms for bar in bars] == [ENDED - n * 60 * SECOND for n in range(10, 0, -1)]
+    assert {(bar.close, bar.volume) for bar in bars} == {(11.0, 5.0)}
+    assert 25 <= slept < 26 and said.count("Waiting") == 1
 
 
 def test_an_end_further_back_waits_for_nothing(started: Any) -> None:

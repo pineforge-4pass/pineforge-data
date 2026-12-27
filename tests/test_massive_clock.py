@@ -22,11 +22,14 @@ class Market:
     def __init__(self, monkeypatch, *, skew=0, delay=0, header=False, status="OK"):
         self.now = NOW
         self.skew, self.delay, self.header, self.status = skew, delay, header, status
+        self.nap = self.slept = 0  # how long it sleeps over an answer, and slept in all
         self.calls = []
         self.trades = [NOW - 8 * HOUR, NOW - 5 * HOUR, NOW]
         # These are independent: time spent in requests also advances the source clock.
         monkeypatch.setattr(time, "time_ns", lambda: (self.now + self.skew) * 1_000_000)
-        monkeypatch.setattr(time, "monotonic_ns", lambda: (self.now - START) * 1_000_000)
+        monkeypatch.setattr(
+            time, "monotonic_ns", lambda: (self.now - START - self.slept) * 1_000_000,
+        )
         self.source = provider("massive", request=self.request)
 
     async def request(self, method, url, headers, body):
@@ -43,7 +46,9 @@ class Market:
         page = dict(status=self.status, ticker=path[6], adjusted=not path[6].startswith("X:"),
                     results=rows, resultsCount=len(rows), queryCount=len(rows))
         headers = {"date": formatdate(self.now / 1000, usegmt=True)} if self.header else {}
-        self.now += self.delay
+        self.now += self.delay + self.nap
+        self.slept += self.nap
+        self.nap = 0
         return 200, headers, json.dumps(page).encode()
 
     def read(self, end, *, coin=False):
@@ -125,12 +130,44 @@ def test_one_clock_for_two_years_then_advance_monotonically(monkeypatch):
     assert market.calls.count(STATUS) == 1 and market.calls[-1] == STATUS
     assert len(market.calls) == cost["questions"]
     market.now += 2 * HOUR
-    market.skew = -5 * HOUR
     _, later = market.read(market.now)
     assert later["covered_through_ms"] == market.now - 15 * MINUTE
     assert market.calls.count(STATUS) == 1
+    # Somebody sets the clock on the wall: one question more, and the same rows.
+    market.skew = -5 * HOUR
+    _, again = market.read(market.now)
+    assert again["covered_through_ms"] == market.now - 15 * MINUTE
+    assert market.calls.count(STATUS) == 2
     market.header = True
     market.now += 10 * MINUTE
     _, after = market.read(market.now)
     assert after["covered_through_ms"] == market.now - 15 * MINUTE
-    assert market.calls.count(STATUS) == 1
+    assert market.calls.count(STATUS) == 2
+
+
+def test_a_page_left_open_overnight_asks_for_the_time_again(monkeypatch):
+    market = Market(monkeypatch)
+    market.read(NOW)
+    market.now += 8 * HOUR
+    market.slept = 8 * HOUR - 10 * MINUTE  # The running clock stands still meanwhile.
+    market.trades.append(NOW + 3 * HOUR)
+    data, facts = market.read(market.now)
+    assert facts["covered_through_ms"] == market.now - 15 * MINUTE
+    assert data.splitlines()[-1].startswith(b"%d," % (NOW + 3 * HOUR))
+    assert market.calls.count(STATUS) == 2
+    market.now += 10 * MINUTE
+    market.read(market.now)
+    assert market.calls.count(STATUS) == 2
+
+
+@pytest.mark.parametrize("asked_before", [True, False])
+def test_prices_that_came_before_the_sleep_are_as_old_as_they_are(monkeypatch, asked_before):
+    market = Market(monkeypatch)
+    market.trades = [NOW - HOUR, NOW - MINUTE]
+    if asked_before:
+        market.read(NOW)
+    market.nap = 8 * HOUR
+    data, facts = market.read(NOW)
+    assert facts["covered_through_ms"] == NOW - 15 * MINUTE
+    assert data.splitlines()[1:] == [f"{NOW - HOUR},2,3,1,2,2".encode()]
+    assert market.calls.count(STATUS) == 1 + asked_before

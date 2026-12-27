@@ -94,4 +94,5 @@ def test_ctrl_c_ends_a_check_with_one_line() -> None:
     run.stdin.flush()
     os.killpg(run.pid, signal.SIGINT)
     printed, said = run.communicate(timeout=30)
-    assert (run.returncode, printed, said) == (130, b"", b"stopped.\n")
+    # Ended by the signal itself: a shell stops its loop over many files only then.
+    assert (run.returncode, printed, said) == (-signal.SIGINT, b"", b"stopped.\n")

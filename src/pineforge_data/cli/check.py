@@ -555,7 +555,13 @@ def main(argv: list[str] | None = None) -> int:
         return _check(argv)
     except KeyboardInterrupt:
         print("stopped.", file=sys.stderr)
-        return 130  # what a shell sees when Ctrl-C ends a program
+        # Python ends itself by the same signal, so that a loop in a shell stops with it.
+        # One line has said it: only the list of calls is left out.
+        others = sys.excepthook
+        sys.excepthook = lambda kind, value, calls: (
+            None if issubclass(kind, KeyboardInterrupt) else others(kind, value, calls)
+        )
+        raise
 
 
 def _check(argv: list[str] | None) -> int:

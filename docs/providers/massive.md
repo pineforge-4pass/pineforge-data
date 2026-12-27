@@ -50,15 +50,17 @@ timestamp,open,high,low,close,volume
 ## Before you test with a share
 
 - **Hours.** An hour of a share begins on the full hour at Massive. The bar of 9:00 holds half an hour from before the
-  opening, and TradingView's ordinary chart begins at 9:30. So for a chart of hours take `15m` or `1m`, and let the run
-  make the hours.
-- **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A run keeps every bar that its
-  file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
-  `regular_day` below. To keep them all, name three things in your `market.json`: `"session": "0400-2000"`,
-  `"session_kind": "extended"` and `"regular_hours": "0930-1600"`. Without the third a requested day would count the
-  evening, too, and close at 20:00.
+  opening, and TradingView's ordinary chart begins at 9:30. So for a chart of hours take `15m` or `1m`, and let the
+  backtest make the hours.
+- **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A backtest keeps every bar that
+  its file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
+  `regular_day` below. To keep them all, write three things into `market.json`, the file in which you
+  [say which market it is](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is):
+  `"session": "0400-2000"`, `"session_kind": "extended"` and `"regular_hours": "0930-1600"`. Without the third a
+  requested day would count the evening, too, and close at 20:00.
 - **Splits.** Prices are adjusted for every split up to today. A new split changes all older prices, so load all months
-  anew after it: those that you had no longer fit the new ones.
+  anew after it: those that you had no longer fit the new ones. The program for [every day](#the-same-file-every-day)
+  notices a split by itself.
 
 ```python
 from datetime import datetime
@@ -85,13 +87,37 @@ Your key lies in your own `request` function, in memory, and nowhere else. The r
 it, keep it in a file or put it into an error.
 
 Send the key in the header `Authorization`, never in an address: addresses end up in logs. Don't print the text of a
-failed answer either, because it can quote the key. This function keeps to both. `send` is yours. It sends one question,
-follows no redirect, and returns the status, the headers with their names in small letters, and the answer as bytes:
+failed answer, because it can quote the key. And don't follow a redirect: Python does that by itself and takes the key
+along. These functions keep to all three. `send` asks one question and returns the status, the headers with their names
+in small letters, and the answer as bytes. A function of your own that does the same can take its place.
 
 ```python
+import asyncio
+import urllib.error
+import urllib.request
 from urllib.parse import unquote
 
 from pineforge_data.page import Refusal
+
+
+class Stay(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def ask(method, url, headers, body):
+    question = urllib.request.Request(url, body, headers, method=method)
+    try:
+        answer = urllib.request.build_opener(Stay).open(question, timeout=60)
+    except urllib.error.HTTPError as error:
+        answer = error  # 401 or 429 is an answer, too
+    with answer:
+        hints = {name.lower(): value for name, value in answer.headers.items()}
+        return answer.status, hints, answer.read()
+
+
+async def send(method, url, headers, body):
+    return await asyncio.to_thread(ask, method, url, headers, body)
 
 
 def authorized(send, key):
@@ -117,6 +143,9 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 
 ## What you can ask for
 
+Lines with `await` belong into an `async` function of yours. To try them by hand, start `python -m asyncio`: there they
+work as they stand.
+
 | | shares | coins |
 |---|---|---|
 | find the symbol | `await source.markets("name or ticker")` | `await source.coin("BTC/USD")` |
@@ -125,7 +154,8 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 | prices | adjusted for splits | as traded |
 
 `markets` finds the common shares of US companies. A fund such as SPY or a foreign company's receipt such as TSM isn't
-in that list; give its symbol to `month` yourself.
+in that list; give its symbol to `month` yourself, letter for letter as Massive writes it: `spy` isn't `SPY`. For a
+symbol that it doesn't know, Massive may send no error, only an answer without bars.
 
 `await source.coin("BTC/USD", historical=True)` finds a pair that isn't traded any more, too. Use the symbol exactly as
 it comes back.
@@ -137,20 +167,101 @@ the next. A week belongs to the month of its opening Monday. A minute without a 
 `await source.reckon(kind, symbol, timeframe, from_ms, to_ms)` estimates the number of questions and how long they take
 at five a minute. An answer in several pages takes extra questions. Let all your downloads wait in one queue.
 
-## A month that isn't over yet
+## The same file, every day
 
-`facts["covered_through_ms"]` says how far the bars reach. The last 24 hours can still change: Massive says of US shares
-that cancelled and corrected trades are normally out of their bars by the morning after. So go on from
-`facts["settled_through_ms"]` the next time, which lies a day behind the clock, and put the new bars in place of the old
-ones from there on. On the first day of a month that moment lies in the month before: ask for the rest of that month
-once more, too.
+This program loads every bar since a first day into a file. Start it again on another day, and it adds what is new:
 
-A bar counts from a quarter of an hour after its end, because until then Massive can still add late trades to it.
-Massive says so of US shares; of coins it says nothing, and their bars wait just as long. A header `date` in the answer
-tells the time at Massive. In a browser that header can't be seen, and the prices of some plans come with a delay. Then
-a bar counts once a later one has begun at least a quarter of an hour after its end, or once a day has passed.
+```python
+import asyncio
+import time
+from datetime import UTC, datetime
 
-To check the minute bars from the example, continue with:
+from pineforge_data.page import Refusal
+
+NAMES = "timestamp,open,high,low,close,volume\n"
+WEEK = 7 * 86_400_000
+
+
+def opening(row):
+    return int(row.split(",")[0])
+
+
+def next_month(moment):
+    day = datetime.fromtimestamp(moment / 1000, UTC)
+    year, month = divmod(12 * day.year + day.month, 12)
+    return int(datetime(year, month + 1, 1, tzinfo=UTC).timestamp()) * 1000
+
+
+async def load(source, kind, symbol, timeframe, start):
+    """The bars from `start` until now, and what the reader says of each month."""
+    rows, parts = [], []
+    while True:
+        end = next_month(start)
+        try:
+            data, facts = await source.month(kind, symbol, timeframe, start, end)
+        except Refusal as refusal:
+            if refusal.code == "rate_limit":
+                await asyncio.sleep(max(1, refusal.wait_until_ms / 1000 - time.time()))
+                continue
+            if parts and refusal.code in ("delayed", "invalid_request"):
+                return rows, parts  # no bar of the new month is over yet
+            raise
+        rows += data.decode().splitlines(keepends=True)[1:]
+        parts.append(facts)
+        if facts["covered_through_ms"] < end:
+            return rows, parts  # the next month waits, so that no hole is left
+        start = end
+
+
+async def grow(source, path, kind, symbol, timeframe, first):
+    """Load every bar since `first`, or only what is new if the file is there."""
+    old = path.read_text().splitlines(keepends=True)[1:] if path.exists() else []
+    start = max(first, opening(old[-1]) - WEEK) if old else first
+    rows, parts = await load(source, kind, symbol, timeframe, start)
+    twice = [row for row in rows if old and opening(row) <= opening(old[-1])]
+    if not rows or (old and not twice):
+        raise RuntimeError(f"{symbol}: no bars came where there have to be some. "
+                           f"{path} stays as it is.")
+    if old and len(set(twice).intersection(old)) <= len(twice) / 2:
+        # Most of the bars that came twice are others now, as after a split.
+        start = first
+        rows, parts = await load(source, kind, symbol, timeframe, start)
+    kept = [row for row in old if opening(row) < start]
+    whole = path.with_name(path.name + ".new")
+    whole.write_text("".join([NAMES, *kept, *rows]))
+    whole.replace(path)
+    return parts
+```
+
+For the minutes of `XMPL` since 1 January 2024, in milliseconds (UTC), with your key and `from pathlib import Path`:
+
+```text
+source = provider("massive", request=authorized(send, key))
+asyncio.run(grow(source, Path("xmpl.csv"), "stock", "XMPL", "1m", 1704067200000))
+```
+
+At five questions a minute, a year takes about six minutes the first time. The file is written at the end, when
+everything is there; if the program stops earlier, the file is as it was. For the regular day alone, keep this file and
+make a second one from it with `regular_day`.
+
+What the program takes care of, for one that you write yourself:
+
+- **The last week can still change.** Massive says of US shares that cancelled and corrected trades are normally out of
+  their bars by the morning after the session, and behind a weekend with a holiday that morning is days away. So the
+  program asks for the last week once more each time, and puts the new bars in place of the old ones, all of them.
+  `facts["settled_through_ms"]` is the moment a week behind the clock.
+- **No hole between two months.** One call takes one calendar month at most. `facts["covered_through_ms"]` says how far
+  its bars reach. The next month is asked for only when that is the end of the month.
+- **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
+  can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
+  long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen, and the prices
+  of some plans come with a delay. Then a bar counts once a later one has begun at least a quarter of an hour after its
+  end, or once a day has passed by your computer's clock, which has to be right.
+
+## Is something missing?
+
+`facts["warning"]` has a sentence on it if a month has a pause that is too long, and otherwise nothing. To check the
+minute bars from the example, continue with:
 
 ```python
 from pineforge_data.coverage import month_coverage
@@ -161,7 +272,8 @@ if coverage.warning:
     print(coverage.warning)
 ```
 
-For several months, put each month's facts in `parts` in order, including empty months. Use the same market and bar
+For several months, put each month's facts in `parts` in order, including empty months; `load` and `grow` return such a
+list. Use the same market and bar
 size throughout. Each part must start where the previous one ended. Set `timeframe_ms` to the bar length in
 milliseconds and use `closes=False` for coins. This check needs a fixed bar length; calendar months vary in length.
 

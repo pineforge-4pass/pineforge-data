@@ -5,7 +5,9 @@ from __future__ import annotations
 import codecs
 import math
 import re
+import zlib
 from array import array
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, NotRequired, Protocol, TypedDict, cast
@@ -20,7 +22,9 @@ if TYPE_CHECKING:
 File = str | bytes | Iterable[str | bytes]
 _MAX_LINE = 65_536
 _MAX_WAITING = 100_000
-_MAX_REVERSED = 500_000
+_BLOCK_ROWS = 4096
+_MAX_KEPT = 4096
+_EXCELS_ROWS = 16
 _PACKED = (
     b"PK\x03\x04", b"\x1f\x8b", b"\xd0\xcf\x11\xe0", b"7z\xbc\xaf", b"Rar!",
     b"\x28\xb5\x2f\xfd", b"\xfd7zX", b"PAR1",
@@ -395,6 +399,20 @@ class _Problem(NamedTuple):
     column: str | None = None
     engine: str | None = _UNKNOWN
     missing: list[str] | None = None
+    fields: tuple[int, int] | None = None
+
+
+@dataclass(slots=True)
+class _Stretch:
+    """Rows one behind another that end before the volume, all with as many cells."""
+
+    start: int
+    width: int
+    count: int = 0
+
+    def excels(self) -> bool:
+        """Excel leaves the last separator out where the last column is empty in sixteen rows."""
+        return self.start > _EXCELS_ROWS and self.count >= _EXCELS_ROWS
 
 
 def _dated(cells: list[str], place: int, prices: Iterable[int], dates: Dates) -> bool:
@@ -526,8 +544,20 @@ class _Reader:
         self.last: int | None = None
         self.ended: int | None = None
         self.descending = False
-        self.ordered = True
+        # A file with its newest bar first is kept until its end, in packed blocks.
         self.turned = array("d")
+        self.blocks: deque[bytes] = deque()
+        self.stepped: int | None = None
+        self.rising = 0  # steps up in time less steps down, in such a file
+        # Rows that end before the volume, until it is known whether they have lost something.
+        self.kept: deque[tuple[_Record, _Stretch | None]] = deque()
+        self.stretch: _Stretch | None = None
+        self.folded = 0  # line breaks within cells so far: Excel counts rows, not lines
+        self.filled = False  # some row has a volume, or no column is named so
+        self.whole = False  # some row is as wide as the heading
+        self.misnamed = False  # no row has a cell for one of the names
+        self.tired = False  # too many rows were kept: those that went on are no longer here
+        self.passed: _Problem | None = None  # the first of them
         self.rows = 0
 
     def _line(self, line: int) -> int:
@@ -550,6 +580,8 @@ class _Reader:
         }
         if problem.missing is not None:
             fault["values"] = {"columns": problem.missing}
+        elif problem.fields is not None:
+            fault["values"] = {"fields": problem.fields[0], "headings": problem.fields[1]}
         if self.source.utf8 and self.quotable and problem.engine != _UNKNOWN:
             words = problem.engine
             if cell_error and words:
@@ -716,7 +748,10 @@ class _Reader:
         self._settle(layout, column, complete=False)
 
     def _look_at_numbers(self, row: _Record, layout: Layout) -> None:
+        joined = len(row.cells) - 1 if self._joined(row.cells, layout) else -1
         for pos in layout.numeric():
+            if pos == joined:
+                continue
             sign = _sign(cell(row.cells, pos))
             if sign in (".", ","):
                 self.decimal = sign
@@ -1006,7 +1041,78 @@ class _Reader:
                 choices = [pos for pos in layout.volumes if pos in self.active]
                 self._ask("column", row.end, "volume", choices)
 
+    @staticmethod
+    def _joined(cells: list[str], layout: Layout) -> bool:
+        """Whether a comma in the last cell may stand between it and the volume."""
+        return len(cells) <= layout.volume and layout.separator != "," and "," in cells[-1]
+
+    def _cut(self, row: _Record, layout: Layout, column: TimeColumn) -> None:
+        fields = (len(row.cells), layout.width)
+        self._lost(row, layout, column, [_Problem("columns", row.start, fields=fields)])
+
     def _row(self, row: _Record, layout: Layout, column: TimeColumn) -> None:
+        """Read a row. One that ends before the volume may have to wait for the rows behind it."""
+        cells, volume = row.cells, layout.volume
+        number = row.start - self.folded
+        self.folded += row.end - row.start
+        if self.filled and not self.kept and len(cells) > volume:
+            self.stretch = None
+            self._read(row, layout, column)
+            return
+        if volume < 0:
+            self.filled = True
+            self._read(row, layout, column)
+            return
+        self.whole |= len(cells) >= layout.width
+        needed = max(column.index, *layout.prices.values())
+        if len(cells) > volume or len(cells) <= needed:
+            self.stretch = None
+            if cell(cells, volume).strip(SPACE) and not self.filled:
+                self.filled = True
+                if self.passed:
+                    self._fault(self.passed)
+        elif self.misnamed or (self.decimal != "," and self._joined(cells, layout)):
+            self._cut(row, layout, column)
+            return
+        else:
+            if self.stretch is None or self.stretch.width != len(cells):
+                self.stretch = _Stretch(number, len(cells))
+            self.stretch.count += 1
+        self.kept.append((row, self.stretch))
+        self._judge(layout, column)
+
+    def _judge(self, layout: Layout, column: TimeColumn, *, complete: bool = False) -> None:
+        """Pass kept rows on, in their order, as soon as it is known what each of them is."""
+        end = complete or (not self.filled and (self.tired or len(self.kept) >= _MAX_KEPT))
+        if end and not (self.tired or self.filled or self.whole) and self.kept:
+            self.misnamed = 2 * sum(self._impossible(row, layout) for row, _ in self.kept) > len(
+                self.kept)
+        current = self.quotable
+        while self.kept and not self.done:
+            row, stretch = self.kept[0]
+            lost = False
+            if stretch is not None and not stretch.excels():
+                growing = stretch is self.stretch and stretch.start > _EXCELS_ROWS
+                if not end and (growing or not self.filled):
+                    break
+                lost = self.filled or self.misnamed
+                if not lost and not complete and self.passed is None:
+                    self.passed = _Problem("columns", row.start,
+                                           fields=(stretch.width, layout.width))
+            self.kept.popleft()
+            self.quotable = row.quotable
+            (self._cut if lost else self._read)(row, layout, column)
+        self.quotable = current
+        self.tired |= end
+
+    def _impossible(self, row: _Record, layout: Layout) -> bool:
+        prices = [_number(cell(row.cells, pos), self.decimal) for pos in layout.prices.values()]
+        if any(price is None for price in prices):
+            return True
+        opening, high, low, close = (float(price or 0) for price in prices)
+        return high < max(opening, close) or low > min(opening, close)
+
+    def _read(self, row: _Record, layout: Layout, column: TimeColumn) -> None:
         cells, start, line, _ = row
         ms = self._moment(cells, column)
         bad_time = None
@@ -1028,7 +1134,6 @@ class _Reader:
         if ms is not None and self.last is not None and (
             ms >= self.last if self.descending else ms <= self.last
         ):
-            self.ordered = False
             self._note(_Problem("time_order", line, column.name))
 
         problems: list[_Problem] = []
@@ -1078,13 +1183,14 @@ class _Reader:
             self._note(_Problem("high_below", line, "high"))
         if self.descending:
             self.last = ms if self.last is None else min(self.last, ms)
+            if self.stepped is not None:
+                self.rising += 1 if ms > self.stepped else -1
+            self.stepped = ms
             self.turned.extend((start, ms, opening, high, low, close,
                                 math.nan if volume is None else volume))
-            if len(self.turned) >= 7 * _MAX_REVERSED:
-                self.ordered = False
-                self._note(_Problem("time_order", int(self.turned[7]), column.name))
-                self._flush()
-                self.descending = False
+            if len(self.turned) >= 7 * _BLOCK_ROWS:
+                self.blocks.append(zlib.compress(self.turned.tobytes(), 1))
+                del self.turned[:]
         else:
             self.last = ms if self.last is None else max(self.last, ms)
             self._send(start, ms, opening, high, low, close, volume)
@@ -1125,13 +1231,23 @@ class _Reader:
         self.rows += 1
 
     def _flush(self) -> None:
-        rows = self.turned
-        positions = range(len(rows) - 7, -1, -7) if self.ordered else range(0, len(rows), 7)
+        """Passes the kept bars on from the file's end; as they stand if most of them go up."""
+        turned = self.rising <= 0
+        if turned:
+            self._pass(self.turned, turned)
+        while self.blocks:
+            block = self.blocks.pop() if turned else self.blocks.popleft()
+            self._pass(array("d", zlib.decompress(block)), turned)
+        if not turned:
+            self._pass(self.turned, turned)
+        del self.turned[:]
+
+    def _pass(self, rows: array[float], turned: bool) -> None:
+        positions = range(len(rows) - 7, -1, -7) if turned else range(0, len(rows), 7)
         for index in positions:
             start, ms, opening, high, low, close, volume = rows[index:index + 7]
             self._send(int(start), int(ms), opening, high, low, close,
                        None if math.isnan(volume) else volume)
-        del rows[:]
 
     def _lose(self, problem: _Problem) -> None:
         if self.waiting:
@@ -1185,6 +1301,8 @@ class _Reader:
             self._lack_names()
         if self.layout and self.column and self.waiting:
             self._settle(self.layout, self.column, complete=True)
+        if self.layout and self.column and self.kept and not self.done:
+            self._judge(self.layout, self.column, complete=True)
         if self.done:
             return self.result
         self._flush()

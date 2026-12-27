@@ -356,6 +356,11 @@ def sentence_of(kind: Kind, count: int, of: int | None, values: Values) -> str:
                 "The columns can't be told apart: a comma, a semicolon, a tab or a vertical "
                 "bar has to stand between them."
             )
+        case "columns" if "fields" in values:
+            return (
+                f"A row has {values['fields']} fields, the heading {values['headings']}: "
+                "a field or a separator may be missing."
+            )
         case "columns":
             columns = _columns(values)
             lacks = _say(len(columns), "is no column", "are no columns")

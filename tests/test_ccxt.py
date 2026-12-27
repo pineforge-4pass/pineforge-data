@@ -111,7 +111,7 @@ class FakeCcxtExchange:
         }
 
     def milliseconds(self) -> int:
-        return START + 3 * MINUTE
+        return START + 3 * MINUTE + 30_000
 
     def parse_timeframe(self, timeframe: str) -> float:
         assert timeframe == "1m"
@@ -283,7 +283,7 @@ def test_a_request_within_the_first_day_of_1970_begins_at_zero() -> None:
 
     exchange = FakeCcxtExchange()
     exchange.ohlcv = [[minute * MINUTE, 10.0, 12.0, 9.0, 11.0, 5.0] for minute in range(4)]
-    exchange.milliseconds = lambda: 4 * MINUTE
+    exchange.milliseconds = lambda: 4 * MINUTE + 30_000
     request = BarRequest(Instrument("BTC/USDT", venue="fake"), "1m", 0, 4 * MINUTE)
 
     bars = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
@@ -362,7 +362,7 @@ def test_fetch_bars_goes_on_when_an_answer_holds_only_older_bars() -> None:
 def test_fetch_bars_asks_for_nothing_behind_the_present() -> None:
     exchange = PausingExchange([0, 1], now=1_000)
 
-    with pytest.warns(IncompleteBarsWarning, match="last 17 hours before 1970-01-02 16:40"):
+    with pytest.warns(IncompleteBarsWarning, match="last 17 hours before 1970-01-02 16:39"):
         assert fetch_minutes(exchange, 1_000_000) == [0, 1]
     assert max(exchange.asked) < START + 1_000 * MINUTE
 

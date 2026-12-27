@@ -5,6 +5,9 @@ use crate::{
     stamp::{Written, DAY, END, HOUR, MINUTE},
 };
 
+// What pineforge-fetch writes: this time, in milliseconds, is the opening of each bar.
+const OPENINGS: [&str; 6] = ["timestamp", "open", "high", "low", "close", "volume"];
+
 fn records(pending: &[Waiting]) -> impl Iterator<Item = &Saved> {
     pending.iter().filter_map(|item| match item {
         Waiting::Record(row) => Some(row),
@@ -189,6 +192,10 @@ impl Reader {
                 }
             }
         }
+        let mut openings = layout
+            .names
+            .as_ref()
+            .is_some_and(|names| names.iter().eq(OPENINGS));
         let mut moments = Vec::new();
         let mut earliest = None;
         let mut second = None;
@@ -206,6 +213,8 @@ impl Reader {
                         earliest.get_or_insert(row.span.start);
                         latest = Some(row.span.start);
                         moments.push(ms);
+                        openings =
+                            openings && trim(cell(row.cells, column.index)) == ms.to_string();
                         if !candidates.is_empty() {
                             self.paired(&mut candidates, row.cells, column, ms);
                         }
@@ -231,6 +240,7 @@ impl Reader {
             beginning,
             closing_only,
             paired_close: !candidates.is_empty(),
+            openings,
         });
         self.mark = mark;
         if let Some(mark) = &self.mark {

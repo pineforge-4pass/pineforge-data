@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from itertools import chain
 from math import isclose
 from pathlib import Path
+from subprocess import list2cmdline
 from typing import BinaryIO, TextIO
 
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
@@ -451,6 +454,17 @@ def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
     return f"The columns were read like this: {words}."
 
 
+def _day_question(argv: Sequence[str]) -> str:
+    """What stands on top when a file of days leaves open which end its midnights mark."""
+    write = list2cmdline if os.name == "nt" else shlex.join
+    said = [write(["pineforge-check", *argv, "--day-stamp", answer])
+            for answer in ("beginning", "end")]
+    return ("A question first: does the time on each daily bar mark the beginning or the end of "
+            "that day (day_stamp)? The file doesn't say it. If you know it, use one of these "
+            f"commands:\n  {said[0]}\n  {said[1]}\n"
+            "Without the answer, this is what the check finds:")
+
+
 def _say(text: str) -> None:
     """Print a column's name in another form where the console can't write it."""
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
@@ -529,6 +543,10 @@ def main(argv: list[str] | None = None) -> int:
             pieces = _pieces(stream)
             sample = next(pieces, b"")
             reader = _first_look(sample, facts, told, args.bar)
+            # A program that asks for the report gets the question. A person gets the rest, too.
+            unsaid = not args.json and reader.result.question == "day_stamp"
+            if unsaid:
+                told["dayStamp"] = "unknown"
             if reader.closing is None:
                 told.pop("closing", None)
             named = args.bar or "closing" in told
@@ -554,11 +572,17 @@ def main(argv: list[str] | None = None) -> int:
     if _outside_the_period(report, start, end):
         passed_by.append("The file has bars outside the period that you named with --asked-from "
                          "and --asked-to.")
+    if reader.day_answer == "beginning" and args.day_stamp is None:
+        passed_by.append("Each time was read as the opening of its day, as pineforge-fetch writes "
+                         "it. If this file comes from elsewhere and its times mark the end of the "
+                         "day, add --day-stamp end.")
     if args.json:
         print(json.dumps(report))
         for line in passed_by:
             print("pineforge-check: " + line, file=sys.stderr)
     else:
+        if unsaid:
+            _say(_day_question(sys.argv[1:] if argv is None else argv))
         print(report_text(report, told=told))
         for hint in _hints(report, args, reader, sample, told):
             _say(hint)

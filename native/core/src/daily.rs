@@ -421,6 +421,8 @@ pub(crate) struct Sample<'a> {
     pub(crate) beginning: bool,
     pub(crate) closing_only: bool,
     pub(crate) paired_close: bool,
+    /// The downloader's own form: its times are openings.
+    pub(crate) openings: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -531,11 +533,12 @@ fn day_mark(sample: &Sample<'_>) -> Option<DayMark> {
 
 impl Sample<'_> {
     fn answer(&self) -> Option<&'static str> {
-        self.answer.map(|answer| match answer {
-            "end" => "end",
-            "unknown" => "unknown",
-            _ => "beginning",
-        })
+        match self.answer {
+            Some("end") => Some("end"),
+            Some("unknown") => Some("unknown"),
+            Some(_) => Some("beginning"),
+            None => self.openings.then_some("beginning"),
+        }
     }
 
     fn broker_close(&self, mark: DayMark, dates: &[i64]) -> (Option<DayMark>, Decision) {

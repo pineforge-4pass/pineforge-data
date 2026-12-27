@@ -421,17 +421,22 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             pull_policy=args.pull_policy,
             timeout_seconds=args.execution_timeout,
         )
-        container = await asyncio.to_thread(
-            runtime.run,
-            pine_source,
-            bars,
-            instrument=instrument,
-            source=provider_name,
-            options=options,
-            strategy_params=strategy_params,
-            strategy_overrides=strategy_overrides,
-            syminfo=said,
-        )
+        try:
+            container = await asyncio.to_thread(
+                runtime.run,
+                pine_source,
+                bars,
+                instrument=instrument,
+                source=provider_name,
+                options=options,
+                strategy_params=strategy_params,
+                strategy_overrides=strategy_overrides,
+                syminfo=said,
+            )
+        except asyncio.CancelledError:
+            # Ctrl-C. Docker hands it on, but the container doesn't heed it, and the thread waits.
+            runtime.stop()
+            raise
     required_sections = ("runtime", "backtest")
     if any(section not in container for section in required_sections):
         raise RuntimeError("Docker report is missing a required section")

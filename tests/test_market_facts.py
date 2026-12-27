@@ -27,6 +27,7 @@ from pineforge_data import (
 from pineforge_data.backtest import BacktestOptions
 from pineforge_data.cli.backtest import main
 from pineforge_data.coverage import bar_coverage
+from pineforge_data.market_facts import run_warnings
 from pineforge_data.release_contract import write_release_inputs
 from pineforge_data.server_client import BacktestServerError, FastApiBacktestClient
 
@@ -416,6 +417,28 @@ def test_what_the_run_says_stands_on_the_screen(
         "(request_ended_next_day)",
         'warning: {"bars": 7} (something_new)',
         "warning: {} (bare)",
+    ]
+
+
+@pytest.mark.parametrize(("facts", "words"), [
+    ({"session": "24x7", "timezone": "UTC"},
+     "session 24x7, timezone UTC. Its days, weeks and months are cut at midnight UTC then, which "
+     "is wrong for a share and for a currency pair"),
+    ({"session": "24x7"},
+     "session 24x7. Its days, weeks and months are cut at midnight in the market's time zone then, "
+     "which is wrong for a share and for a currency pair"),
+    ({"timezone": "UTC", "currency": "USD"},
+     "timezone UTC, currency USD. The trading hours are read as UTC then, so days, weeks and "
+     "months can begin at a wrong hour"),
+    ({"pointvalue": 1}, "pointvalue 1"),
+])
+def test_what_follows_when_hours_or_time_zone_are_not_named(
+    facts: dict[str, object], words: str,
+) -> None:
+    said = {"code": "symbol_facts_by_default", "args": {"facts": facts, "hint": "give them"}}
+    assert run_warnings({"diagnostics": {"warnings": [said]}}) == [
+        f"nobody named these facts of the market, so the run took {words} "
+        "(symbol_facts_by_default)"
     ]
 
 

@@ -71,22 +71,25 @@ def test_a_file_of_somebody_elses_stays_and_nothing_runs(
 
 @pytest.mark.parametrize("output", [[], ["--output", "report.json"]])
 @pytest.mark.parametrize(("option", "said", "words"), [
-    ("--provider-config", '{"path": "prices.csv"}',
-     '--provider-config takes the name of a file. Write {"path": "prices.csv"} into one, such as '
-     "options.json, and say --provider-config options.json"),
     ("--provider-config", "nowhere.json",
      "--provider-config nowhere.json: No such file or directory"),
-    ("--strategy-params", '{"Length": 14}',
-     '--strategy-params takes the name of a file. Write {"Length": 14} into one, such as '
-     "options.json, and say --strategy-params options.json"),
     ("--strategy-overrides", "strategy.pine",
      "--strategy-overrides strategy.pine isn't a JSON file: Expecting value: line 1 column 1 "
      "(char 0)"),
     ("--strategy-params", "list.json",
      "--strategy-params list.json: expected an object with options"),
-    ("--syminfo", '{"mintick": 0.01}',
-     '--syminfo takes the name of a file. Write {"mintick": 0.01} into one, such as options.json, '
-     "and say --syminfo options.json"),
+    *(
+        (option, said, f"{option} takes the name of a file. Write what stands between the quotes "
+         f"into one, such as options.json, and say {option} options.json")
+        for option, said in (
+            ("--provider-config", '{"path": "prices.csv"}'),
+            # What is typed can hold a key, and a path turns // into /: nothing of it is repeated.
+            ("--provider-config", '{"apiKey": "my-secret", "url": "https://example.org/a"}'),
+            ("--strategy-params", '{"apiKey": "my-secret", "url": "https://example.org/a"}'),
+            ("--strategy-overrides", ' {"apiKey": "my-secret", "url": "https://example.org/a"}'),
+            ("--syminfo", '{"apiKey": "my-secret", "url": "https://example.org/a"}'),
+        )
+    ),
 ])
 def test_an_option_that_names_a_file_says_what_is_wrong_with_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],

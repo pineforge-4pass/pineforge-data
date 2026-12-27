@@ -18,7 +18,8 @@ pineforge-check prices.csv --json
 
 The first command prints a summary and examples with line numbers. The second prints
 the same report as JSON (`price-check/1`), with up to 20 places for each finding.
-A hundred thousand rows take a few seconds, a million about a minute.
+A hundred thousand rows take a few seconds, a million about a minute, ten million up to
+ten minutes and half a gigabyte of memory.
 To read standard input instead of opening a file, use:
 
 ```console
@@ -92,7 +93,8 @@ In such a file, `session_holidays` is the list of days off, and
 early close. The `market.json` that
 [the Docker image reads](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is)
 works here, too, but for hours with a U. What a check has no use for is passed over, and
-names that it doesn't know are printed, so a slip shows.
+names that it doesn't know are printed, so a slip shows. Of a market profile the check
+reads `syminfo` alone; the names of its other parts are printed.
 
 ## How to read a report
 
@@ -132,7 +134,7 @@ beside each time, the command names the answer that it didn't use.
 | writes dates like 03/04/2025 | `--day-first` or `--month-first` |
 | writes prices like 27,100 | `--decimal comma` if that is 27.1, `--decimal point` if it is 27100 |
 | has columns with other names, or two that could be the close | `--column close=Settle` or `--column close=5`, once for each column. A date in a column of its own is `--column date=1`. |
-| stamps its bars at their end | `--closing 60` for bars of 60 minutes |
+| stamps its bars at their end | `--closing 60` for bars of 60 minutes. If the file has their beginning as well, in a column like `open_time`, leave the option out. |
 | doesn't show how long a bar is | `--bar 240` for four hours, `--bar 30S` for 30 seconds, `--bar D`, `--bar W` or `--bar M`. Four-hour bars of a share need it if a day begins with a short one, at 09:30 and then 12:00. |
 | stamps each day at a midnight | `--day-stamp beginning` if that midnight begins the day, `--day-stamp end` if it ends it. With `--day-stamp unknown` the date stays, and the report says that it is uncertain. |
 | leaves out a minute in which nobody traded | `--gaps no-trade`, if its source promises that. Gaps then become notes. |

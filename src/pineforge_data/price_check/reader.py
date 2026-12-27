@@ -729,7 +729,12 @@ class _Reader:
     ) -> None:
         first = next(item for item in pending if isinstance(item, _Record))
         evidence = self.evidence
-        month_first = evidence.month_first(self.told)
+        assert self.layout is not None
+        clock_column = column.other if column.other is not None else column.index
+        title = cell(self.layout.names or [], clock_column)
+        if names.is_beginning(title):
+            self.closing = None  # These are openings already: moved, they'd come too early.
+        month_first = evidence.month_first(self.told, column)
         if month_first is None:
             self._ask("day_first", first.end)
             return
@@ -751,9 +756,6 @@ class _Reader:
             return
         self.known = True
         self.result.dated = self.midnight or (not column.moment and column.form != "count")
-        assert self.layout is not None
-        clock_column = column.other if column.other is not None else column.index
-        title = cell(self.layout.names or [], clock_column)
         closing_only = names.is_end(title)
         date_only = self.result.dated and not self.midnight
         if (date_only and not closing_only) or self.closing is not None:
@@ -1108,10 +1110,11 @@ class _Reader:
             if start == self.late:
                 self.check.fault({"kind": "last_bar", "line": line, "column": None})
         elif self.closing is not None:
-            time = ms - self.closing
-            if self.ended is not None and time < self.ended < ms:
+            end = times.whole_end(ms, self.closing)
+            time = end - self.closing
+            if self.ended is not None and time < self.ended < end:
                 time = self.ended
-            self.ended = ms
+            self.ended = end
         bar: Row = {
             "line": line, "time": time, "open": opening, "high": high,
             "low": low, "close": close, "volume": volume,

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import BinaryIO, TextIO
 
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
-from ..price_check._bars import _duration, size_named, usual
+from ..price_check._bars import Size, _duration, size_named, usual
 from ..price_check.hours import is_timezone, read_session
 from ..price_check.names import PRICES, SPACE, Layout, cell, chosen, is_beginning, is_end, plain
 from ..price_check.reader import _Reader, read_into
@@ -32,6 +32,10 @@ _OTHER_FACTS = frozenset((
     "regular_hours", "root", "series_origin_ms", "session_kind", "ticker", "tickerid", "type",
     "variable_tick_size", "volumetype",
 ))
+_DAYS_AT_THEIR_END = (
+    "For days that stand at the midnight behind them, say --day-stamp end. For days that stand "
+    "at the end of the trading, say which market it is, with --timezone and --session"
+)
 
 
 def _timestamp(text: str) -> int:
@@ -138,6 +142,15 @@ def _market(value: Mapping[str, object]) -> Facts:
     }
 
 
+def _beside(whole: Mapping[str, object]) -> Iterator[str]:
+    """What a market profile holds beside the facts, but for its name."""
+    for name, part in whole.items():
+        if name == "profile" and isinstance(part, Mapping):
+            yield from (f"profile.{key}" for key in part if key not in ("form", "name"))
+        elif name != "syminfo":
+            yield name
+
+
 def _facts(args: argparse.Namespace) -> tuple[Facts, list[str], bool]:
     """Market facts, the names that a check has no use for, and whether the step changes."""
     fields = {
@@ -149,12 +162,13 @@ def _facts(args: argparse.Namespace) -> tuple[Facts, list[str], bool]:
     if any(field is not None for field in fields.values()):
         raise ValueError("use --facts or individual market options, not both")
     try:
-        value = json.loads(args.facts.read_bytes())
-        if isinstance(value, dict):
-            value = value.get("syminfo", value)
+        whole = json.loads(args.facts.read_bytes())
+        value = whole.get("syminfo", whole) if isinstance(whole, dict) else None
         if not isinstance(value, dict):
             raise ValueError("expected an object with market facts")
         passed_over = sorted(value.keys() - Facts.__annotations__.keys() - _OTHER_FACTS)
+        if value is not whole:
+            passed_over += sorted(_beside(whole))
         return _market(value), passed_over, value.get("variable_tick_size") is not None
     except (OSError, ValueError, RecursionError) as exc:
         raise ValueError(f"--facts {args.facts}: {exc}") from None
@@ -175,7 +189,7 @@ def _answers(args: argparse.Namespace) -> dict[str, object]:
             raise ValueError("--closing must give a valid bar size") from None
         if length is None:
             raise ValueError(f"--closing {args.closing}: this option is for bars that are shorter "
-                             "than a day. For days that stand at their end, say --day-stamp end")
+                             f"than a day. {_DAYS_AT_THEIR_END}")
         told["closing"] = args.closing
     if args.day_first is not None:
         told["day_first"] = args.day_first
@@ -224,24 +238,38 @@ def _answer_line(values: Values) -> str:
     )
 
 
-def _end_column(reader: _Reader) -> str | None:
-    """The heading of the column with the times, if it says that they are those of the end."""
+def _time_heading(reader: _Reader) -> str:
     layout, column = reader.layout, reader.column
     if layout is None or column is None:
-        return None
+        return ""
     title = cell(layout.names or [], column.index if column.other is None else column.other)
-    return title.strip(SPACE) if is_end(title) else None
+    return title.strip(SPACE)
 
 
-def _hints(report: Report, args: argparse.Namespace, reader: _Reader) -> Iterator[str]:
+def _length_of_ends(sample: bytes | str, told: Mapping[str, object], end: str) -> str:
+    """Ask how long the bars are, and say what the distances between their ends show."""
+    said = f"The column {end} gives the end of each bar."
+    own, clear = _distance(sample, {**told, "closing": "1"})
+    if own is None or not clear:
+        return f"{said} Say how long a bar is, for example --closing 60 for bars of 60 minutes."
+    if own.ms >= DAY:
+        return (f"{said} These bars look like days: say which market it is, with --timezone and "
+                "--session, so that each gets its date.")
+    return (f"{said} Say how long a bar is. Here the ends are {size_words(own.name)} apart: "
+            f"--closing {own.name}.")
+
+
+def _hints(
+    report: Report, args: argparse.Namespace, reader: _Reader,
+    sample: bytes | str, told: Mapping[str, object],
+) -> Iterator[str]:
     """Name the option, or the way to write the file, that answers a finding."""
     for finding in report["findings"]:
         match finding["kind"]:
             case "question":
                 yield _answer_line(finding["values"])
-            case "columns" if (end := _end_column(reader)) is not None:
-                yield (f"The column {end} gives the end of each bar. Say how long a bar is, "
-                       "for example --closing 60 for bars of 60 minutes.")
+            case "columns" if is_end(end := _time_heading(reader)):
+                yield _length_of_ends(sample, told, end)
             case "columns":
                 yield _answer_line({"ask": "columns"})
             case "bar_size_unclear" if args.bar is None:
@@ -274,38 +302,63 @@ class _Silent:
     def read(self, bar: Row, /) -> None: ...
 
 
-def _too_long(
+def _distance(sample: bytes | str, *answers: Mapping[str, object]) -> tuple[Size | None, bool]:
+    """The usual distance of the first hundred bars, and whether it makes up two thirds of them."""
+    times: list[int] = []
+    for told in answers:
+        if not times:
+            read_into(_Silent(), sample, told=told,
+                      hear=lambda bar, _: times.append(bar["time"]))
+    ms, counts = usual(times[:101])
+    return (_duration(ms) if ms else None,
+            counts[ms] >= 3 and 3 * counts[ms] >= 2 * counts.total())
+
+
+def _against_distances(
     sample: bytes | str, told: Mapping[str, object], args: argparse.Namespace
 ) -> Iterator[str]:
     """Hold a named length against the distances of the first hundred bars.
 
-    Where one distance makes up two thirds of them, a longer bar is refused. Elsewhere the hours
-    may cut the first or the last bar of a day short, so the answer is believed and named.
+    Where one distance makes up two thirds of them, a longer bar is refused, and so is a shorter
+    one behind --closing. Elsewhere the hours may cut the first or the last bar of a day short,
+    so the answer is believed and named.
     """
-    times: list[int] = []
     others = {name: answer for name, answer in told.items() if name != "closing"}
-    for answers in (others, told):  # A file with closing times alone needs that answer.
-        if not times:
-            read_into(_Silent(), sample, told=answers,
-                      hear=lambda bar, _: times.append(bar["time"]))
-    ms, counts = usual(times[:101])
-    own = _duration(ms) if ms else None
+    own, clear = _distance(sample, others, told)  # Closing times alone need that answer.
     if own is None:
         return
-    clear = counts[ms] >= 3 and 3 * counts[ms] >= 2 * counts.total()
     apart, named = size_words(own.name), size_named(args.bar)
     if args.closing is not None and own.ms >= DAY and (named is None or named.ms >= DAY) and clear:
         raise ValueError(f"--closing {args.closing}: the bars in this file begin {apart} apart. "
-                         "For days that stand at their end, say --day-stamp end")
+                         f"{_DAYS_AT_THEIR_END}. If each bar is only "
+                         f"{size_words(args.closing)} long, say --bar {args.closing} as well")
     for option, name in (("--bar", args.bar), ("--closing", args.closing)):
         size = size_named(name)
         if size is None or size.ms <= own.ms:
+            if size and clear and size.ms < own.ms and option == "--closing" and named is None:
+                raise ValueError(
+                    f"--closing {name}: the bars in this file end {apart} apart. "
+                    f"Say --closing {own.name}, or --bar {name} as well if each bar is only "
+                    f"{size_words(size.name)} long"
+                )
             continue
         if clear:
             raise ValueError(f"{option} {name}: the bars in this file begin {apart} apart, "
                              "so they can't be that long")
         yield (f"Most bars in this file begin {apart} apart, which is less than {option} {name}. "
                "That is right if the trading hours cut the first or the last bar of a day short.")
+
+
+def _openings_already(length: str, reader: _Reader) -> str:
+    said = (f"--closing {length} wasn't used: the column {_time_heading(reader)} gives the "
+            "beginning of each bar.")
+    headings = reader.layout.names or [] if reader.layout else []
+    ends = [(number, name.strip(SPACE)) for number, name in enumerate(headings, 1) if is_end(name)]
+    if len(ends) != 1:
+        return said
+    number, name = ends[0]
+    choice = name if re.fullmatch(r"\w+", name) else number
+    return f"{said} For the column with the ends say --column time={choice} as well."
 
 
 def _not_followed(
@@ -321,6 +374,8 @@ def _not_followed(
     ):
         yield (f"--clock {args.clock} wasn't used: the times in this file carry their own zone, "
                "or count from 1970 in UTC.")
+    if args.closing is not None and reader.closing is None:
+        yield _openings_already(args.closing, reader)
     answer = args.day_stamp
     if answer in (None, "unknown") or reader.day_answer is not None:
         return
@@ -474,7 +529,10 @@ def main(argv: list[str] | None = None) -> int:
             pieces = _pieces(stream)
             sample = next(pieces, b"")
             reader = _first_look(sample, facts, told, args.bar)
-            lengths = list(_too_long(sample, told, args)) if args.bar or args.closing else []
+            if reader.closing is None:
+                told.pop("closing", None)
+            named = args.bar or "closing" in told
+            lengths = list(_against_distances(sample, told, args)) if named else []
             report = check_file(
                 chain((sample,), pieces), facts=facts, told=told, bar=args.bar,
                 gaps="no_trade" if args.gaps else None, prices=args.prices,
@@ -502,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
             print("pineforge-check: " + line, file=sys.stderr)
     else:
         print(report_text(report, told=told))
-        for hint in _hints(report, args, reader):
+        for hint in _hints(report, args, reader, sample, told):
             _say(hint)
         for line in passed_by:
             _say(line)

@@ -218,6 +218,13 @@ def frame(connection, payload, opcode=1, final=True):
     connection.sendall(header + payload)
 
 
+def committed(state):
+    """How many messages the feed has committed in this folder so far."""
+    with contextlib.suppress(FileNotFoundError, ValueError):
+        return json.loads((state / "cursor.json").read_text())["cursor"]["message_index"]
+    return 0
+
+
 def receive(connection):
     def exact(size):
         result = bytearray()
@@ -677,6 +684,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 send(action)
             elif action[0] == "pause":
                 time.sleep(action[1])
+            elif action[0] == "wait_committed":
+                deadline = time.monotonic() + 15
+                while committed(action[1]) < action[2] and not closed.is_set():
+                    if time.monotonic() > deadline:
+                        self.server.errors.append(f"message {action[2]} was never committed")
+                        break
+                    time.sleep(0.001)
             elif action[0] == "ping":
                 ponged.clear()
                 send(action[1], opcode=9)
@@ -2679,8 +2693,13 @@ class FeedMockTests(unittest.TestCase):
         count = 200
         bars = minute_bars(count)
         script = []
+        # Each bar gets a commit of its own, however slow the machine is: bars that share one make
+        # the segments longer, and the third deletion of a segment comes only with bar 195.
         for index in range(count):
-            script += [bar_message(120000 + index * 60000, bars), ("pause", 0.004)]
+            script += [
+                bar_message(120000 + index * 60000, bars),
+                ("wait_committed", self.directory / "state", index + 1),
+            ]
         expected = [bar_line(120000 + index * 60000, bars) for index in range(count)]
         journal = ["--segment-bytes", "4096", "--replay-bytes", "8192"]
         for point in (

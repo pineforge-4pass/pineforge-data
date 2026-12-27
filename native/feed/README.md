@@ -59,15 +59,17 @@ public qualification uses Python 3.10+.
 ## A verified warmup cut
 
 **If you run a strategy live at OKX with the `pineforge-feed` of 2.0.0 or 2.0.2:
-it gets no prices any more, and nothing stops.** OKX is retiring port 8443 and
-says so on every new connection; that feed takes it for the end of the
+it gets no prices any more, and nothing stops.** OKX shuts port 8443 on 11 January
+2027 ([its announcement](https://www.okx.com/help/okx-websocket-port-8443-discontinuation-announcement))
+and says so on every new connection; that feed takes it for the end of the
 connection, connects anew every five seconds, and no bar and no trade comes. The
 log repeats `source_retiring_reconnect`. Start it anew with
 `--ws-url wss://ws.okx.com:443`, with a new folder behind `--state-dir` and
 without `--resume`, for the old folder belongs to the old port and is refused
 (`resume source identity changed`): then bars and trades came at once in our
-test. A run that has waited in the meantime holds its position without a price,
-so look at your account first. Then begin by step 5 of
+test, and nothing changes for you on that day. A run that has waited in the
+meantime holds its position without a price, so look at your account first. Then
+begin by step 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 what the feed brings sends its orders now, the bars that were missed as well.
 Built from this page, the feed uses port 443 and goes on with `--resume` in the

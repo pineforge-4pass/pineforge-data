@@ -29,6 +29,10 @@ _CALLED = {
     "ticksize": "mintick", "price_step": "mintick", "lot_size": "mincontract",
     "size_step": "mincontract", "step_size": "mincontract",
 }
+_HOW = (
+    "https://pineforge-4pass.github.io/pineforge-data/backtesting/"
+    "#what-the-run-knows-of-your-market"
+)
 # What a run counts with if nobody names the price step.
 DEFAULT_PRICE_STEP = 0.01
 # One for one is right between these, but for a small part of a percent.
@@ -165,7 +169,7 @@ def step_warning(record: Mapping[str, JsonValue], bars: Sequence[Bar], symbol: s
             )
         return (
             f"{words}. Your exchange or broker names it: 0.01 for most US shares, 0.00001 for most "
-            "currency pairs. Write it as mintick into a file for --syminfo"
+            f"currency pairs. How to say it with --syminfo: {_HOW}"
         )
     if beside:
         return (
@@ -181,8 +185,9 @@ def currency_warning(record: Mapping[str, JsonValue], script: str) -> str | None
 
     facts = cast(Mapping[str, JsonValue], record["syminfo"])
     market = facts.get("currency")
-    # strategy() takes a constant alone here, so its text says it. A comment doesn't.
-    said = re.search(r"\bcurrency\s*=\s*currency\.([A-Z]{3,})\b", re.sub(r"//.*", "", script))
+    # strategy() takes a constant alone here, so its text says it. A comment or a string doesn't.
+    code = re.sub(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//.*""", " ", script)
+    said = re.search(r"\bcurrency\s*=\s*currency\.([A-Z]{3,})\b", code)
     if said is None or not isinstance(market, str) or facts.get("currency_rates"):
         return None
     if said[1] in ("NONE", market) or {said[1], market} <= _DOLLARS:
@@ -215,6 +220,11 @@ def run_warnings(report: Mapping[str, object]) -> list[str]:
         if code == "symbol_facts_by_default" and _named(args.get("facts")):
             taken = _named(args["facts"])
             words = f"nobody named these facts of the market, so the run took {taken}"
+            if {"session", "timezone"} & cast(dict[str, object], args["facts"]).keys():
+                words += (
+                    ". Its days, weeks and months are cut at midnight UTC then, which is wrong for "
+                    "a share and for a currency pair"
+                )
         elif code == "quantity_step_missing":
             words = "the smallest order size isn't known, so sizes keep six digits"
         elif code == "request_ended_next_day" and "days" in args and "first_day" in args:

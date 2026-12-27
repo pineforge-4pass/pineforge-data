@@ -128,14 +128,16 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
     )
 
 
-def markets(url: str, body: bytes) -> tuple[list[Market | ListingFault], None]:
+def markets(
+    url: str, body: bytes, *, partial: bool = False,
+) -> tuple[list[Market | ListingFault], None]:
     """Read one complete exchangeInfo response; neither endpoint paginates."""
     if url not in market_urls():
         raise FetchError("form", "Unknown Binance catalogue URL.")
     spot = url == market_urls()[0]
     return catalogue(
         _symbols(200, {}, body), "symbol", lambda s: s if spot else s + ".P",
-        lambda row: _listing(row, spot),
+        lambda row: _listing(row, spot), partial=partial,
     ), None
 
 
@@ -206,20 +208,17 @@ def _file(kind: str, symbol: str, size: str, day: date) -> str:
 
 
 def archive_pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
-    """Use whole archives; ask directly for partial periods and multi-day bars."""
+    """Read each overlapping archive, keeping only the requested bars."""
     step = _step(market, size, start_ms, stop_ms)
     if step > _DAY:
         yield from pages(market, size, start_ms, stop_ms)
         return
     cursor = start_ms
     while cursor < stop_ms:
-        day, first, limit = _period(size, cursor)
+        day, _, limit = _period(size, cursor)
         end = min(stop_ms, limit)
-        if cursor == first and end == limit:
-            url = _file(market.kind, market.symbol, size, day)
-            yield Page(url, cursor, end, url + ".CHECKSUM")
-        else:
-            yield from pages(market, size, cursor, end)
+        url = _file(market.kind, market.symbol, size, day)
+        yield Page(url, cursor, end, url + ".CHECKSUM")
         cursor = end
 
 
@@ -250,12 +249,14 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
         start, stop = question.get("a"), question.get("b")
         if (product not in _ARCHIVE or not symbol.isalnum() or not isinstance(url, str)
                 or type(start) is not int or type(stop) is not int
-                or not 0 <= start < stop or start % _DAY or "/" not in url):
+                or not 0 <= start < stop or "/" not in url):
             raise FetchError("form", "Invalid Binance archive request.")
         size = url.split("/")[-2]
+        step = SIZES.get(size)
         day, first, limit = _period(size, start)
         if (
-            start != first or stop != limit or SIZES.get(size, _DAY + 1) > _DAY
+            step is None or step > _DAY or start % step or stop % step
+            or not first <= start < stop <= limit
             or url != _file(product, symbol, size, day)
             or question.get("checksum_url") != url + ".CHECKSUM"
         ):

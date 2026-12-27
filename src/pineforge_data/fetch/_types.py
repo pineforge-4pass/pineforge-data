@@ -50,7 +50,7 @@ class ListingFault:
 def catalogue(
     rows: Iterable[object], key: str, ticker: Callable[[str], str],
     read: Callable[[dict[str, object]], Market | None],
-    *, paginated: bool = False,
+    *, partial: bool = False,
 ) -> list[Market | ListingFault]:
     """Keep faults local to named instruments. No duplicate can win by order."""
     items: dict[str, Market | ListingFault] = {}
@@ -66,15 +66,18 @@ def catalogue(
             symbol = row.get(key) if isinstance(row, dict) else None
             if not isinstance(symbol, str) or not symbol.strip():
                 continue
-            item = ListingFault(symbol, ticker(symbol), str(error))
+            chart = ticker(symbol)
+            if not chart.strip():
+                continue
+            item = ListingFault(symbol, chart, str(error))
         if item is None:
             continue
         if item.ticker in items:
             failure = FetchError("form", f"Duplicate market: {item.ticker}.")
             item = ListingFault(item.symbol, item.ticker, str(failure))
         items[item.ticker] = item
-    # For a multi-page catalogue the caller checks usability across all pages.
-    if failure and not paginated and not any(isinstance(entry, Market) for entry in items.values()):
+    # For a part of a catalogue the caller checks usability across all of it.
+    if failure and not partial and not any(isinstance(entry, Market) for entry in items.values()):
         raise failure
     return list(items.values())
 

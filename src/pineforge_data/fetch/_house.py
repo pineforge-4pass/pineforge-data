@@ -70,7 +70,11 @@ class House:
         return item
 
     def read_markets(self, question: Record, headers: dict[str, str], body: bytes) -> Record:
-        rows, following = self.source.markets(question["url"], body)
+        # The downloader checks usability after joining every category and page.
+        if len(self.source.market_urls()) > 1:
+            rows, following = self.source.markets(question["url"], body, partial=True)
+        else:
+            rows, following = self.source.markets(question["url"], body)
         return {
             "items": [self._listing(row) for row in rows],
             "next": {"url": following, "tag": "markets"} if following else None,

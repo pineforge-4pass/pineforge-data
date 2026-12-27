@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -280,6 +281,43 @@ def test_the_market_file_for_a_backtest(core: Core, capsys: pytest.CaptureFixtur
     assert json.loads(Path("btc.json").read_text())["mintick"] == 0.1
 
 
+@pytest.mark.parametrize("name", [
+    "btc.csv", "./btc.csv", "sub/../btc.csv", "same/btc.csv", "BTC.CSV", "linked.csv",
+    "btc.csv.fetching", "sub/../btc.csv.fetching.json", "btc.csv.fetching.lock",
+])
+@pytest.mark.parametrize("before", [None, "timestamp,mine"])
+def test_the_market_file_never_takes_the_place_of_the_prices(
+    core: Core, name: str, before: str | None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """However the one name is spelled: through folders, links or other capital letters."""
+    Path("sub").mkdir()
+    if before is not None:
+        Path("btc.csv").write_text(before)
+    try:
+        Path("same").symlink_to(".", target_is_directory=True)
+        if name == "linked.csv":
+            Path("linked.csv").symlink_to("btc.csv")
+    except OSError:
+        pytest.skip("this system makes no links")
+    there = sorted(Path().iterdir())
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --overwrite --market-file "
+    if name == "linked.csv" and before is None:
+        pytest.skip("a link to nothing is no second name of a file")
+    assert run(line + name) == 2
+    assert core.asked == []
+    assert capsys.readouterr().err == "error: the price file and the market file need two names.\n"
+    assert sorted(Path().iterdir()) == there
+    assert before is None or Path("btc.csv").read_text() == before
+
+
+@pytest.mark.parametrize("name", ["btc.json", "sub/btc.csv", "btc.csv.json"])
+def test_a_market_file_with_a_name_of_its_own(core: Core, name: str) -> None:
+    Path("sub").mkdir()
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file "
+    assert run(line + name) == 0
+    assert json.loads(Path(name).read_text())["mintick"] == 0.1
+
+
 def test_a_market_file_that_has_come_meanwhile_stays(
     core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -359,10 +397,97 @@ def test_what_went_wrong_has_a_sentence(
     core: Core, capsys: pytest.CaptureFixture[str], error: BaseException, code: int, words: str,
 ) -> None:
     core.error = error
+    Path("btc.csv.fetching.json").write_text("{}")  # Something has come already.
     assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == code
     said = capsys.readouterr()
     assert said.out == ""
     assert words in said.err
+
+
+@pytest.mark.parametrize(("error", "words"), [
+    (CoreError("network", "No answer from the exchange"), "error: No answer from the exchange.\n"),
+    (CoreError("io", "io: File name too long (os error 36)"),
+     "error: File name too long (os error 36).\n"),
+    (KeyboardInterrupt(), "stopped.\n"),
+])
+def test_nothing_is_promised_where_nothing_has_come(
+    core: Core, capsys: pytest.CaptureFixture[str], error: BaseException, words: str,
+) -> None:
+    core.error = error
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 1
+    assert capsys.readouterr().err == words
+
+
+@pytest.mark.parametrize("names", ["-o data/btc.csv", "-o btc.csv --market-file data/btc.json"])
+def test_a_folder_that_is_not_there_is_named_before_anything_is_asked(
+    core: Core, capsys: pytest.CaptureFixture[str], names: str,
+) -> None:
+    assert run(f"BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 {names}") == 2
+    assert core.asked == []
+    assert capsys.readouterr().err == "error: there is no folder data.\n"
+
+
+@pytest.mark.parametrize("name", ["btc.csv", "btc.json"])
+@pytest.mark.parametrize("kind", ["pipe", "folder"])
+@pytest.mark.parametrize("more", ["", " --overwrite"])
+def test_what_is_no_file_is_never_replaced(
+    core: Core, capsys: pytest.CaptureFixture[str], name: str, kind: str, more: str,
+) -> None:
+    if kind == "folder":
+        Path(name).mkdir()
+    elif hasattr(os, "mkfifo"):
+        os.mkfifo(name)
+    else:
+        pytest.skip("this system has no named pipes")
+    before = Path(name).stat().st_mode
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + more) == 2
+    assert core.asked == []
+    said = f"error: {name} isn't an ordinary file. Name another one.\n"
+    assert capsys.readouterr().err == said
+    assert Path(name).stat().st_mode == before
+    assert [path.name for path in Path().iterdir()] == [name]
+
+
+@pytest.mark.parametrize("fails", ["write", "close"])
+@pytest.mark.parametrize("more", ["", " --overwrite"])
+def test_a_full_disk_leaves_no_half_market_file(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    fails: str, more: str,
+) -> None:
+    class Full:
+        def __init__(self, file: Any) -> None:
+            self.file = file
+
+        def write(self, text: str) -> None:
+            self.file.write(text[:5])
+            if fails == "write":
+                raise OSError(28, "No space left on device")
+
+        def __enter__(self) -> Full:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            self.file.close()
+            if fails == "close":
+                raise OSError(28, "No space left on device")
+
+    def opened(path: Path, mode: str = "r", *words: Any, **named: Any) -> Any:
+        file = real(path, mode, *words, **named)
+        return Full(file) if mode == "x" else file
+
+    if more:
+        Path("btc.json").write_text("mine")
+    real = Path.open
+    monkeypatch.setattr(Path, "open", opened)
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + more) == 2
+    assert capsys.readouterr().err == (
+        "error: btc.csv is ready, but btc.json can't be written: No space left on device. "
+        "The steps stand above.\n"
+    )
+    assert [path.name for path in Path().iterdir()] == (["btc.json"] if more else [])
+    assert not more or Path("btc.json").read_text() == "mine"
 
 
 def test_a_system_without_the_compiled_part(

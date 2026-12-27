@@ -267,26 +267,49 @@ def _market_facts(result: Mapping[str, Any]) -> dict[str, object]:
     return facts
 
 
+def _one_name(prices: Path, market: Path) -> bool:
+    """Whether the market file would lie in the place of the prices or of what waits beside them.
+
+    A folder can be spelled in several ways, and many disks don't tell capital letters apart.
+    """
+
+    if prices.exists() and market.exists() and prices.samefile(market):
+        return True
+    name, other = prices.name.casefold(), market.name.casefold()
+    beside = (name, f"{name}.fetching", f"{name}.fetching.json", f"{name}.fetching.lock")
+    return other in beside and prices.parent.resolve() == market.parent.resolve()
+
+
 def _refuse_file(path: Path, overwrite: bool) -> None:
-    if path.is_dir() or (path.exists() and not overwrite):
+    if path.exists() and not path.is_file():
+        raise Refused(f"{path} isn't an ordinary file. Name another one.")
+    if path.exists() and not overwrite:
         raise Refused(f"{path} is there already. Name another file, or add --overwrite.")
 
 
 def _write_market(path: Path, facts: Mapping[str, object], overwrite: bool) -> None:
-    """A file of this name that has come during the download stays, and no link is followed."""
+    """Whole or not at all. A file that has come meanwhile stays, and no link is followed."""
 
-    text = json.dumps(facts, indent=2) + "\n"
-    if not overwrite:
-        with path.open("x", encoding="utf-8") as file:
-            file.write(text)
-        return
-    part = path.with_name(f"{path.name}.{token_hex(6)}.part")
-    with part.open("x", encoding="utf-8") as file:
-        file.write(text)
+    place = path.with_name(f"{token_hex(8)}.part") if overwrite else path
+    file = place.open("x", encoding="utf-8")
     try:
-        os.replace(part, path)
-    finally:
-        part.unlink(missing_ok=True)
+        with file:
+            file.write(json.dumps(facts, indent=2) + "\n")
+        if overwrite:
+            os.replace(place, path)
+    except BaseException:
+        place.unlink(missing_ok=True)
+        raise
+
+
+def _stays(output: str) -> str:
+    """What to do with that which has come, if anything has."""
+
+    if not Path(f"{output}.fetching.json").exists():
+        return ""
+    return (
+        f" What has come stays beside {output}. Start the same command again, and it goes on there."
+    )
 
 
 def _why(error: Any, output: str) -> str:
@@ -343,8 +366,13 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         name = re.sub(r"[^A-Za-z0-9.]+", "-", market)
         args.output = Path(f"{venue}-{name}-{size}-{days}.csv")
     output = str(args.output)
+    for path in (args.output, args.market_file):
+        if path is not None and not path.parent.is_dir():
+            raise Refused(f"there is no folder {path.parent}")
+    if args.output.is_symlink() or (args.output.exists() and not args.output.is_file()):
+        raise Refused(f"{output} isn't an ordinary file. Name another one.")
     if args.market_file is not None:
-        if args.market_file.absolute() == args.output.absolute():
+        if _one_name(args.output, args.market_file):
             raise Refused("the price file and the market file need two names")
         _refuse_file(args.market_file, args.overwrite)
     request = {
@@ -352,19 +380,17 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         "output": output, "overwrite": args.overwrite,
     }
     progress = _Progress(start, _now() if end is None else end)
-    resume = (
-        f"What has come stays beside {output}. Start the same command again, and it goes on there."
-    )
     try:
         result = core.fetch(request, source, progress)
     except KeyboardInterrupt:
         progress.close()
-        print(f"stopped. {resume}", file=sys.stderr)
+        print(f"stopped.{_stays(output)}", file=sys.stderr)
         return 1
     except core.FetchError as error:
         progress.close()
         words = _why(error, output).rstrip(".")
-        print(f"error: {words}." + (f" {resume}" if error.exit_code == 1 else ""), file=sys.stderr)
+        stays = _stays(output) if error.exit_code == 1 else ""
+        print(f"error: {words}.{stays}", file=sys.stderr)
         return int(error.exit_code)
     progress.close()
     problem = ""

@@ -317,7 +317,7 @@ def test_a_house_that_we_do_not_have(
     monkeypatch.setattr(command, "_compiled", Core)
     assert run("KRAKEN:BTCUSD 1m 2021-01-01") == 2
     assert capsys.readouterr().err == (
-        "error: Unknown venue: KRAKEN. This version has BINANCE, OKX.\n"
+        "error: Unknown venue: KRAKEN. This version has BINANCE, BYBIT, OKX.\n"
     )
 
 
@@ -935,7 +935,7 @@ def test_the_command_is_installed_with_the_package() -> None:
 
 
 def test_the_exchanges_are_those_whose_module_is_in_the_package() -> None:
-    assert fetch.houses() == ["BINANCE", "OKX"]
+    assert fetch.houses() == ["BINANCE", "BYBIT", "OKX"]
     assert fetch.house("BINANCE").describe()["title"] == "Binance"
     for name in fetch.houses():
         assert fetch.house(name.lower()).describe()["name"] == name
@@ -957,3 +957,24 @@ def test_help_and_guide_describe_the_installed_exchanges() -> None:
         assert facts["terms"] in section
         sizes = section.split("**Sizes:**")[1].split("\n- ")[0]
         assert set(sizes.split("`")[1::2]) == set(facts["sizes"])
+
+
+@pytest.mark.parametrize(("venue", "title", "first_size"), [
+    ("BYBIT", "Bybit", "1m"), ("OKX", "OKX", "1s"),
+])
+def test_exchange_keeps_its_own_sizes_and_market_errors(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    venue: str, title: str, first_size: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    symbol = "MISTUSDT.P"
+    assert run(f"{venue}:{symbol} 7m 2021-01-01") == 2
+    assert core.asked == []
+    assert capsys.readouterr().err.startswith(
+        f"error: {title} has no bars of 7m. It has {first_size}, "
+    )
+    message = f"unknown market '{symbol}'. Similar names: FOGUSDT.P"
+    core.error = CoreError("market", message, 2)
+    assert run(f"{venue}:{symbol} 1m 2021-01-01") == 2
+    assert capsys.readouterr().err == f"error: {message}.\n"
+    assert core.asked[0]["market"] == f"{venue}:{symbol}"

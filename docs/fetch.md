@@ -3,7 +3,7 @@
 [Check a price file](price-check.md) · [Backtest](backtesting.md)
 
 One command writes the candles of one market into one price file, straight from the
-exchange. No account, no key. Choose [Binance](#binance) or [OKX](#okx).
+exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit) or [OKX](#okx).
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -14,20 +14,24 @@ That is every minute of Bitcoin's perpetual at Binance from 1 January 2021 to 31
 
 ## Get it
 
+You need Python 3.11 or newer; `python3 --version` shows yours. If it is older, as the one
+that comes with Apple's developer tools usually is, take a newer one from
+[python.org](https://www.python.org/downloads/).
+
 On Linux and macOS, use a virtual environment. On Ubuntu and Debian first:
 `sudo apt install python3-venv`.
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install pineforge-data
+pip install --upgrade pineforge-data
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 py -m venv .venv
-.venv\Scripts\pip install pineforge-data
+.venv\Scripts\pip install --upgrade pineforge-data
 .venv\Scripts\pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv
 ```
 
@@ -48,7 +52,7 @@ command says that it isn't there.
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
 `-o FILE` names the price file. Without it the name is made of the market, the size and the
-days. It includes the exchange and keeps letters in any script. Times other than midnight
+days. It includes the exchange and keeps the letters of any alphabet. Times other than midnight
 in UTC are included too, as in `BINANCE-BTCUSDT-1m-2024-02-08T0100-2024-02-09.csv`.
 `--overwrite` lets the command replace a file that is there. `--json` prints the result
 for programs. You don't know a market's name? This lists all that fit:
@@ -162,6 +166,18 @@ and whether you may pass them on.**
   more than 1% of the volume Binance reports for that hour. `uncompared` counts hours
   without an hourly reference. When the command compares individual bars instead,
   `uncompared_bars` counts bars the API didn't return. The archive's bars stay in the file.
+- **The volume** counts coins.
+
+## Bybit
+
+**Before you download, read Bybit's own terms: they say what you may use the data for,
+and whether you may pass them on.**
+[Bybit's terms](https://www.bybit.com/en/help-center/article/Terms-of-Service)
+
+- **Markets:** spot, such as `BYBIT:BTCUSDT`, and the perpetuals against USDT and USDC, such as
+  `BYBIT:BTCUSDT.P`.
+- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
+  [Longer bars](#bars-longer-than-a-day) are made of days.
 - **The volume** counts coins.
 
 ## OKX

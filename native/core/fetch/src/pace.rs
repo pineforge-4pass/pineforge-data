@@ -62,15 +62,15 @@ pub fn retry_ms(retries_used: u32, instructed_ms: Option<u64>) -> Result<u64, St
     Ok(wait_ms)
 }
 
-/// A source's default cooldown grows with consecutive throttles. An explicit
-/// server deadline already describes this attempt; never multiply it.
+/// Back off automatic retries only. A server deadline or a delay that already
+/// requires a manual restart applies to this answer alone.
 #[cfg(any(feature = "python", test))]
 pub(crate) fn cooldown(
     server: Option<u64>,
     default: Option<u64>,
     consecutive: u32,
 ) -> Option<u64> {
-    if server.is_some() {
+    if server.is_some() || default.is_some_and(|ms| ms > 300_000) {
         return server.max(default);
     }
     default.map(|ms| ms.saturating_mul(1_u64 << consecutive.min(3)))
@@ -87,6 +87,15 @@ mod tests {
             assert_eq!(super::cooldown(Some(91_000), Some(91_000), i as u32), Some(91_000));
         }
         assert_eq!(super::cooldown(None, Some(u64::MAX), 2), Some(u64::MAX));
+    }
+
+    #[test]
+    fn a_stop_after_repeated_throttles_keeps_its_own_deadline() {
+        // Three short throttles, then an answer requiring a manual restart.
+        assert_eq!(super::cooldown(None, Some(600_000), 3), Some(600_000));
+        assert_eq!(super::cooldown(Some(913_000), Some(600_000), 3), Some(913_000));
+        assert_eq!(super::cooldown(None, Some(300_001), 1), Some(300_001));
+        assert_eq!(super::cooldown(None, Some(10_000), 2), Some(40_000));
     }
 
     #[test]

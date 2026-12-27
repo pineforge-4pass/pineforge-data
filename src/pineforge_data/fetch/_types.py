@@ -34,10 +34,14 @@ class Page:
 class FetchError(Exception):
     """A failure of a request, optionally with a minimum wait in seconds."""
 
-    def __init__(self, code: str, message: str, *, wait: float | None = None) -> None:
+    def __init__(
+        self, code: str, message: str, *, wait: float | None = None,
+        restart_seconds: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.wait = wait
+        self.restart_seconds = restart_seconds
 
 
 @dataclass(frozen=True, slots=True)

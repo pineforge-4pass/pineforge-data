@@ -228,7 +228,7 @@ async def grow(source, path, kind, symbol, timeframe, first):
         rows, parts = await load(source, kind, symbol, timeframe, start)
     kept = [row for row in old if opening(row) < start]
     whole = path.with_name(path.name + ".new")
-    whole.write_text("".join([NAMES, *kept, *rows]))
+    whole.write_text("".join([NAMES, *kept, *rows]), newline="\n")
     whole.replace(path)
     return parts
 ```

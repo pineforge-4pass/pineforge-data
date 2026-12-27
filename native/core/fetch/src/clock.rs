@@ -3,7 +3,7 @@
 
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 1_440 * MINUTE;
-const CALENDAR_END: i64 = 253_402_300_800_000; // 10000-01-01, exclusive
+pub(super) const CALENDAR_END: i64 = 253_402_300_800_000; // 10000-01-01, exclusive
 const BAD_RANGE: &str = "Expected whole closed bars, in increasing UTC order";
 // Perpetuals can still change price and volume six seconds after close; allow headroom for busy markets.
 const SETTLE_MS: i64 = 30_000;
@@ -45,6 +45,24 @@ impl Clock {
     pub(super) fn at(&self, received: std::time::Instant) -> i64 {
         let elapsed = received.saturating_duration_since(self.received);
         self.now().saturating_add(elapsed.as_millis() as i64)
+    }
+
+    #[cfg(feature = "python")]
+    pub(super) fn behind(&self, venue: &str, end: i64, cursor: i64) -> String {
+        let owner = if self.date_ms.is_some() && label(venue) { venue } else { "This computer" };
+        let current = utc(self.now());
+        let (saved, limit) = if cursor > self.now() {
+            ("what is here already goes up to", cursor)
+        } else {
+            ("the saved end is", end)
+        };
+        let boundary = utc(limit);
+        let boundary = boundary.trim_end_matches(" (UTC)");
+        let boundary = if self.now() / DAY == limit / DAY { &boundary[11..] } else { boundary };
+        format!(
+            "{owner}'s clock says {current}, and {saved} {boundary}. \
+             Start the same command again in some minutes; what has come stays."
+        )
     }
 
     pub(super) fn note(&self, venue: &str) -> Option<String> {

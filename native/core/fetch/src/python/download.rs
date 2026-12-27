@@ -574,7 +574,7 @@ fn run<'py>(
     let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
-    if cursor < first || cursor > last || last > end || end > now || !aligned(cursor)
+    if cursor < first || cursor > last || last > end || end >= crate::clock::CALENDAR_END || !aligned(cursor)
         || requested.is_some_and(|limit| end != limit)
         || last != listing["end_ms"].as_i64().unwrap_or(end).min(end)
         || !aligned(last) || !aligned(end) || !state["gaps"].is_array()
@@ -593,6 +593,9 @@ fn run<'py>(
     }
     if cursor == last && state["plan_complete"] != true {
         return Err(io("unverified final page; restart with a new output path".into()));
+    }
+    if end > now {
+        return Err(option(&clock.behind(title, end, cursor)));
     }
     // Extend only a verified, unpublished open request, together with its next page.
     if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {

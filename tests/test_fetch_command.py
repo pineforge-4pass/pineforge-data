@@ -968,6 +968,7 @@ def test_forgotten_file_refuses_protected_names_before_lookup(core: Core, other:
 @pytest.mark.parametrize("name", [
     "btc.csv", "./btc.csv", "sub/../btc.csv", "same/btc.csv", "BTC.CSV", "linked.csv",
     "btc.csv.fetching", "sub/../btc.csv.fetching.json", "btc.csv.fetching.lock",
+    ".btc.csv.fetching.json.new",
 ])
 @pytest.mark.parametrize("before", [None, "timestamp,mine"])
 def test_the_market_file_never_takes_the_place_of_the_prices(

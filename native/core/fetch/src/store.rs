@@ -241,6 +241,25 @@ fn open_journal(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
+fn renewal(path: &Path, identity: &str) -> Result<NamedTempFile, String> {
+    // Only the holder of the current journal lock can renew it. Never take
+    // a staged cursor as committed, even if the entire next note was synced.
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().ok_or("io: missing journal name")?);
+    name.push(".new");
+    let stage = path.with_file_name(&name);
+    if regular(&stage)? {
+        let mut held = open_journal(&stage)?;
+        let prior = read_journal(&mut held)
+            .map_err(|_| format!("exists: {} isn't our pending note", stage.display()))?;
+        check_download(prior["identity"].as_str().ok_or("io: missing command")?, identity)?;
+        // Unlink just the verified staging name, never truncate through a link.
+        file_step(|| fs::remove_file(&stage)).map_err(io_error)?;
+    }
+    tempfile::Builder::new().prefix(&name).rand_bytes(0)
+        .tempfile_in(path.parent().unwrap()).map_err(io_error)
+}
+
 fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File>, String> {
     // Cover the cursor as well as the CSV. A damaged but still valid JSON
     // cursor must not skip a page on restart.
@@ -253,7 +272,12 @@ fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File
     if bytes.len() as u64 > MAX_JOURNAL {
         return Err("io: checkpoint exceeds 64 MiB".into());
     }
-    let mut temp = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
+    let mut temp = if create {
+        // Initial claims can race; no journal lock exists yet.
+        NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?
+    } else {
+        renewal(path, record["identity"].as_str().ok_or("io: missing command")?)?
+    };
     temp.write_all(&bytes).map_err(io_error)?;
     temp.as_file().sync_all().map_err(io_error)?;
     let claim_error = |e: io::Error| {
@@ -734,6 +758,40 @@ mod tests {
             ms,
             fields: ["7.00", "10", "6", "8.1", "3e-2"].map(String::from),
         }
+    }
+
+    #[test]
+    fn renewal_discards_only_a_checked_sibling_of_this_download() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let note = dir.path().join("bars.csv.fetching.json");
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        fs::copy(&note, &stage).unwrap();
+        drop(writer);
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(60000)], &json!(2)).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(writer.checkpoint(), Some(&json!(2)));
+        writer.finish().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 3);
+    }
+
+    #[test]
+    fn renewal_never_consumes_a_foreign_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let note = dir.path().join("bars.csv.fetching.json");
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        let saved = fs::read(&note).unwrap();
+        fs::write(&stage, b"mine").unwrap();
+        assert!(writer.append(&[row(0)], &json!(1)).is_err());
+        assert_eq!(fs::read(stage).unwrap(), b"mine");
+        assert_eq!(fs::read(note).unwrap(), saved);
+        assert!(!path.exists());
     }
 
     #[test]

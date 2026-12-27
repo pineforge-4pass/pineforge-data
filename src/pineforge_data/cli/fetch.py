@@ -429,7 +429,10 @@ def _one_name(prices: Path, market: Path) -> bool:
     if os.path.exists(prices) and os.path.exists(market) and prices.samefile(market):
         return True
     name, other = prices.name.casefold(), market.name.casefold()
-    beside = (name, f"{name}.fetching", f"{name}.fetching.json", f"{name}.fetching.lock")
+    beside = (
+        name, f"{name}.fetching", f"{name}.fetching.json", f"{name}.fetching.lock",
+        f".{name}.fetching.json.new",
+    )
     return other in beside and prices.parent.samefile(market.parent)
 
 

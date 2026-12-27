@@ -416,7 +416,9 @@ def test_days_inside_a_week_begin_with_the_next_whole_bar(
     ("BINANCE:BTCUSDT 1M 2021-01-01",
      "pineforge-fetch has no bars of 1M at Binance. It has 1m, 4h, 1d, 1w"),
     ("BINANCE:BTCUSDT 1m 2021-01-03 2021-01-01",
-     "the second day has to come after the first: the file ends before it."),
+     "the second day has to come after the first. That day itself is not in the file any more."),
+    ("BINANCE:BTCUSDT 1m 2021-01-01 2021-01-01",
+     "the second day has to come after the first. That day itself is not in the file any more."),
     ("BINANCE:BTCUSDT 1w 2021-01-01 2021-01-02", "no whole bar of 1w lies between these days"),
     ("BINANCE:BTCUSDT 1m", "a market, a size and a first day are needed"),
 ])
@@ -485,11 +487,17 @@ def test_distinguish_thin_bars_from_unchecked_hours(
     said = capsys.readouterr().out
     assert ("Nothing is missing" in said) == (kind == "uncompared")
     if kind == "thin":
-        for day, bars in (("2021-01-01", "3 bars there lie"), ("2021-01-02", "1 bar there lies")):
+        for start, day, bars in (
+            ("Trades", "2021-01-01", "3 bars there lie"),
+            ("Even so, trades", "2021-01-02", "1 bar there lies"),
+        ):
             assert (
-                f"Even so, trades can be missing on {day}: {bars} in an hour for which "
+                f"{start} can be missing on {day}: {bars} in an hour for which "
                 "Binance's own hourly bar has more volume."
             ) in said
+        core.result["mended"] = [[FIRST, FIRST, 1, "archive"]]
+        assert run(line) == 0
+        assert "Even so, trades can be missing on 2021-01-01" in capsys.readouterr().out
     else:
         assert "4 hours couldn't be compared with Binance's hours." in said
     assert run(line + " --json") == 0
@@ -1181,6 +1189,24 @@ def test_the_time_that_is_left_counts_what_this_run_has_loaded(
     ]
 
 
+def test_countdown_stops_when_the_display_rounds_to_99_percent(
+    core: Core, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter([0.0, 1.0, 21.0, 41.0, 61.0])
+    monkeypatch.setattr(command, "monotonic", lambda: next(clock))
+    core.steps = [
+        {"next_ms": FIRST + bars * 60_000, "bars": bars}
+        for bars in (1440, 141696, 141984, 144000)
+    ]
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-04-11") == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "2021-01-02: 1,440 bars, 1 %",
+        "2021-04-09: 141,696 bars, 98 %, a minute left",
+        "2021-04-09: 141,984 bars, 99 %",
+        "2021-04-11: 144,000 bars, 100 %",
+    ]
+
+
 def test_names_that_fit(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("--markets BINANCE:btc") == 0
     assert core.query == "btc"
@@ -1212,7 +1238,31 @@ def test_a_market_that_cannot_be_read_is_named_in_the_list(
     )
 
 
+@pytest.mark.parametrize("line", ["--markets COINBASE", "COINBASE:BTCUSD 1m 2021-01-01"])
+def test_empty_product_list_keeps_the_reason_without_the_exception_name(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], line: str,
+) -> None:
+    source = fetch.house("COINBASE")
+    monkeypatch.setattr(command, "house", lambda name: source)
+    with pytest.raises(fetch.FetchError) as caught:
+        source.read_markets(source.markets()[0], {}, b"[]")
+    error = CoreError(caught.value.code, f"FetchError: {caught.value}")
+
+    def refuse(_house: object, _query: str) -> list[dict[str, object]]:
+        raise error
+
+    monkeypatch.setattr(core, "markets", refuse)
+    core.error = error
+    assert run(line) == 1
+    assert capsys.readouterr().err == (
+        "error: Coinbase sent an answer that this command can't read "
+        "(expected a nonempty product list).\n"
+    )
+
+
 @pytest.mark.parametrize(("error", "code", "words"), [
+    (CoreError("form", "The server said FetchError: no products."), 1,
+     "error: The server said FetchError: no products.\n"),
     (CoreError("retry", "No answer from the exchange."), 1,
      "error: No answer from the exchange.\n"),
     (CoreError("format", "Does this network want you to sign in first?"), 1,

@@ -164,7 +164,10 @@ def _whole_bars(
     """
 
     if end is not None and end <= start:
-        raise Refused("the second day has to come after the first: the file ends before it")
+        raise Refused(
+            "the second day has to come after the first. "
+            "That day itself is not in the file any more"
+        )
     step, anchor = facts["sizes"][size], facts.get("anchor_ms", {}).get(size, 0)
     first = start + (anchor - start) % step
     last = None if end is None else end - (end - anchor) % step
@@ -195,10 +198,11 @@ class _Progress:
         words = f"{_clock(step['next_ms'])[:10]}: {_bars(step['bars'])}"
         if self.whole > 0:  # Without a last day it hangs on this computer's clock.
             share = min(1.0, max(0.0, (step["next_ms"] - self.start) / self.whole))
-            words += f", {share:.0%}".replace("%", " %")
+            percent = round(share * 100)
+            words += f", {percent} %"
             self.found = self.found or (now, share)
             since, had = now - self.found[0], share - self.found[1]
-            if had > 0 and since >= 15:
+            if percent < 99 and had > 0 and since >= 15:
                 left = since * (1 - share) / had / 60
                 words += f", about {left:.0f} minutes left" if left >= 1.5 else ", a minute left"
         print(f"\r{words}\x1b[K" if self.live else words, end="" if self.live else "\n",
@@ -236,7 +240,9 @@ def _mended(runs: Sequence[Sequence[Any]], venue: str) -> list[str]:
     return lines
 
 
-def _doubtful(runs: Sequence[Sequence[Any]], direct: int, venue: str) -> list[str]:
+def _doubtful(
+    runs: Sequence[Sequence[Any]], direct: int, venue: str, *, follows_report: bool,
+) -> list[str]:
     thin: dict[str, int] = {}
     hours = 0
     for first, _, count, kind in runs:
@@ -245,12 +251,14 @@ def _doubtful(runs: Sequence[Sequence[Any]], direct: int, venue: str) -> list[st
             thin[day] = thin.get(day, 0) + count
         elif kind == "uncompared":
             hours += count
-    lines = [
-        f"Even so, trades can be missing on {day}: {_bars(count)} there "
-        f"{'lies' if count == 1 else 'lie'} in an hour for which {venue}'s own hourly bar "
-        "has more volume."
-        for day, count in sorted(thin.items())[:_PLACES]
-    ]
+    lines: list[str] = []
+    for day, count in sorted(thin.items())[:_PLACES]:
+        start = "Even so, trades" if follows_report or lines else "Trades"
+        lines.append(
+            f"{start} can be missing on {day}: {_bars(count)} there "
+            f"{'lies' if count == 1 else 'lie'} in an hour for which {venue}'s own hourly bar "
+            "has more volume."
+        )
     if len(thin) > _PLACES:
         lines.append(f"  and {len(thin) - _PLACES:,} more; --json lists them all")
     if hours:
@@ -314,7 +322,9 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
     if not lines and not any(kind == "thin" for _, _, _, kind in doubtful):
         lines.append("Nothing is missing.")
     lines += _mended(result.get("mended", ()), venue)
-    lines += _doubtful(doubtful, result.get("uncompared_bars", 0), venue)
+    lines += _doubtful(
+        doubtful, result.get("uncompared_bars", 0), venue, follows_report=bool(lines)
+    )
     if runs := result.get("empty_runs"):
         lines.append(
             "A market that trades all the time stands still here, by the exchange's own bars:"
@@ -471,7 +481,7 @@ def _why(error: Any, output: str) -> str:
         )
     if kind == "io" and (match := re.search(r" \(os error \d+\)", words)):
         return f"{output} can't be written: {words[:match.start()]}"
-    return words if kind in ("lock", "io") else str(error)
+    return words if kind in ("lock", "io") else str(error).removeprefix("FetchError: ")
 
 
 def _error(words: str, stays: str = "") -> None:
@@ -492,7 +502,7 @@ def _list_markets(core: Any, text: str) -> int:
         print("stopped.", file=sys.stderr)
         return 1
     except core.FetchError as error:
-        _error(str(error))
+        _error(str(error).removeprefix("FetchError: "))
         return int(error.exit_code)
     for market in found[:_NAMES]:
         if "fault" in market:

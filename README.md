@@ -5,6 +5,12 @@
 [![CI](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml/badge.svg)](https://github.com/pineforge-4pass/pineforge-data/actions/workflows/ci.yml)
 [![Documentation](https://img.shields.io/badge/docs-GitHub%20Pages-blue)](https://pineforge-4pass.github.io/pineforge-data/)
 
+> **Don't use `pineforge-backtest` yet for a market whose price moves in steps smaller than a cent, such as DOGE, SHIB, PEPE or a currency pair (in every version so far).** The command doesn't tell the run the market's price step, so the run counts in whole cents: at a price of 0.0000125 a strategy gets no trade at all, at 0.1843 it buys and sells at 0.18 and 0.19, and a currency pair at 1.08263 is bought at 1.08. With a step larger than a cent, such as 0.1, orders at market are right, but a stop or a target that the script gives in steps (`loss=`, `profit=`) lies too close, there ten times. Nothing on the screen says so. With a step of one cent every trade was right in our test.
+>
+> **What works today:** write the bars into a CSV file, for Binance with [`fetch_bars.py`](https://github.com/pineforge-4pass/pineforge-data#load-price-files-with-a-script), and start the image yourself with a small file that names the market's price step, such as `{"mintick": 0.00001}` for a coin at 0.1843 and `{"mintick": 0.00000001}` for one at 0.0000125: [how to write and name that file](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is). Look the step up at your exchange. Then every trade was right in the same tests.
+
+<!-- two separate notes -->
+
 > **Coinbase's own bars:** outside the busiest markets a bar can hold trades that were made after its end, some of them many minutes later. Its close is then a later price, and in the quietest markets such a trade counts again in the one-minute bar to which it belongs. We compared the one-minute bars of 14 October and 9 December 2026 with the single trades. The close was another one in fewer than 1 of 100 bars of BTC-USD, 8 of LTC-USD, 23 of LINK-USD, 34 of BAT-USD, and 38 to 43 of FARM-USD, SNX-USD and CHZ-USD. The largest difference was 0.1 to 0.3 percent in the first three markets and 1.3 to 4.6 percent in the others. In the last five markets hourly bars differ even more often, and at least half of the daily bars do (compared over longer stretches of October and December). Bars made of Coinbase's single trades are right; this package doesn't make them yet.
 
 Fetch normalized market data and run raw PineScript strategies through

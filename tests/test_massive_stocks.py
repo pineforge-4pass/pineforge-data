@@ -56,9 +56,10 @@ def test_do_not_guess_eligibility_when_an_optional_field_is_absent(field: str) -
     assert listings({"status": "OK", "results": [row]}) == []
 
 
-def test_optional_listing_metadata() -> None:
-    row = _stock(primary_exchange=None, share_class_figi=None)
-    (listing,) = listings({"results": [row]})
+@pytest.mark.parametrize("missing", [None, "", "  "])
+def test_optional_listing_metadata(missing: str | None) -> None:
+    rows = [_stock(primary_exchange=missing, share_class_figi=missing), _stock(type=missing)]
+    (listing,) = listings({"results": rows})
     assert listing["primary_exchange"] is None
     assert listing["share_class_figi"] is None
 

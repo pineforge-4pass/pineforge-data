@@ -336,30 +336,24 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       PF_CI_LABELS: '["${{ matrix.runner }}"]'
-      PYO3_BUILD_EXTENSION_MODULE: '1'
     strategy:
       fail-fast: false
       matrix:
         include:
           - tag: cp311-abi3-manylinux_2_28_x86_64
             runner: ubuntu-24.04
-            library: lib_core.so
             image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.26-1@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
           - tag: cp311-abi3-manylinux_2_28_aarch64
             runner: ubuntu-24.04-arm
-            library: lib_core.so
             image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.26-1@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671
           - tag: cp311-abi3-macosx_10_12_x86_64
             runner: macos-15-intel
-            library: lib_core.dylib
             oldest: '10.12'
           - tag: cp311-abi3-macosx_11_0_arm64
             runner: macos-15
-            library: lib_core.dylib
             oldest: '11.0'
           - tag: cp311-abi3-win_amd64
             runner: windows-2025
-            library: _core.dll
     steps:
       - name: authz must have passed
         if: needs.authz.result != 'success'
@@ -378,29 +372,20 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           docker run --rm --user "$(id -u):$(id -g)" \
-            --volume "$GITHUB_WORKSPACE/native/core:/core" --workdir /core \
+            --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             --volume "$HOME/.rustup:$HOME/.rustup" --env RUSTUP_HOME="$HOME/.rustup" \
             --volume "$HOME/.cargo:$HOME/.cargo" --env CARGO_HOME="$HOME/.cargo" \
-            --env PYO3_BUILD_EXTENSION_MODULE \
-            "$IMAGE" "$HOME/.cargo/bin/cargo" build --release --locked
-      - name: Compile for macOS and hold the library to the oldest one that the file's name promises
-        if: needs.authz.result == 'success' && runner.os == 'macOS'
-        working-directory: native/core
+            "$IMAGE" bash "$GITHUB_WORKSPACE/native/core/build.sh"
+      - name: Compile for macOS or Windows
+        if: needs.authz.result == 'success' && runner.os != 'Linux'
+        shell: bash
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.oldest }}
-        run: |
-          cargo build --release --locked
-          vtool -show-build target/release/lib_core.dylib
-          oldest="$(vtool -show-build target/release/lib_core.dylib | awk '$1 == "minos" || $1 == "version" {print $2; exit}')"
-          test "$oldest" = "$MACOSX_DEPLOYMENT_TARGET"
-      - name: Compile for Windows
-        if: needs.authz.result == 'success' && runner.os == 'Windows'
-        working-directory: native/core
-        run: cargo build --release --locked
+        run: bash native/core/build.sh
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: core-${{ matrix.tag }}-${{ github.run_attempt }}
-          path: native/core/target/release/${{ matrix.library }}
+          path: native/core/out/
           if-no-files-found: error
 
   distribution:

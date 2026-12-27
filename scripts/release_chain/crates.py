@@ -1,4 +1,4 @@
-"""The licenses of everything that is compiled into the five libraries, in one file.
+"""The licenses of everything that is compiled for the five systems, in one file.
 
 Cargo.lock says which crates are linked on the five systems, and each crate's package brings its
 own texts. The Rust toolchain says the same about its standard library, which is linked as well.
@@ -41,8 +41,9 @@ NO_TEXT = {".rs", ".toml", ".json", ".html", ".sh", ".py", ".yml", ".yaml"}
 HEAD = """\
 Licenses of the compiled part of pineforge-data
 
-The library pineforge_data/_core, which only the wheels for Linux, macOS and Windows contain,
-includes the software named below. The LICENSE of pineforge-data covers everything else.
+The library pineforge_data/_core and the program pineforge-host, which only the wheels for Linux,
+macOS and Windows contain, include the software named below. The LICENSE of pineforge-data covers
+everything else.
 """
 
 
@@ -217,8 +218,8 @@ def cargo(core: Path, *words: str) -> str:
 def collect(core: Path) -> list[Part]:
     packages = {}
     for target in TARGETS.values():
-        metadata = json.loads(cargo(
-            core, "cargo", "metadata", "--locked", "--format-version", "1",
+        metadata = json.loads(cargo(  # The program has crates of its own, behind a feature.
+            core, "cargo", "metadata", "--locked", "--all-features", "--format-version", "1",
             "--filter-platform", target,
         ))
         packages.update({package["id"]: package for package in linked(metadata)})

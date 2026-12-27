@@ -255,7 +255,7 @@ def test_the_crates_of_all_five_systems_are_collected(
         assert folder == tmp_path / "core"
         if words[0] == "rustc":
             return f"{toolchain}\n"
-        assert words[:3] == ("cargo", "metadata", "--locked")
+        assert words[:4] == ("cargo", "metadata", "--locked", "--all-features")
         asked.append(words[-1])
         uses = [("everywhere", None)]
         rows = [core, everywhere]

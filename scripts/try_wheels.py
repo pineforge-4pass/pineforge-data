@@ -12,6 +12,7 @@ import base64
 import hashlib
 import importlib.metadata
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,7 @@ from itertools import pairwise
 from pathlib import Path
 
 PACKAGE = "pineforge-data"
+PROGRAM = "pineforge-host"
 PLAIN = "py3-none-any"
 WINDOWS = sys.platform == "win32"
 
@@ -69,7 +71,7 @@ class Environment:
 
 
 def look(tag: str, version: str | None, core: Path) -> None:
-    """Runs inside the environment: every installed file, and the compiled part or its sentence."""
+    """Runs inside the environment: every installed file, then the compiled part or its sentence."""
     installed = importlib.metadata.distribution(PACKAGE)
     tags = [
         line.removeprefix("Tag: ")
@@ -90,6 +92,10 @@ def look(tag: str, version: str | None, core: Path) -> None:
     present = set(folder.glob("_core*"))
     listed = {path for path in files.values() if path.match("pineforge_data/_core*")}
     assert present == listed, f"left behind: {present - listed}, lost: {listed - present}"
+    # Look for the program as a shell does: on the path, and with the right to start it.
+    program = shutil.which(PROGRAM, path=str(Path(sys.executable).parent))
+    promised = any(path.stem == PROGRAM for path in files.values())
+    assert (program is not None) == promised, f"{PROGRAM} on the path: {program}"
     print(f"{PACKAGE} {installed.version} {tags}: {len(files)} files on Python {sys.version}")
 
     if version is None:  # The version before this one: it may have had the plain wheel alone.
@@ -98,6 +104,7 @@ def look(tag: str, version: str | None, core: Path) -> None:
     assert installed.version == version, installed.version
     assert tags == [tag], f"pip took {tags}, not {tag}"
     if tag == PLAIN:
+        assert program is None, program
         try:
             from pineforge_data import _core  # noqa: F401
         except ImportError as error:
@@ -112,6 +119,14 @@ def look(tag: str, version: str | None, core: Path) -> None:
     runpy.run_path(str(core), run_name="__main__")
     library = Path(str(sys.modules["pineforge_data._core"].__file__)).resolve()
     assert library in listed - {folder / "_core.py"}, library
+    assert program is not None
+    answers = [
+        subprocess.run([program, word], check=True, capture_output=True, text=True).stdout
+        for word in ("--version", "--help")
+    ]
+    print(program, "--version:", answers[0].strip())
+    assert version in answers[0].split(), f"{PROGRAM} belongs to another version"
+    assert answers[1].strip(), f"{PROGRAM} --help says nothing"
 
 
 def main() -> None:

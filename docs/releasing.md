@@ -93,21 +93,22 @@ Merge queue is not enabled by this implementation.
 | `….tar.gz` | whoever builds from source; it gives the plain wheel and needs no compiler |
 
 `python -m build` makes the source archive and the plain wheel. Each of the five is that
-finished plain wheel with one compiled library and its licenses added, so all systems get
-the same Python files. One library serves Python 3.11 and every later version. Without it,
-`from pineforge_data import _core` fails with a sentence that names the five systems, and
-everything else works.
+finished plain wheel with a compiled library, the program `pineforge-host` and their licenses
+added, so all systems get the same Python files. One library serves Python 3.11 and every
+later version. Without it, `from pineforge_data import _core` fails with a sentence that names
+the five systems, and everything else works. pip puts the program on the path, and takes it
+away again with the package.
 
 `THIRD-PARTY-LICENSES.txt` holds the license texts of every crate that is linked into the
-libraries, and of the Rust standard library. `scripts/release_chain/crates.py` makes it from
+two, and of the Rust standard library. `scripts/release_chain/crates.py` makes it from
 `Cargo.lock` before the build, and the source archive and the five wheels carry the same file.
 A crate without a text stops the build. So does a license outside this list: Apache-2.0,
 BSD-2-Clause, BSD-3-Clause, ISC, MIT, Unicode and Zlib.
 
 CI does this in three steps, on pull requests and on main alike:
 
-1. Five **Core** jobs, one on each system, compile `native/core` and nothing else. The Linux
-   ones compile inside the oldest Linux that the file's name promises.
+1. Five **Core** jobs, one on each system, run `native/core/build.sh` and nothing else. The
+   Linux ones do it inside the oldest Linux that the file's name promises.
 2. **Distribution** makes all seven files with `scripts/release_chain/wheels.py`.
 3. Five **Wheel** jobs, one on each system, get the finished files. pip chooses for a new
    environment and for one with the version published before; the installation is used, and
@@ -117,8 +118,9 @@ CI does this in three steps, on pull requests and on main alike:
 `release/ready` needs all of them. The receipt doesn't list the new jobs, because the hub
 compares its job list with a policy of its own.
 
-For another system, add its name to `CORES` in `scripts/release_chain/wheels.py`, a leg to
-both jobs in `ci.yml` and `ci-post.yml`, and its words to `src/pineforge_data/_core.py`.
+For another system, add its name to `CORES` in `scripts/release_chain/wheels.py`, its Rust
+target to `TARGETS` in `crates.py` beside it, a leg to both jobs in `ci.yml` and `ci-post.yml`,
+and its words to `src/pineforge_data/_core.py`.
 
 ## Publication, completion and repair
 

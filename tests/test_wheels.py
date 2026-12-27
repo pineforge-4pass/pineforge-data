@@ -27,6 +27,16 @@ WINDOWS = "cp311-abi3-win_amd64"
 PLAIN = "py3-none-any"
 
 
+def built(tag: str) -> dict[str, bytes]:
+    """What native/core/build.sh lays down on the system of this tag."""
+    names = (
+        ("_core.pyd", "pineforge-host.exe")
+        if tag == WINDOWS
+        else ("_core.abi3.so", "pineforge-host")
+    )
+    return {name: f"{name} for {tag}".encode() for name in names}
+
+
 def hashed(name: str, data: bytes) -> str:
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
     return f"{name},sha256={digest},{len(data)}\n"
@@ -69,7 +79,7 @@ def source_archive(**files: bytes) -> bytes:
 
 @pytest.fixture
 def folders(tmp_path: Path) -> tuple[Path, Path]:
-    """The two files that hatchling has built, and one compiled library for each system."""
+    """The two files that hatchling has built, and the compiled ones of each system."""
     dist, cores = tmp_path / "dist", tmp_path / "cores"
     dist.mkdir()
     (dist / f"pineforge_data-{VERSION}-py3-none-any.whl").write_bytes(plain_wheel())
@@ -80,7 +90,8 @@ def folders(tmp_path: Path) -> tuple[Path, Path]:
     for tag in wheels.CORES:
         folder = cores / f"core-{tag}-3"
         folder.mkdir(parents=True)
-        (folder / "lib_core.any").write_bytes(f"library for {tag}".encode())
+        for name, data in built(tag).items():
+            (folder / name).write_bytes(data)
     return dist, cores
 
 
@@ -113,16 +124,22 @@ def test_five_wheels_join_the_two_files_and_leave_them_alone(folders) -> None:
 
 
 @pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
-def test_each_of_the_five_is_the_plain_wheel_a_library_and_its_licenses(folders, tag: str) -> None:
+def test_each_of_the_five_is_the_plain_wheel_and_its_compiled_files(folders, tag: str) -> None:
     dist, cores = folders
     wheels.pack(dist, cores)
     plain = members(dist / f"pineforge_data-{VERSION}-py3-none-any.whl")
     made = members(dist / f"pineforge_data-{VERSION}-{tag}.whl")
     library = "pineforge_data/_core" + (".pyd" if tag == WINDOWS else ".abi3.so")
+    program = f"pineforge_data-{VERSION}.data/scripts/pineforge-host"
+    program += ".exe" if tag == WINDOWS else ""
     licenses = f"{ABOUT}/licenses/THIRD-PARTY-LICENSES.txt"
-    assert set(made) - set(plain) == {library, licenses} and not set(plain) - set(made)
-    assert made[library][0] == f"library for {tag}".encode()
+    assert set(made) - set(plain) == {library, program, licenses}
+    assert not set(plain) - set(made)
+    assert [made[name][0] for name in (library, program)] == list(built(tag).values())
     assert made[licenses][0] == b"Licenses of the crates\n"
+    # pip gives a file the right to be started when the wheel says so, and only the program has it.
+    assert {name for name, row in made.items() if row[2] >> 16 & 0o111} == {program}
+    assert made[program][2] >> 16 == 0o100755
     changed = {name for name in plain if plain[name] != made[name]}
     assert changed == {f"{ABOUT}/WHEEL", f"{ABOUT}/METADATA", f"{ABOUT}/RECORD"}
     assert made[f"{ABOUT}/METADATA"][0] == plain[f"{ABOUT}/METADATA"][0].replace(
@@ -141,7 +158,7 @@ def test_each_of_the_five_is_the_plain_wheel_a_library_and_its_licenses(folders,
         for name, row in made.items()
     )
     names = list(made)
-    assert names.index(library) == names.index(f"{ABOUT}/METADATA") - 1
+    assert names[names.index(f"{ABOUT}/METADATA") - 2 :][:2] == [library, program]
     assert names[-1] == f"{ABOUT}/RECORD"
 
 
@@ -159,16 +176,23 @@ def test_the_same_cores_give_the_same_bytes(folders, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("tag", [LINUX, LINUX_ARM, MAC, MAC_ARM, WINDOWS])
-@pytest.mark.parametrize("fault", ["missing", "doubled"])
-def test_a_missing_or_doubled_core_is_refused(folders, tag: str, fault: str) -> None:
+@pytest.mark.parametrize("fault", ["library", "program", "both", "extra", "another-attempt"])
+def test_anything_but_the_two_compiled_files_is_refused(folders, tag: str, fault: str) -> None:
     dist, cores = folders
-    library = cores / f"core-{tag}-3" / "lib_core.any"
-    if fault == "missing":
-        library.unlink()
-    else:
-        library.with_name("second").write_bytes(b"another library")
-    with pytest.raises(ValueError, match=f"exactly one compiled library for {tag}"):
+    folder = cores / f"core-{tag}-3"
+    library, program = built(tag)
+    if fault in {"library", "both"}:
+        (folder / library).unlink()
+    if fault in {"program", "both"}:
+        (folder / program).unlink()
+    if fault == "extra":
+        (folder / "notes.txt").write_bytes(b"what else lay there")
+    if fault == "another-attempt":
+        (cores / f"core-{tag}-4").mkdir()
+        (cores / f"core-{tag}-4" / program).write_bytes(b"the same from another run")
+    with pytest.raises(ValueError, match=f"expected exactly {library} and {program} for {tag};"):
         wheels.pack(dist, cores)
+    assert not list(dist.glob(f"*{tag}*"))
 
 
 def test_without_the_licenses_of_the_crates_nothing_is_made(folders) -> None:
@@ -191,14 +215,15 @@ def test_without_the_licenses_of_the_crates_nothing_is_made(folders) -> None:
 )
 def test_a_wheel_that_is_not_the_plain_one_is_refused(described: bytes) -> None:
     with pytest.raises(ValueError, match="the plain wheel has no single line"):
-        wheels.with_core(plain_wheel(WHEEL=described), LINUX, b"library", b"licenses")
+        wheels.with_core(plain_wheel(WHEEL=described), LINUX, built(LINUX), b"licenses")
 
 
 @pytest.mark.parametrize("tag", [LINUX, WINDOWS])
-def test_a_wheel_that_has_a_library_already_is_refused(tag: str) -> None:
-    once = wheels.with_core(plain_wheel(), LINUX, b"library", b"licenses")
-    with pytest.raises(ValueError, match="a library already"):
-        wheels.with_core(once, tag, b"library", b"licenses")
+@pytest.mark.parametrize("name", ["_core.abi3.so", "pineforge-host"])
+def test_a_wheel_that_has_a_compiled_file_already_is_refused(tag: str, name: str) -> None:
+    once = wheels.with_core(plain_wheel(), LINUX, {name: b"compiled"}, b"licenses")
+    with pytest.raises(ValueError, match="a compiled file already"):
+        wheels.with_core(once, tag, built(tag), b"licenses")
 
 
 @pytest.mark.parametrize("changed", [b"Our own license, changed\n", None], ids=["sum", "lost"])
@@ -214,13 +239,15 @@ def test_a_wheel_whose_own_list_is_wrong_is_refused(changed: bytes | None) -> No
             elif changed is not None:
                 target.writestr(info, changed)
     with pytest.raises(ValueError, match="the plain wheel's list of files is wrong"):
-        wheels.with_core(broken.getvalue(), LINUX, b"library", b"licenses")
+        wheels.with_core(broken.getvalue(), LINUX, built(LINUX), b"licenses")
 
 
 def test_a_library_in_the_source_tree_stays_out_of_the_plain_wheel() -> None:
     # Whoever works on the core lays it there; hatchling leaves out what .gitignore names.
     ignored = (ROOT / ".gitignore").read_text().splitlines()
-    assert {f"/src/{library}" for library in wheels.CORES.values()} <= set(ignored)
+    libraries = {place for places in wheels.CORES.values() for place in places.values()}
+    assert {f"/src/{place}" for place in libraries if "_core" in place} <= set(ignored)
+    assert {"/src/pineforge_data/_core.abi3.so", "/src/pineforge_data/_core.pyd"} <= set(ignored)
 
 
 SEVEN = [

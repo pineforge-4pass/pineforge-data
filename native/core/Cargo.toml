@@ -12,6 +12,13 @@ publish = false
 name = "_core"
 crate-type = ["cdylib"]
 
+[[bin]]
+name = "pineforge-host"
+required-features = ["host"]
+
+[features]
+host = []
+
 [dependencies]
 # abi3-py311: one library for Python 3.11 and every later one.
 pyo3 = { version = "0.30.1", features = ["abi3-py311"] }

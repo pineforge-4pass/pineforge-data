@@ -1,7 +1,7 @@
 """The seven files of one version: source archive, plain wheel, and five with a compiled part.
 
-Each of the five is the finished plain wheel with one library and its licenses added, so every
-system gets the same Python files. The source archive and the plain wheel are only read here.
+Each of the five is the finished plain wheel with a library, a program and their licenses added,
+so every system gets the same Python files. The source archive and the plain wheel are only read.
 """
 
 from __future__ import annotations
@@ -19,13 +19,23 @@ from pathlib import Path
 from .contract import require
 
 PLAIN = "py3-none-any"
-# pip's name for each system with a compiled part, and the file that Python loads there.
+# What native/core/build.sh makes, and its place in a wheel. Python loads the library; the
+# program lies where pip takes the commands from that it puts on the path.
+UNIX = {
+    "_core.abi3.so": "pineforge_data/_core.abi3.so",
+    "pineforge-host": "{data}/scripts/pineforge-host",
+}
+WINDOWS = {
+    "_core.pyd": "pineforge_data/_core.pyd",
+    "pineforge-host.exe": "{data}/scripts/pineforge-host.exe",
+}
+# pip's name for each system with a compiled part.
 CORES = {
-    "cp311-abi3-macosx_10_12_x86_64": "pineforge_data/_core.abi3.so",
-    "cp311-abi3-macosx_11_0_arm64": "pineforge_data/_core.abi3.so",
-    "cp311-abi3-manylinux_2_28_aarch64": "pineforge_data/_core.abi3.so",
-    "cp311-abi3-manylinux_2_28_x86_64": "pineforge_data/_core.abi3.so",
-    "cp311-abi3-win_amd64": "pineforge_data/_core.pyd",
+    "cp311-abi3-macosx_10_12_x86_64": UNIX,
+    "cp311-abi3-macosx_11_0_arm64": UNIX,
+    "cp311-abi3-manylinux_2_28_aarch64": UNIX,
+    "cp311-abi3-manylinux_2_28_x86_64": UNIX,
+    "cp311-abi3-win_amd64": WINDOWS,
 }
 LICENSES = "THIRD-PARTY-LICENSES.txt"  # crates.py writes it; the source archive carries it too.
 
@@ -73,8 +83,8 @@ def replace_line(data: bytes, old: str, new: str) -> bytes:
     return "\n".join(lines).encode()
 
 
-def with_core(plain: bytes, tag: str, library: bytes, licenses: bytes) -> bytes:
-    """Copy the plain wheel, add the two files, and say so where a wheel describes itself."""
+def with_core(plain: bytes, tag: str, built: dict[str, bytes], licenses: bytes) -> bytes:
+    """Copy the plain wheel, add the files for one system, and describe them as a wheel does."""
     with zipfile.ZipFile(io.BytesIO(plain)) as source:
         infos = {info.filename: info for info in source.infolist()}
         files = {name: source.read(name) for name in infos}
@@ -84,7 +94,11 @@ def with_core(plain: bytes, tag: str, library: bytes, licenses: bytes) -> bytes:
     require(
         files.get(record) == listing(files, record), "the plain wheel's list of files is wrong"
     )
-    require(not files.keys() & set(CORES.values()), "the plain wheel has a library already")
+    data = f"{about.removesuffix('.dist-info')}.data"
+    compiled = {
+        place.format(data=data) for places in CORES.values() for place in places.values()
+    }
+    require(not files.keys() & compiled, "the plain wheel has a compiled file already")
     files[wheel] = replace_line(files[wheel], "Root-Is-Purelib: true", "Root-Is-Purelib: false")
     files[wheel] = replace_line(files[wheel], f"Tag: {PLAIN}", f"Tag: {tag}")
     one = "License-File: LICENSE"
@@ -92,17 +106,21 @@ def with_core(plain: bytes, tag: str, library: bytes, licenses: bytes) -> bytes:
     del files[record]
     # The description of a wheel stands at its end, behind the files that it installs.
     described = {name: files.pop(name) for name in list(files) if name.startswith(f"{about}/")}
-    files |= {CORES[tag]: library, **described, f"{about}/licenses/{LICENSES}": licenses}
+    files |= {CORES[tag][name].format(data=data): content for name, content in built.items()}
+    files |= {**described, f"{about}/licenses/{LICENSES}": licenses}
     files[record] = listing(files, record)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as target:
-        for name, data in files.items():
+        for name, content in files.items():
             like = infos.get(name, infos[metadata])
             info = zipfile.ZipInfo(name, like.date_time)
             info.compress_type = like.compress_type
             info.create_system = like.create_system
             info.external_attr = like.external_attr
-            target.writestr(info, data)
+            if name.startswith(f"{data}/scripts/"):
+                info.create_system = 3  # Unix: only then the next line says that it may be started.
+                info.external_attr = 0o100755 << 16
+            target.writestr(info, content)
     return output.getvalue()
 
 
@@ -119,10 +137,14 @@ def pack(dist: Path, cores: Path) -> None:
     archives, plains = list(dist.glob("*.tar.gz")), list(dist.glob(f"*-{PLAIN}.whl"))
     require(len(archives) == len(plains) == 1, "expected one source archive and one plain wheel")
     licenses, plain = archived_licenses(archives[0]), plains[0].read_bytes()
-    for tag in CORES:
-        libraries = [path for path in cores.glob(f"core-{tag}-*/*") if path.is_file()]
-        require(len(libraries) == 1, f"expected exactly one compiled library for {tag}")
-        made = with_core(plain, tag, libraries[0].read_bytes(), licenses)
+    for tag, places in CORES.items():
+        paths = sorted(path for path in cores.glob(f"core-{tag}-*/*") if path.is_file())
+        require(
+            [path.name for path in paths] == sorted(places),
+            f"expected exactly {' and '.join(places)} for {tag}; "
+            f"found {', '.join(path.name for path in paths) or 'nothing'}",
+        )
+        made = with_core(plain, tag, {path.name: path.read_bytes() for path in paths}, licenses)
         (dist / plains[0].name.replace(PLAIN, tag)).write_bytes(made)
     require_files([path.name for path in dist.iterdir()], all_seven=True)
 

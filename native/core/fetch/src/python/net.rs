@@ -15,6 +15,7 @@ pub(super) struct Reply {
     pub status: u16,
     pub headers: BTreeMap<String, String>,
     pub body: Vec<u8>,
+    received: Instant,
 }
 
 impl Reply {
@@ -25,6 +26,70 @@ impl Reply {
                 .and_then(|d| i64::try_from(d.as_millis()).ok())
                 .ok_or_else(|| "Invalid response Date".into())
         }).transpose()
+    }
+
+    pub(super) fn received(&self) -> Instant {
+        self.received
+    }
+
+    // Age measures time in cache at receipt, not time since Date.
+    pub(super) fn capture_ms(&self, receipt_ms: i64) -> Option<i64> {
+        if self.status != 200 {
+            return None;
+        }
+        let hit = match self.headers.get("cf-cache-status") {
+            Some(status) => cached(status)?,
+            None => false,
+        } || self.headers.get("x-cache").is_some_and(|v| cache_hit(v));
+        let age = match self.headers.get("age") {
+            Some(text) => age_ms(text)?,
+            None if hit => return None,
+            None => 0,
+        };
+        let bound = receipt_ms.checked_sub(age)?;
+        Some(self.date().ok()?.map_or(bound, |date| date.min(bound)))
+    }
+
+    pub(super) fn page_capture(&self, receipt: i64, end: i64) -> Option<i64> {
+        // Only recent pages need a known cache age; an explicit earlier Date or Age still wins.
+        const WEEK_MS: i64 = 7 * 86_400_000;
+        if receipt.saturating_sub(end) < WEEK_MS || self.status != 200 {
+            return self.capture_ms(receipt);
+        }
+        let age = self.headers.get("age").and_then(|v| age_ms(v)).unwrap_or(0);
+        let bound = receipt.checked_sub(age)?;
+        Some(self.date().ok()?.map_or(bound, |date| date.min(bound)))
+    }
+}
+
+fn age_ms(text: &str) -> Option<i64> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()?.checked_mul(1000)
+}
+
+fn cached(text: &str) -> Option<bool> {
+    match text.to_ascii_uppercase().as_str() {
+        "MISS" | "BYPASS" | "DYNAMIC" | "EXPIRED" | "NONE" | "UNKNOWN" => Some(false),
+        "HIT" | "STALE" | "UPDATING" | "REVALIDATED" => Some(true),
+        _ => None,
+    }
+}
+
+// X-Cache can name several hops or include a server name after the verdict.
+fn cache_hit(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("hit") || word.eq_ignore_ascii_case("stale"))
+}
+
+// A malformed value wins in either order. Defer refusal to capture_ms:
+// classifiers still need the response body and Retry-After on a throttle.
+fn keep_prior<T: Ord>(prior: Option<T>, next: Option<T>) -> bool {
+    match (prior, next) {
+        (Some(a), Some(b)) => a >= b,
+        (None, _) => true,
+        (_, None) => false,
     }
 }
 
@@ -93,17 +158,37 @@ fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Repl
     const LIMIT: usize = 64 * 1024 * 1024;
     let host = target.host_str().unwrap_or_default().to_owned();
     let mut response = client.get(target).send().map_err(|e| transport_error(e, &host))?;
+    let received = Instant::now();
     let status = response.status().as_u16();
-    let mut headers = BTreeMap::new();
+    let mut headers = BTreeMap::<String, String>::new();
     for (name, value) in response.headers() {
-        if let Ok(text) = value.to_str() {
-            let prior = headers.insert(name.to_string(), text.to_owned());
-            if prior.is_some() && matches!(name.as_str(), "date" | "retry-after") {
-                return Err(Problem::Invalid(format!("ambiguous {name} header")));
+        let name = name.as_str();
+        let text = match value.to_str() {
+            Ok(text) => text,
+            Err(_) if matches!(name, "date" | "retry-after") => {
+                return Err(Problem::Invalid(format!("invalid {name} header")));
             }
-        } else if matches!(name.as_str(), "date" | "retry-after") {
-            return Err(Problem::Invalid(format!("invalid {name} header")));
+            Err(_) if matches!(name, "age" | "cf-cache-status") => "",
+            Err(_) => continue,
+        };
+        if let Some(old) = headers.get(name) {
+            let keep = match name {
+                "retry-after" => return Err(Problem::Invalid("ambiguous retry-after header".into())),
+                "date" => {
+                    let date = |s: &str| httpdate::parse_http_date(s)
+                        .map_err(|_| Problem::Invalid("Invalid response Date".into()));
+                    date(old)? <= date(text)?
+                }
+                "age" => keep_prior(age_ms(old), age_ms(text)),
+                "cf-cache-status" => keep_prior(cached(old), cached(text)),
+                "x-cache" => cache_hit(old),
+                _ => false,
+            };
+            if keep {
+                continue;
+            }
         }
+        headers.insert(name.to_owned(), text.to_owned());
     }
     if response.content_length().is_some_and(|n| n > LIMIT as u64) {
         return Err(Problem::TooLarge);
@@ -136,7 +221,7 @@ fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Repl
             }
         }
     }
-    Ok(Reply { status, headers, body })
+    Ok(Reply { status, headers, body, received })
 }
 
 // Only the caller touches Python, the writer or the retry queue. Dropping
@@ -329,5 +414,135 @@ impl Queue {
             self.pace.defer(self.now(), wait).map_err(retry_error)?;
             attempt += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use std::io::Write;
+
+    const END: i64 = 946_684_800_000; // 2000-01-01 00:00:00 UTC
+    const DATE: &[u8] = b"Date: Sat, 01 Jan 2000 00:00:40 GMT\r\n";
+
+    fn wire(status: u16, fields: &[u8]) -> Result<Reply, Problem> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let head = format!("HTTP/1.1 {status} Response\r\n");
+        let response = [head.as_bytes(), fields, b"Content-Length: 2\r\n\r\n[]"].concat();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).unwrap() > 0);
+            socket.write_all(&response).unwrap();
+        });
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (_alive, cancel) = mpsc::channel();
+        let reply = get(&client, url, &cancel);
+        server.join().unwrap();
+        reply
+    }
+
+    fn page(fields: &[u8]) -> Reply {
+        let Ok(reply) = wire(200, fields) else { panic!("lost page: {fields:?}") };
+        reply
+    }
+
+    #[test]
+    fn crossed_clocks_bound_capture_at_receipt() {
+        let reply = page(&[DATE, b"Age: 40\r\n"].concat());
+        assert_eq!(reply.capture_ms(END + 70_000), Some(END + 30_000));
+        assert_eq!(reply.capture_ms(END + 69_999), Some(END + 29_999));
+        let earlier = page(b"Date: Sat, 01 Jan 2000 00:00:29 GMT\r\nAge: 0040\r\n");
+        assert_eq!(earlier.capture_ms(END + 70_000), Some(END + 29_000));
+        assert_eq!(page(b"Age: 40\r\n").capture_ms(END + 70_000), Some(END + 30_000));
+        assert_eq!(page(b"").capture_ms(END + 70_000), Some(END + 70_000));
+        assert_eq!(page(DATE).capture_ms(END + 39_000), Some(END + 39_000));
+        let week_later = END + 604_800_000;
+        let hit = page(b"X-Cache: Hit\r\n");
+        assert_eq!(hit.page_capture(week_later - 1, END), None);
+        assert_eq!(hit.page_capture(week_later, END), Some(week_later));
+        assert_eq!(earlier.page_capture(week_later, END), Some(END + 29_000));
+        assert_eq!(page(b"Date: unreadable\r\n").page_capture(week_later, END), None);
+    }
+
+    #[test]
+    fn repeated_wire_fields_keep_the_oldest_reading() {
+        for (a, b) in [(40, 50), (50, 40)] {
+            for (x, y) in [(40, 0), (0, 40)] {
+                let fields = format!(
+                    "Date: Sat, 01 Jan 2000 00:00:{a} GMT\r\ndate: Sat, 01 Jan 2000 00:00:{b} GMT\r\n\
+                     Age: {x}\r\nage: {y}\r\nCF-Cache-Status: HIT\r\n"
+                );
+                let reply = page(fields.as_bytes());
+                assert_eq!(reply.date(), Ok(Some(END + 40_000)));
+                assert_eq!(reply.capture_ms(END + 70_000), Some(END + 30_000));
+                assert_eq!(reply.capture_ms(END + 69_999), Some(END + 29_999));
+                assert_eq!(reply.capture_ms(END + 99_000), Some(END + 40_000));
+            }
+        }
+    }
+
+    #[test]
+    fn cached_pages_need_an_age_even_without_a_date() {
+        for status in ["HIT", "Hit from cloudfront", "TCP_HIT", "MISS, HIT",
+                       "HIT\r\nX-Cache: MISS", "MISS\r\nX-Cache: HIT"] {
+            let fields = format!("X-Cache: {status}\r\n");
+            assert_eq!(page(fields.as_bytes()).capture_ms(END), None, "{status}");
+            let reply = page(&[fields.as_bytes(), b"Age: 1\r\n"].concat());
+            assert_eq!(reply.capture_ms(END), Some(END - 1_000));
+        }
+        assert_eq!(page(b"X-Cache: Miss from cloudfront\r\n").capture_ms(END), Some(END));
+        for status in ["HIT", "hIt", "STALE", "UPDATING", "REVALIDATED",
+                       "HIT\r\ncf-cache-status: MISS", "MISS\r\ncf-cache-status: HIT"] {
+            let fields = format!("CF-Cache-Status: {status}\r\n");
+            assert_eq!(page(fields.as_bytes()).capture_ms(END), None, "{status}");
+            let reply = page(&[fields.as_bytes(), b"Age: 0\r\n"].concat());
+            assert_eq!(reply.capture_ms(END), Some(END));
+        }
+        for status in ["MISS", "DYNAMIC", "BYPASS", "EXPIRED", "NONE", "UNKNOWN"] {
+            let fields = format!("CF-Cache-Status: {status}\r\n");
+            assert_eq!(page(fields.as_bytes()).capture_ms(END), Some(END));
+        }
+    }
+
+    #[test]
+    fn bad_metadata_cannot_be_hidden_by_another_field() {
+        let good: &[u8] = b"Age: 0\r\nCF-Cache-Status: MISS\r\n";
+        for bad in [
+            b"Age: \xff\r\n".as_slice(), b"Age: \r\n", b"Age: +1\r\n", b"Age: -1\r\n",
+            b"Age: 0.5\r\n", b"Age: 0, 115\r\n", b"Age: 18446744073709551616\r\n",
+            b"Age: 9223372036854776\r\n", b"CF-Cache-Status: \xff\r\n",
+            b"CF-Cache-Status: \r\n", b"CF-Cache-Status: HIT, MISS\r\n",
+        ] {
+            for fields in [[good, bad].concat(), [bad, good].concat()] {
+                assert_eq!(page(&fields).capture_ms(END), None, "{bad:?}");
+            }
+        }
+        assert_eq!(page(b"Age: 1\r\n").capture_ms(i64::MIN), None);
+        let reply = page(b"Date: unreadable\r\n");
+        assert!(reply.date().is_err());
+        assert_eq!(reply.capture_ms(END), None);
+    }
+
+    #[test]
+    fn bad_cache_metadata_preserves_throttles_and_strict_retry_hints() {
+        let fields = b"Retry-After: 60\r\nAge: \xff\r\nCF-Cache-Status: HIT, MISS\r\n";
+        let Ok(reply) = wire(429, fields) else { panic!("lost HTTP 429") };
+        assert_eq!(reply.status, 429);
+        assert_eq!(reply.body, b"[]");
+        assert!(matches!(retry_after(&reply.headers), Ok((Some(60_000), _))));
+        for bad in [b"Retry-After: 8\r\nretry-after: 9\r\n".as_slice(), b"Retry-After: \xff\r\n"] {
+            assert!(matches!(wire(429, bad), Err(Problem::Invalid(_))));
+        }
+    }
+
+    #[test]
+    fn transport_stamps_receipt_before_returning_the_reply() {
+        let before = Instant::now();
+        let reply = page(DATE);
+        let after = Instant::now();
+        assert!((before..=after).contains(&reply.received()));
+        assert_eq!(reply.received(), reply.received());
     }
 }

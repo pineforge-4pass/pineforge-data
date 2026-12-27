@@ -317,7 +317,7 @@ def test_a_house_that_we_do_not_have(
     monkeypatch.setattr(command, "_compiled", Core)
     assert run("KRAKEN:BTCUSD 1m 2021-01-01") == 2
     assert capsys.readouterr().err == (
-        "error: Unknown venue: KRAKEN. This version has BINANCE, BYBIT, OKX.\n"
+        "error: Unknown venue: KRAKEN. This version has BINANCE, BYBIT, COINBASE, OKX.\n"
     )
 
 
@@ -530,19 +530,19 @@ def test_a_long_list_of_holes_is_cut_and_whole_with_json(
     assert json.loads(said)["gaps"] == gaps
 
 
-def test_a_market_that_writes_no_bar_without_a_trade_says_so(
-    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize(("missing", "line"), [
+    (1, "1 minute has no bar."), (576, "576 minutes have no bar."),
+])
+def test_quiet_market_reports_one_count(
+    core: Core, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    missing: int, line: str,
 ) -> None:
-    monkeypatch.setattr(command, "house", lambda name: SimpleNamespace(
-        describe=lambda: {**FACTS, "name": name, "quiet": True}
-    ))
-    core.result.update(missing_bars=1, gaps=[
-        {"a": FIRST, "b": FIRST + 60_000, "count": 1, "kind": "empty"},
-    ])
-    assert run("BINANCE:BTCUSDT 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
-    assert (
-        "1 bar is missing in 1 place. This exchange writes no bar where nobody has traded:"
-    ) in capsys.readouterr().out
+    monkeypatch.setattr(command, "house", fetch.house)
+    core.result.update(missing_bars=missing, bars=2880 - missing, gaps=[])
+    assert run("COINBASE:BTCUSD 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    said = capsys.readouterr().out
+    assert said.splitlines()[1] == line
+    assert "Nothing is missing" not in said and "--json lists" not in said
 
 
 @pytest.mark.parametrize("unit", ["base", "contracts"])
@@ -935,7 +935,7 @@ def test_the_command_is_installed_with_the_package() -> None:
 
 
 def test_the_exchanges_are_those_whose_module_is_in_the_package() -> None:
-    assert fetch.houses() == ["BINANCE", "BYBIT", "OKX"]
+    assert fetch.houses() == ["BINANCE", "BYBIT", "COINBASE", "OKX"]
     assert fetch.house("BINANCE").describe()["title"] == "Binance"
     for name in fetch.houses():
         assert fetch.house(name.lower()).describe()["name"] == name
@@ -960,7 +960,7 @@ def test_help_and_guide_describe_the_installed_exchanges() -> None:
 
 
 @pytest.mark.parametrize(("venue", "title", "first_size"), [
-    ("BYBIT", "Bybit", "1m"), ("OKX", "OKX", "1s"),
+    ("BYBIT", "Bybit", "1m"), ("COINBASE", "Coinbase", "1m"), ("OKX", "OKX", "1s"),
 ])
 def test_exchange_keeps_its_own_sizes_and_market_errors(
     core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],

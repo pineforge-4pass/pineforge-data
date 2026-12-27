@@ -37,7 +37,14 @@ impl Clock {
     // Advance the catalogue sample monotonically, even if the local clock changes.
     #[cfg(feature = "python")]
     pub(super) fn current(&self) -> i64 {
-        self.now().saturating_add(self.received.elapsed().as_millis() as i64)
+        self.at(std::time::Instant::now())
+    }
+
+    // Parsing a reply or waiting for the interpreter cannot make its contents newer.
+    #[cfg(feature = "python")]
+    pub(super) fn at(&self, received: std::time::Instant) -> i64 {
+        let elapsed = received.saturating_duration_since(self.received);
+        self.now().saturating_add(elapsed.as_millis() as i64)
     }
 
     pub(super) fn note(&self, venue: &str) -> Option<String> {

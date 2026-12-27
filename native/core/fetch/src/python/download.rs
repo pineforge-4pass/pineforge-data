@@ -1,4 +1,5 @@
-use super::{catalogue, failure, integer, net::Queue, FetchError};
+use super::net::{Queue, Reply};
+use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
 use crate::{archive, market, ordered, store::Store, Row};
 use pyo3::exceptions::PyException;
@@ -118,6 +119,50 @@ impl<'py> Download<'py> {
         Ok(rows)
     }
 
+    // Only the adapter knows how to change a wire start without losing a bar.
+    // Every attempt describes the original page, including its units and layout.
+    fn price_reply(&mut self, q: &Bound<'py, PyAny>, spec: &Value, a: i64, b: i64)
+        -> PyResult<(Reply, i64)>
+    {
+        let py = q.py();
+        let range = Some((a, b));
+        let mut reply = self.queue.ask(&self.house, q)?;
+        let mut seen = HashSet::new();
+        let mut retries = 0;
+        loop {
+            let receipt = self.clock.at(reply.received());
+            if let Some(date) = reply.page_capture(receipt, b).filter(|&d| settled_through(d) >= b) {
+                return Ok((reply, date));
+            }
+            drop(reply);
+            if retries == 3 || !self.house.hasattr("fresh")? {
+                break;
+            }
+            if retries == 0 {
+                seen.insert(q.get_item("url")?.extract::<String>()?);
+            }
+            let original = q.cast::<PyDict>()?.copy()?;
+            let question = self.house.call_method1("fresh", (original, retries + 1))?;
+            if question.is_none() {
+                break;
+            }
+            let url = question.get_item("url")?.extract::<String>()?;
+            let expected = q.cast::<PyDict>()?.copy()?;
+            expected.set_item("url", &url)?;
+            if !seen.insert(url) || !expected.eq(&question)?
+                || json_of(&self.house.call_method1("layout", (&question,))?)? != *spec
+            {
+                return Err(failure(py, "format", "Repeated or changed candle request", range));
+            }
+            reply = self.queue.ask(&self.house, &question)?;
+            retries += 1;
+        }
+        let times = if retries == 3 { " three times" } else { "" };
+        let why = format!("{}'s network handed on an older answer{times}. Try again in a minute.",
+                          self.queue.venue);
+        Err(failure(py, "retry", &why, range))
+    }
+
     // None means a missing or shifted archive. A successful empty response
     // is Some([]); it still requires a separate coverage check.
     fn read(&mut self, q: &Bound<'py, PyAny>, a: i64, b: i64, step: i64, anchor: i64, recheck: bool) -> PyResult<Option<Vec<Row>>> {
@@ -147,8 +192,19 @@ impl<'py> Download<'py> {
             py.detach(|| std::thread::sleep(std::time::Duration::from_millis(left.min(100) as u64)));
             py.check_signals()?;
         }
-        let reply = match self.queue.ask(&self.house, q) {
-            Ok(reply) => reply,
+        let result = if archive {
+            self.queue.ask(&self.house, q).and_then(|reply| {
+                let date = reply.date().map_err(bad)?.unwrap_or_else(|| self.clock.current());
+                if settled_through(date) < b {
+                    return Err(failure(py, "retry", "Response predates the requested close", range));
+                }
+                Ok((reply, date))
+            })
+        } else {
+            self.price_reply(q, &spec, a, b)
+        };
+        let (reply, date) = match result {
+            Ok(pair) => pair,
             Err(e) if archive && e.value(py).getattr("code").and_then(|c| c.extract::<String>()).is_ok_and(|c| c == "missing") => {
                 return Ok(None);
             }
@@ -160,10 +216,6 @@ impl<'py> Download<'py> {
                 return Err(e);
             }
         };
-        let date = reply.date().map_err(bad)?.unwrap_or_else(|| self.clock.current());
-        if settled_through(date) < b {
-            return Err(failure(py, "retry", "Response predates the requested close", range));
-        }
         if archive {
             let checksum = q.cast::<PyDict>()?.copy()?;
             checksum.set_item("url", q.get_item("checksum_url")?)?;
@@ -281,13 +333,13 @@ fn gap(state: &mut Value, a: i64, b: i64, step: i64, kind: &str) {
 
 // A digest covers the serialized record, not its meaning. Match every gap
 // to the verified prefix before allowing a resumed page to extend it.
-fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor: i64, step: i64)
+fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor: i64, step: i64, quiet: bool)
     -> Result<(), String>
 {
     const INVALID: &str = "io: inconsistent download checkpoint";
     let mut gaps = state["gaps"].as_array().ok_or(INVALID)?.iter();
     let mut check_gap = |a: i64, b: i64, kind: &str| {
-        a == b || gaps.next().is_some_and(|g| {
+        a == b || (quiet && kind == "empty") || gaps.next().is_some_and(|g| {
             g["a"] == a && g["b"] == b && g["count"] == (b-a)/step && g["kind"] == kind
         })
     };
@@ -500,8 +552,9 @@ fn run<'py>(
     for field in ["price_step", "size_step", "volume_unit"] {
         state[field] = listing[field].clone();
     }
-    let last = state["stop_ms"].as_i64().ok_or_else(|| io("missing checkpoint end".into()))?;
-    let end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
+    let current_end = end;
+    let mut last = state["stop_ms"].as_i64().ok_or_else(|| io("missing checkpoint end".into()))?;
+    let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
     if cursor < first || cursor > last || last > end || end > now || !aligned(cursor)
@@ -519,10 +572,17 @@ fn run<'py>(
         return Err(io("checkpoint predates archive checks".into()));
     }
     if store.checkpoint().is_some() {
-        py.detach(|| check_prefix(&mut store, &state, start, first, cursor, step)).map_err(io)?;
+        py.detach(|| check_prefix(&mut store, &state, start, first, cursor, step, quiet)).map_err(io)?;
     }
     if cursor == last && state["plan_complete"] != true {
         return Err(io("unverified final page; restart with a new output path".into()));
+    }
+    // Extend only a verified, unpublished open request, together with its next page.
+    if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {
+        end = current_end;
+        last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+        state["end_ms"] = json!(end);
+        state["stop_ms"] = json!(last);
     }
     if cursor < last {
         let questions = download.questions(cursor, last, false)?;
@@ -535,8 +595,15 @@ fn run<'py>(
                 return Err(failure(py, "format", "Extra page after requested end", Some((cursor,last))));
             }
             let (rows, holes) = download.page(&q, cursor, b, &mut state)?;
-            for (a, b) in holes {
-                gap(&mut state, a, b, step, "empty");
+            if quiet {
+                // Ordered, distinct openings and the verified cursor determine the
+                // count, including on restart. Never accumulate a range per lull.
+                let missing = (b - cursor) / step - rows.len() as i64;
+                state["missing_bars"] = json!(state["missing_bars"].as_i64().unwrap() + missing);
+            } else {
+                for (a, b) in holes {
+                    gap(&mut state, a, b, step, "empty");
+                }
             }
             if let Some(row) = rows.first() {
                 if state["first_ms"].is_null() {

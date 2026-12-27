@@ -140,6 +140,15 @@ class House:
     def layout(self, question: Record) -> Record:
         return dict(self.source.layout(question))
 
+    def fresh(self, question: Record, attempt: int) -> Record | None:
+        """Ask the adapter for another route to the same candle page, if safe."""
+        if type(attempt) is not int or not 1 <= attempt <= 3:
+            return None
+        if question.get("tag") == "markets" or not hasattr(self.source, "fresh"):
+            return None
+        url: str | None = self.source.fresh(question, attempt)
+        return None if url is None else {**question, "url": url}
+
     def classify(
         self, question: Record, status: int, headers: dict[str, str], body: bytes
     ) -> Record:

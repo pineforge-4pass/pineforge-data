@@ -3,7 +3,8 @@
 [Check a price file](price-check.md) · [Backtest](backtesting.md)
 
 One command writes the candles of one market into one price file, straight from the
-exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit) or [OKX](#okx).
+exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit),
+[Coinbase](#coinbase) or [OKX](#okx).
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -46,7 +47,7 @@ command says that it isn't there.
 
 | | |
 |---|---|
-| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
+| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well; where the spot market and the perpetual share it, as at Binance and Bybit, you get the spot market |
 | the size of a bar | `1m` to `1d`, depending on the exchange; `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
@@ -178,6 +179,22 @@ and whether you may pass them on.**
   `BYBIT:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
   [Longer bars](#bars-longer-than-a-day) are made of days.
+- **The volume** counts coins.
+
+## Coinbase
+
+**Before you download, read Coinbase's own terms: they say what you may use the data for,
+and whether you may pass them on.**
+[Coinbase's terms](https://www.coinbase.com/legal/market_data)
+
+- **Markets:** spot, such as `COINBASE:BTCUSD`.
+- **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
+  [Longer bars](#bars-longer-than-a-day) are made of days.
+- **For bars of four hours** load `1h` and run the strategy with
+  `--timeframe 1h --script-timeframe 240`.
+- **Minutes without a trade** mostly have no bar at Coinbase. The command counts the missing
+  ones and doesn't list them, even where a busy market stood still; `--json` has the number
+  in `missing_bars`.
 - **The volume** counts coins.
 
 ## OKX

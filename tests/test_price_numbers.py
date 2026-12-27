@@ -72,8 +72,6 @@ def _file(
 @pytest.mark.parametrize("spelling", SPELLINGS)
 def test_a_number_is_never_silently_wrong(digits: int, spelling: str) -> None:
     for decimals, volume, separator in product((0, 2, 3), ("grouped", "plain", None), ",;\t"):
-        if separator == "," and spelling == "23.412,50" and not decimals:
-            continue  # In a file separated by commas a point is taken for the decimal sign.
         file, opens, traded = _file(digits, spelling, decimals, volume, separator)
 
         def right(seen: Seen) -> bool:
@@ -91,3 +89,84 @@ def test_a_number_is_never_silently_wrong(digits: int, spelling: str) -> None:
             assert right(seen) or said == {"decimal_point"}, case
             assert said <= {"decimal_point"}, case
         assert right(_seen(file, {"decimal": SPELLINGS[spelling][1]})), case
+
+
+def _short(value: float, thousands: str, point: str) -> str:
+    """With as few decimals as it needs: 1,234 and 1,235.5."""
+    whole, _, rest = f"{value:.2f}".partition(".")
+    rest = rest.rstrip("0")
+    return f"{int(whole):,}".replace(",", thousands) + (point + rest if rest else "")
+
+
+@pytest.mark.parametrize("quotes", ["where needed", "everywhere"])
+@pytest.mark.parametrize("separator", [",", ";", "\t"], ids=["comma", "semicolon", "tab"])
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_a_sign_that_shows_late_is_not_too_late(
+    spelling: str, separator: str, quotes: str
+) -> None:
+    """Whole numbers first, then some that may be grouped, and only then one with decimals."""
+    thousands, point = SPELLINGS[spelling]
+    for plain, grouped, volume, proof in product(
+        (1, 2, 3), (1, 2, 30), ("same", "small", None), (True, False)
+    ):
+        numbers = [980 + n for n in range(plain)] + [1234 + n for n in range(grouped)]
+        numbers += [1235.5, 1236, 990.25] if proof else [991, 1236]
+        header = ["time", "open", "high", "low", "close"] + (["volume"] if volume else [])
+        lines = [separator.join(header)]
+        for n, number in enumerate(numbers):
+            cells = [_short(number + move, thousands, point) for move in (0, 1, -1, 0)]
+            if volume:
+                cells.append(_short(number if volume == "same" else 7, thousands, point))
+            cells.insert(0, f"2025-01-{6 + n // 24:02}T{n % 24:02}:00:00Z")
+            lines.append(separator.join(
+                f'"{cell}"' if quotes == "everywhere" or separator in cell else cell
+                for cell in cells
+            ))
+        file, case = "\n".join(lines) + "\n", (plain, grouped, volume, proof)
+        seen = _seen(file)
+        kinds = [(fault["kind"], fault["line"]) for fault in seen.faults]
+        if "question" in dict(kinds):
+            assert seen.faults[0]["values"] == {"ask": "decimal"}, case
+        elif thousands == "." and not proof:
+            assert kinds == [("decimal_point", plain + 2)], case
+        else:
+            assert [row["open"] for row in seen.rows] == numbers, case
+            assert not seen.faults, case
+        told = _seen(file, {"decimal": point})
+        assert [row["open"] for row in told.rows] == numbers and not told.faults, case
+
+
+FILE = """time,open,high,low,close,volume
+2025-01-06T09:30Z,10,12,9,11,980
+2025-01-06T09:31Z,11,12,9,10,991
+2025-01-06T09:32Z,10,12,9,11,1.234
+2025-01-06T09:33Z,11,12,9,10,"1.235,5"
+"""
+
+
+def test_a_point_that_was_read_as_decimals_is_asked_about_when_a_comma_proves_them() -> None:
+    seen = _seen(FILE)
+    assert [(fault["kind"], fault["line"]) for fault in seen.faults] == [("question", 4)]
+    assert seen.faults[0]["values"] == {"ask": "decimal"}
+    comma = _seen(FILE, {"decimal": ","})
+    assert [row["volume"] for row in comma.rows] == [980, 991, 1234, 1235.5] and not comma.faults
+    point = _seen(FILE, {"decimal": "."})
+    assert [(fault["kind"], fault["line"]) for fault in point.faults] == [("number", 5)]
+
+
+def test_a_quoted_number_waits_for_the_sign_or_is_named() -> None:
+    quoted = FILE.replace("1.234", '"1.234"')
+    seen = _seen(quoted)
+    assert [row["volume"] for row in seen.rows] == [980, 991, 1234, 1235.5] and not seen.faults
+    open_end = _seen(quoted.replace('"1.235,5"', "992"))
+    assert [(fault["kind"], fault["line"]) for fault in open_end.faults] == [("decimal_point", 4)]
+
+
+@pytest.mark.parametrize(("last", "kinds"), [
+    ('"1,235.5"', []), ("1235.5", []), ("0.5", []), ("12", ["decimal_point"]),
+])
+def test_points_before_decimals_are_not_asked_about(last: str, kinds: list[str]) -> None:
+    file = FILE.replace("1.234", "157.123").replace('"1.235,5"', last)
+    seen = _seen(file)
+    assert [row["volume"] for row in seen.rows][:3] == [980, 991, 157.123]
+    assert len(seen.rows) == 4 and [fault["kind"] for fault in seen.faults] == kinds

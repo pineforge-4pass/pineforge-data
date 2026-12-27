@@ -157,8 +157,7 @@ milliseconds since 1970.
   change of the clock is used for a share in New York. It shows only as missing bars
   and as bars outside the hours.
 - Points between thousands where no price has decimals: 23.412 is read as a little more
-  than 23. If it means 23412, say `--decimal comma`. The report has a note on it, but
-  not for a file that is separated by commas and has no quotes.
+  than 23. If it means 23412, say `--decimal comma`. The report has a note on it.
 - A day that was copied over another one.
 - In a market that never closes, whether the clock runs hours off.
 

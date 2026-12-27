@@ -519,6 +519,9 @@ class _Reader:
         sign = told.get("decimal")
         self.decimal: str | None = str(sign) if sign in (",", ".") else None
         self.unsure: dict[str, _Record] = {}
+        # The first line with a number such as 23.412 that was read with a decimal point,
+        # until a later number proves the sign. Zero once a point is proven.
+        self.pointed: int | None = None
         self.active: list[int] = []
         self.last: int | None = None
         self.ended: int | None = None
@@ -681,10 +684,17 @@ class _Reader:
             self._skip(start)
             return
         if self.waiting is None:
-            if (self.decimal is not None or (layout.separator == "," and "\"" not in text)
-                    or not any("," in cell(cells, pos)
-                               or (layout.separator != "," and "." in cell(cells, pos))
-                               for pos in layout.numeric())):
+            # Most files are of this form, and few of them ever group thousands: don't hold them up.
+            bare = layout.separator == "," and "\"" not in text
+            if self.decimal is not None or bare or not any(
+                "," in cell(cells, pos) or "." in cell(cells, pos) for pos in layout.numeric()
+            ):
+                if bare and self.pointed != 0 and self.decimal is None and "." in text:
+                    signs = {_sign(cell(cells, pos)) for pos in layout.numeric()}
+                    if "." in signs:
+                        self.pointed = 0
+                    elif self.pointed is None and "?." in signs:
+                        self.pointed = line
                 self._row(row, layout, column)
                 return
             self.waiting = []
@@ -693,6 +703,9 @@ class _Reader:
             self.evidence.add(cells, column, self.dates)
         if self.decimal is None:
             self._look_at_numbers(row, layout)
+            if self.decimal == "," and self.pointed:
+                self._ask("decimal", self.pointed)
+                return
         if len(self.waiting) < _MAX_WAITING:
             if self.decimal is None and self.unsure:
                 return
@@ -1172,6 +1185,9 @@ class _Reader:
         if self.done:
             return self.result
         self._flush()
+        if self.pointed and self.decimal is None:
+            self.check.fault({"kind": "decimal_point", "column": None,
+                              "line": self._line(self.pointed)})
         if self.day_answer == "unknown":
             self.check.fault({"kind": "day_unclear", "line": None, "column": None})
         elif self.day_answer == "end":

@@ -107,7 +107,8 @@ Historical behavior:
 - deduplicates repeated candle timestamps;
 - sorts bars in ascending order;
 - includes only timestamps in `[start_ms, end_ms)`;
-- excludes a candle whose close time is later than the observation time.
+- excludes a candle that isn't finished: it counts from half a minute after its
+  end, because the exchange can still add trades to it in the first seconds.
 
 Exchange gaps remain gaps. PineForge Data does not synthesize missing candles.
 

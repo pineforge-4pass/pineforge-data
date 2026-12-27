@@ -196,6 +196,7 @@ _WINDOWS = {
     "okx": _Window(compared=300),  # 2026-12-26: empty windows.
 }
 _DAY_MS = 86_400_000
+_SETTLE_MS = 30_000  # 2026-12-27: the slowest of 16 Binance contracts added trades for 7 seconds.
 _LOG = logging.getLogger("pineforge_data")
 _Answer = TypeVar("_Answer")
 # Seconds to wait before the same question is asked again: about two minutes in all.
@@ -453,7 +454,8 @@ class CcxtProvider:
         if timeframe_ms <= 0:
             raise CcxtDataError("timeframe duration must be positive")
 
-        observed_at_ms = min(request.end_ms, self._exchange.milliseconds())
+        # An exchange can still add trades to a bar in the first seconds behind its end.
+        observed_at_ms = min(request.end_ms, self._exchange.milliseconds() - _SETTLE_MS)
         cursor = request.start_ms
         window = _WINDOWS.get(self.exchange_id, _Window())
         if window.by_date and request.timeframe not in ("1m", "5m", "15m", "30m", "1h"):

@@ -332,6 +332,15 @@ def closing_length(size: str) -> int | None:
     raise ValueError("Invalid closing bar size")
 
 
+def whole_end(ms: int, length: int) -> int:
+    """The end of a bar that was written as its last millisecond, or as its last second."""
+    if ms % 1000 == 999:
+        return ms + 1
+    if length % MINUTE == 0 and ms % MINUTE == MINUTE - 1000:
+        return ms + 1000
+    return ms
+
+
 class _Part(NamedTuple):
     start: int
     end: int
@@ -469,10 +478,10 @@ class Evidence:
     def add(self, cells: list[str], column: TimeColumn, dates: Dates) -> None:
         self.rows += 1
         if column.form == "count":
-            self.ends_day = False
             ms = count(cell(cells, column.index).strip(SPACE))
             if ms is None:
                 return
+            self.ends_day &= ms % DAY >= DAY - MINUTE
             self.day.add(ms)
             odd = ms % DAY != 0
         else:
@@ -508,10 +517,11 @@ class Evidence:
             return True
         if column.moment and self.midnights:
             return self.rows < 50
-        if column.moment and self.ends_day and not order.intraday:
+        moment = column.moment or column.form == "count"
+        if moment and self.ends_day and not order.intraday:
             return True
         known = clock or (market and not column.clockless)
-        return (column.moment or column.form == "count") and known and (
+        return moment and known and (
             not order.intraday or corrected_daily
         )
 

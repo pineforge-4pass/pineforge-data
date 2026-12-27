@@ -335,8 +335,8 @@ def test_times_at_the_end_of_each_bar_are_not_taken_for_openings(run: Run, answe
     ends = [at + timedelta(minutes=15) for at in _share(15)]
     _write(ends, _zoned)
     Path("prices.csv").write_text(Path("prices.csv").read_text().replace("time", "close_time", 1))
-    hint = ("The column close_time gives the end of each bar. Say how long a bar is, "
-            "for example --closing 60 for bars of 60 minutes.")
+    hint = ("The column close_time gives the end of each bar. Say how long a bar is. "
+            "Here the ends are 15 minutes apart: --closing 15.")
     assert hint in run(answer, 1).splitlines()
     assert "from 6 January 2025 14:30 " in run(f"{answer} --closing 15", 0)
     assert "--closing 60: the bars in this file begin 15 minutes apart" in run(

@@ -121,7 +121,8 @@ pineforge-backtest --pine strategy.pine --provider csv --provider-config btc-bar
 
 For bars of two or three days, or of a week, load `1d` and give the backtest `--timeframe 1d`
 together with `--script-timeframe 3D` (or `2D`, `1W`). It joins the days as a TradingView chart
-does: two- and three-day bars begin anew each 1 January, weeks on Monday.
+does: two- and three-day bars begin anew each 1 January, weeks on Monday. Let the file begin on
+a 1 January (for weeks on a Monday), so that the first bar is whole.
 
 ## Binance
 
@@ -172,9 +173,9 @@ and whether you may pass them on.**
 - **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT and USDC, such as
   `OKX:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`; for `1s`,
-  OKX advertises three months of history. Older bars may also be available. OKX's own longer
-  bars can hold a wrong volume before 20 March 2020, so the command leaves them out:
-  [make them of days](#bars-longer-than-a-day).
+  OKX advertises three months of history. Older bars may also be available. In OKX's own bars of
+  more than a day the volume before 20 March 2020 can be a hundred times that of the days in
+  them, so the command leaves them out: [make them of days](#bars-longer-than-a-day).
 - **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
   clock of Hong Kong; then the numbers differ.
 - **The volume** counts coins, for the perpetuals too.

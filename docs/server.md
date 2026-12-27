@@ -117,6 +117,11 @@ docker run -d --read-only --tmpfs /tmp:exec --cap-drop ALL \
 
 `pineforge-backtest` then takes `--server-url http://127.0.0.1:8000`.
 
+A request can carry the facts of the market in `syminfo`, in the form of the image's
+market file, such as `{"syminfo": {"mintick": 0.00001}}`. Update the server together with
+its clients: an older one doesn't know the field. The command then stops, for the run would
+count in steps of 0.01; where the step is that, it runs and says which facts are missing.
+
 ## Release provenance
 
 The server and local Docker runtime share the digest in

@@ -756,6 +756,172 @@ def test_the_market_file_for_a_backtest(core: Core, capsys: pytest.CaptureFixtur
     assert json.loads(Path("btc.json").read_text())["mintick"] == 0.1
 
 
+@pytest.mark.parametrize("extra", ["", " --json"])
+def test_forgotten_market_file_uses_only_the_catalogue(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], extra: str,
+) -> None:
+    prices = Path("ink.csv")
+    saved = b"timestamp,open,high,low,close,volume\n1609459200000,3,5,2,4,7\n"
+    prices.write_bytes(saved)
+    queries: list[tuple[str, str]] = []
+
+    def markets(source: Any, query: str) -> list[dict[str, Any]]:
+        queries.append((source.describe()["name"], query))
+        spot = dict(id="INKUSD", tv="INKUSD", kind="spot", base="INK", quote="USD",
+                    price_step="0.025", size_step="0.5", volume_unit="base")
+        return [dict(spot, tv="INKUSD.P", kind="perpetual", size_step="1"), spot]
+
+    monkeypatch.setattr(core, "markets", markets)
+    line = "BINANCE:inkusd 1m 2021-01-01 -o ink.csv --market-file ink.json"
+    assert run(line + extra) == 2
+    assert queries == [("BINANCE", "inkusd")] and not core.asked
+    assert prices.read_bytes() == saved
+    assert json.loads(Path("ink.json").read_bytes()) == {
+        "ticker": "INKUSD", "type": "crypto", "timezone": "UTC", "session": "24x7",
+        "currency": "USD", "basecurrency": "INK", "mintick": 0.025, "mincontract": 0.5,
+        "pointvalue": 1,
+    }
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == (
+        "error: ink.csv is there already and stays as it is. ink.json was written. "
+        "For new prices name another file, or add --overwrite.\n"
+    )
+
+
+@pytest.mark.parametrize("case", [
+    "partial", "duplicate", "ambiguous_id", "region", "fault", "kind", "base", "volume_unit",
+    "price_step", "size_step", "bad_step", "sizes", "arrived", "source_changed", "error",
+    "source_edited", "journal_arrived",
+])
+def test_no_forgotten_file_on_an_uncertain_match_or_a_race(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str,
+) -> None:
+    prices, market = Path("mist.csv"), Path("mist.json")
+    prices.write_bytes(b"mine")
+    listing = dict(id="MIST-USD", tv="MISTUSD", base="MIST", quote="USD", kind="spot",
+                   volume_unit="base", price_step="0.01", size_step="1")
+
+    def markets(source: Any, query: str) -> list[dict[str, Any]]:
+        if case == "partial":
+            return [dict(listing, tv="XMISTUSD", id="XMIST-USD")]
+        if case == "duplicate":
+            return [listing, dict(listing, tv="mistusd")]
+        if case == "ambiguous_id":
+            return [listing, dict(listing, tv="MISTUSD.P", kind="perpetual")]
+        if case == "region":
+            return [dict(listing, region="Catalogue incomplete")]
+        if case == "fault":
+            return [dict(listing, fault="Bad listing")]
+        if case == "kind":
+            return [dict(listing, kind="perpetual")]
+        if case == "bad_step":
+            return [dict(listing, price_step="nan")]
+        if case == "sizes":
+            return [dict(listing, sizes=None)]
+        if case == "arrived":
+            market.write_text("someone else's")
+        elif case == "journal_arrived":
+            Path("mist.csv.fetching.json").write_text("checkpoint")
+        elif case == "source_edited":
+            prices.write_bytes(b"new")
+        elif case == "source_changed":
+            prices.rename("original.csv")
+            prices.write_bytes(b"new")
+        elif case == "error":
+            raise CoreError("market", "Missing market", 2)
+        else:
+            del listing[case]
+        return [listing]
+
+    monkeypatch.setattr(core, "markets", markets)
+    query = "MIST-USD" if case in ("ambiguous_id", "region") else "MISTUSD"
+    assert run(f"BINANCE:{query} 1m 2021-01-01 -o mist.csv --market-file mist.json --json") == 2
+    said = capsys.readouterr()
+    assert not core.asked and said.out == "" and said.err.startswith("error: ")
+    assert "was written" not in said.err
+    changed = case in ("source_edited", "source_changed")
+    assert prices.read_bytes() == (b"new" if changed else b"mine")
+    if case == "arrived":
+        assert market.read_text() == "someone else's"
+    else:
+        assert not market.exists()
+
+
+def test_forgotten_market_file_accepts_exact_native_ids(
+    core: Core, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    source = fetch.house("COINBASE")
+    body = json.dumps([dict(id="HAZE-USD", base_currency="HAZE", quote_currency="USD",
+                            quote_increment="0.02", base_increment="0.003")]).encode()
+    rows = source.read_markets(source.markets()[0], {}, body)["items"]
+    monkeypatch.setattr(core, "markets", lambda source, query: rows)
+    Path("h.csv").write_bytes(b"saved")
+    assert run("COINBASE:HAZE-USD 1m 2021-01-01 -o h.csv --market-file h.json") == 2
+    assert not core.asked
+    saved = json.loads(Path("h.json").read_bytes())
+    assert (saved["ticker"], saved["mintick"], saved["mincontract"]) == ("HAZEUSD", 0.02, 0.003)
+
+
+def test_failed_forgotten_market_write_names_the_file(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    listing = dict(LISTING, volume_unit="base")
+    monkeypatch.setattr(core, "markets", lambda source, query: [listing])
+    prices = Path("saved.csv")
+    prices.write_bytes(b"saved")
+    real_open = Path.open
+
+    def opened(path: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        if mode == "x":
+            raise OSError(28, "No space left on device")
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 -o saved.csv --market-file lost.json") == 2
+    said = capsys.readouterr()
+    assert not core.asked and not said.out and not Path("lost.json").exists()
+    assert said.err == "error: lost.json can't be written: No space left on device.\n"
+    assert prices.read_bytes() == b"saved"
+
+
+@pytest.mark.parametrize("case", ["overwrite", "journal", "new"])
+def test_forgotten_file_never_intercepts_a_download_or_final_recovery(
+    core: Core, case: str,
+) -> None:
+    if case != "new":
+        Path("ink.csv").write_bytes(b"saved")
+    if case == "journal":
+        Path("ink.csv.fetching.json").write_bytes(b"checkpoint")
+    extra = " --overwrite" if case == "overwrite" else ""
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 -o ink.csv --market-file ink.json" + extra) == 0
+    assert len(core.asked) == 1 and core.query is None
+    assert json.loads(Path("ink.json").read_bytes())["ticker"] == "BTCUSDT.P"
+
+
+@pytest.mark.parametrize("other", [
+    "ink.csv", "INK.CSV", "ink.csv.fetching", "ink.csv.fetching.json", "ink.csv.fetching.lock",
+    "linked.json", "hard.json", "existing.json",
+])
+def test_forgotten_file_refuses_protected_names_before_lookup(core: Core, other: str) -> None:
+    Path("ink.csv").write_bytes(b"saved")
+    if other == "linked.json":
+        try:
+            Path(other).symlink_to("absent.json")
+        except OSError:
+            pytest.skip("no symbolic links")
+    elif other == "hard.json":
+        Path(other).hardlink_to("ink.csv")
+    elif other == "existing.json":
+        Path(other).write_bytes(b"older")
+    assert run(f"BINANCE:INKUSD 1m 2021-01-01 -o ink.csv --market-file {other}") == 2
+    assert not core.asked and core.query is None
+    assert Path("ink.csv").read_bytes() == b"saved" and not Path("absent.json").exists()
+    if other == "existing.json":
+        assert Path(other).read_bytes() == b"older"
+
+
 @pytest.mark.parametrize("name", [
     "btc.csv", "./btc.csv", "sub/../btc.csv", "same/btc.csv", "BTC.CSV", "linked.csv",
     "btc.csv.fetching", "sub/../btc.csv.fetching.json", "btc.csv.fetching.lock",

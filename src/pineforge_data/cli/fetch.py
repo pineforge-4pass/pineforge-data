@@ -17,7 +17,7 @@ from time import monotonic, time_ns
 from typing import Any
 
 from ..fetch import FetchError, house, houses
-from ..fetch._house import House
+from ..fetch._house import House, _step
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -355,6 +355,51 @@ def _market_facts(result: Mapping[str, Any]) -> dict[str, object]:
     return facts
 
 
+def _catalogue_facts(
+    rows: Sequence[Mapping[str, Any]], market: str, size: str,
+) -> dict[str, object]:
+    """Like the downloader, prefer exact chart names to native IDs, ignoring ASCII case."""
+
+    wanted = market.encode().lower()
+    charts: list[Mapping[str, Any]] = []
+    native: list[Mapping[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not all(
+            isinstance(row.get(k), str) and row[k].strip() for k in ("tv", "id")
+        ):
+            raise Refused("missing market name in the list")
+        if row["tv"].encode().lower() == wanted:
+            charts.append(row)
+        if row["id"].encode().lower() == wanted:
+            native.append(row)
+    # A region restriction may hide another chart with the same native ID.
+    if not charts and rows and rows[-1].get("region"):
+        raise Refused(rows[-1]["region"])
+    matches = charts or native
+    if not matches:
+        raise Refused(f"unknown market '{market}'")
+    if len(matches) != 1:
+        raise Refused(f"ambiguous market '{market}'")
+    listing = matches[0]
+    if "fault" in listing:
+        raise Refused(f"{listing['tv']}: {listing['fault']}")
+    kind = "perpetual" if listing["tv"].upper().endswith(".P") else "spot"
+    currencies = listing.get("base"), listing.get("quote")
+    if (
+        listing.get("kind") != kind or listing.get("volume_unit") not in ("base", "contracts")
+        or not all(isinstance(value, str) and value.strip() for value in currencies)
+    ):
+        raise Refused(f"invalid market listing for '{market}'")
+    sizes = listing.get("sizes", [size])
+    if not isinstance(sizes, list) or size not in sizes:
+        raise Refused(f"{size} is unavailable for {listing['tv']}")
+    return _market_facts({
+        "market": listing, "volume_unit": listing["volume_unit"],
+        "price_step": _step(listing.get("price_step")),
+        "size_step": _step(listing.get("size_step")),
+    })
+
+
 def _one_name(prices: Path, market: Path) -> bool:
     """Whether the market file would lie in the place of the prices or of what waits beside them.
 
@@ -493,11 +538,19 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         name = re.sub(r"[^\w.]+", "-", market)
         args.output = Path(f"{venue}-{name}-{size}-{days}.csv")
     output = str(args.output)
+    # A file published just before a stop still needs the downloader to finish its journal.
+    journal = f"{output}.fetching.json"
+    facts_only = (
+        args.market_file is not None and not args.overwrite
+        and args.output.is_file() and not os.path.lexists(journal)
+    )
     for path in (args.output, args.market_file):
         if path is None:
             continue
         if not os.path.isdir(path.parent):
             raise Refused(f"there is no folder '{path.parent}'")
+        if facts_only and path == args.output:
+            continue
         if not os.access(path.parent, os.W_OK | os.X_OK):
             raise Refused(f"{path} can't be written: Permission denied")
     _refuse_file(args.output, True)
@@ -511,6 +564,29 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     }
     progress = _Progress(start, _now() if end is None else end)
     try:
+        if facts_only:
+            before = args.output.lstat()
+            steps = _catalogue_facts(core.markets(source, market), market, size)
+            after = args.output.lstat()
+            if (
+                not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or os.path.lexists(journal)
+            ):
+                raise Refused(f"{output} changed while the market list was being read")
+            _refuse_file(args.output, True)
+            if _one_name(args.output, args.market_file):
+                raise Refused("the price file and the market file need two names")
+            try:
+                _write_market(args.market_file, steps, overwrite=False)
+            except OSError as error:
+                raise Refused(
+                    f"{args.market_file} can't be written: {error.strerror or error}"
+                ) from error
+            _error(
+                f"{output} is there already and stays as it is. {args.market_file} was written. "
+                "For new prices name another file, or add --overwrite"
+            )
+            return 2
         result = core.fetch(request, source, progress)
     except KeyboardInterrupt:
         progress.close()

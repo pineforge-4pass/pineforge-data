@@ -36,8 +36,9 @@ def test_callback_keeps_reflected_input_private(surface, capsys, caplog):
     callback = env["authorized"](send, private)
     with pytest.raises(Refusal) as exc:
         asyncio.run(provider("massive", request=callback).markets("Example"))
+    # Asking once more, as bad_response says, would only bring the key back again.
     assert exc.value.code == {"print": "key", "error": "unavailable",
-                              "address": "bad_response"}[surface]
+                              "address": "unavailable"}[surface]
     assert len(sent) == 1
     method, url, headers, body = sent[0]
     assert method == "GET" and body is None and private not in url
@@ -100,17 +101,21 @@ def test_historical_lookup_and_combined_month():
     assert exc.value.code == "invalid_request" and len(calls) == 4
 
 
-@pytest.mark.parametrize(("first", "opening"), [
-    (1736154000000, 1736173800000),  # 6 January 2025, 4:00 and 9:30 in New York
-    (1751875200000, 1751895000000),  # 7 July 2025, in summer time
+@pytest.mark.parametrize(("evening", "opening"), [
+    (1799028000000, 1799073000000),  # 3 January 2027, 21:00 in New York, and 9:30 of the next day
+    (1814749200000, 1814794200000),  # 4 July 2027, in summer time
 ])
-def test_the_guide_keeps_the_regular_day_of_a_share(first, opening):
+@pytest.mark.parametrize(("begin", "end", "kept"), [
+    ("9:30", "16:00", slice(50, 76)), ("09:30", "16:00", slice(50, 76)),
+    ("4:00", "20:00", slice(28, 92)),
+])
+def test_the_guide_takes_the_night_out_of_a_share(evening, opening, begin, end, kept):
     text = (Path(__file__).parents[1] / "docs/providers/massive.md").read_text()
-    code = next(b.split("```")[0] for b in text.split("```python\n") if "def regular_day" in b)
+    code = next(b.split("```")[0] for b in text.split("```python\n") if "def between" in b)
     env = {}
     exec(compile(code, "massive.md", "exec"), env)
     names = b"timestamp,open,high,low,close,volume\n"
-    rows = [b"%d,1,2,1,2,3\n" % (first + n * 900_000) for n in range(64)]
-    kept = env["regular_day"](names + b"".join(rows))
-    assert kept == names + b"".join(rows[22:48])
-    assert rows[22].startswith(b"%d," % opening)
+    # A trading day of 23 hours: the night, early trading, the regular day and late trading.
+    rows = [b"%d,1,2,1,2,3\n" % (evening + n * 900_000) for n in range(92)]
+    assert rows[50].startswith(b"%d," % opening)
+    assert env["between"](names + b"".join(rows), begin, end) == names + b"".join(rows[kept])

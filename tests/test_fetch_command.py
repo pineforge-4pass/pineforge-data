@@ -483,6 +483,20 @@ def test_what_is_missing_is_said_by_kind(core: Core, capsys: pytest.CaptureFixtu
     ]
 
 
+def test_bars_left_out_are_said_with_the_reason(
+    core: Core, capsys: pytest.CaptureFixture[str]
+) -> None:
+    first = FIRST + 60 * 60_000
+    core.result.update(
+        first_ms=first, market={**LISTING, "left_out": "The first hour is wrong"},
+        gaps=[{"a": FIRST, "b": first, "count": 60, "kind": "outside"}],
+    )
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    said = capsys.readouterr().out
+    assert "60 bars are left out: 2021-01-01 00:00 to 00:59. The first hour is wrong.\n" in said
+    assert "earlier listing" not in said
+
+
 def test_bars_that_differ_between_the_exchanges_two_sources_are_said_by_day(
     core: Core, capsys: pytest.CaptureFixture[str],
 ) -> None:

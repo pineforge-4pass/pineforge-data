@@ -176,6 +176,9 @@ and whether you may pass them on.**
   OKX advertises three months of history. Older bars may also be available. In OKX's own bars of
   more than a day the volume before 20 March 2020 can be a hundred times that of the days in
   them, so the command leaves them out: [make them of days](#bars-longer-than-a-day).
+- **Perpetuals begin on 1 January 2020** at the earliest. In OKX's own bars the volume of
+  `BTCUSDT.P` is a hundred times too large on its first days, in December 2019, so the command
+  leaves out what lies before and says so.
 - **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
   clock of Hong Kong; then the numbers differ.
 - **The volume** counts coins, for the perpetuals too.

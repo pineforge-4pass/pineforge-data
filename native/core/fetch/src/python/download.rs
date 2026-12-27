@@ -461,6 +461,10 @@ fn run<'py>(
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
             format!("The market ended on {}", crate::clock::opening_utc(last))
+        } else if let Some(why) = listing["left_out"].as_str() {
+            return Err(option(&format!(
+                "{why}. Ask for {ticker} from {} on", crate::clock::opening_utc(first)
+            )));
         } else {
             format!("Its first one is of {}", crate::clock::opening_utc(first))
         };

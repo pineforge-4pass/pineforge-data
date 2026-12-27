@@ -287,6 +287,25 @@ def test_delisted_history_retains_its_end_and_exact_steps() -> None:
     ]
 
 
+@pytest.mark.parametrize(("listed", "first"), [
+    ("1576476000000", 1_577_836_800_000),  # 16 December 2019, 06:00 UTC
+    ("", 1_577_836_800_000), ("1577836800000", None), ("1605772800000", None),
+])
+def test_no_perpetual_begins_before_2020(listed: str, first: int | None) -> None:
+    spot, swap = okx.market_urls()
+    common = {"state": "live", "tickSz": "0.1", "lotSz": "1", "listTime": listed}
+    (market,), _ = okx.markets(swap, reply(dict(
+        common, instType="SWAP", instId="FEN-USDT-SWAP", uly="FEN-USDT", ctType="linear",
+        ctValCcy="FEN", ctVal="0.01",
+    )))
+    assert market.first_ms == (first or int(listed))
+    assert ("1 January 2020" in (market.left_out or "")) == (first is not None)
+    (market,), _ = okx.markets(spot, reply(dict(
+        common, instType="SPOT", instId="FEN-USDT", baseCcy="FEN", quoteCcy="USDT",
+    )))
+    assert (market.first_ms, market.left_out) == (int(listed) if listed else None, None)
+
+
 def test_question_rejects_swapped_identifiers_and_stale_resume_bounds() -> None:
     spot, = okx.pages(SPOT, "1m", START, START + MINUTE)
     swap, = okx.pages(SWAP, "1m", START, START + MINUTE)
@@ -314,7 +333,6 @@ def test_coin_margined_family_cannot_bypass_the_linear_only_catalogue() -> None:
     listings, _ = okx.markets(url, reply(row))
     market, = listings
     assert market.size_step == "1.5"
-    assert market.first_ms is None
     for wrong in [
         dict(row, instId=inverse.symbol, instFamily="TAU-USD"),
         dict(row, instId="TAU-USDT_UM-SWAP", instFamily="TAU-USDT_UM", uly="TAU-USDT"),

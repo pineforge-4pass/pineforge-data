@@ -19,6 +19,8 @@ class Market:
     first_ms: int | None = None
     stop_ms: int | None = None
     volume: str = "base"
+    # Why the exchange's bars from before first_ms aren't used, where it has some.
+    left_out: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

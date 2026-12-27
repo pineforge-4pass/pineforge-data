@@ -46,6 +46,13 @@ _BARS = {
 }
 SIZES = {size: step for size, (_, step) in _BARS.items()}
 _SIZE_BY_BAR = {bar: size for size, (bar, _) in _BARS.items()}
+# In every size OKX shows a hundred times the volume for the first days of BTCUSDT.P, 16 to 24
+# December 2019. Its own days begin with 2020, and so does every perpetual here.
+_PERPETUALS_FROM = 1_577_836_800_000
+_LEFT_OUT = (
+    "OKX's bars of perpetuals before 1 January 2020 aren't used: some show a hundred times "
+    "the volume"
+)
 
 
 def notes(size: str) -> list[str]:
@@ -247,7 +254,12 @@ def markets(
         first, stop = _time(row, "listTime"), _time(row, "expTime")
         if first is not None and stop is not None and first >= stop:
             _bad(f"Invalid listing interval for {symbol}.")
-        return Market(symbol, ticker, base, quote, kind, price, size, first, stop)
+        left_out = None
+        if kind == "perpetual" and (first or 0) < _PERPETUALS_FROM:
+            first, left_out = _PERPETUALS_FROM, _LEFT_OUT
+        return Market(
+            symbol, ticker, base, quote, kind, price, size, first, stop, left_out=left_out
+        )
 
     def ticker(symbol: str) -> str:
         if kind == "perpetual":

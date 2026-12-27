@@ -699,6 +699,32 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn close_an_open_destination_then_resume_without_downloading_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("book.csv");
+        let part = dir.path().join("book.csv.fetching");
+        fs::write(&path, b"old file").unwrap();
+        // A spreadsheet permits readers, but denies replacement.
+        let reader = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let mut writer = Store::open(&path, "XY", true).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        let expected = fs::read(&part).unwrap();
+        let error = writer.finish().unwrap_err();
+        assert!(error.contains("book.csv is open in another program"), "{error}");
+        assert!(error.contains("Close it and start the same command again: all bars are there"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), b"old file");
+        assert_eq!(fs::read(&part).unwrap(), expected);
+        drop(reader);
+        let resumed = Store::open(&path, "XY", true).unwrap();
+        assert_eq!(resumed.checkpoint(), Some(&json!(1)));
+        resumed.finish().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn overwrite_is_explicit_and_only_takes_effect_at_publication() {
         let dir = tempdir().unwrap();
         let path = dir.path().join("prices");

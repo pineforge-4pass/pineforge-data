@@ -161,6 +161,12 @@ def main() -> None:
             new.published("tzdata")  # Our one dependency there; an install without index lacks it.
         new.from_files()
         new.use(args.tag, version)
+        if sys.platform in {"darwin", "linux"} and args.tag != PLAIN:
+            parts = (tries / "parts.txt").read_text(encoding="utf-8").splitlines()
+            if "fetch" in parts:
+                # Allow the trial's sibling helper, but no user site or PYTHONPATH.
+                run("bash", tries / "with_exfat.sh", new.programs / "python",
+                    "-Es", tries / "exfat_download.py")
 
         used = Environment(Path(temporary) / "used", dist, tries)
         older = f"{PACKAGE}<{version}"

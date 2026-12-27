@@ -18,7 +18,11 @@ test -s parts.txt
 cargo build --release --locked -p pineforge-data-core --lib --no-default-features "${features[@]}"
 if [[ $fetch == yes ]]; then
     # Exercise locking, resume and publication on the filesystem of each builder.
-    cargo test --release --locked -p pineforge-fetch-core --lib store::tests
+    store_tests=(cargo test --release --locked -p pineforge-fetch-core --lib store::tests)
+    "${store_tests[@]}"
+    case "$(uname -s)" in
+        Darwin|Linux) bash with_exfat.sh "${store_tests[@]}" ;;
+    esac
 fi
 if [[ $host == yes ]]; then
     PINEFORGE_HOST_VERSION="$(awk -F '"' '/^version = / {print $2; exit}' ../../pyproject.toml)"

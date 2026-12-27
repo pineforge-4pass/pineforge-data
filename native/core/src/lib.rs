@@ -22,10 +22,9 @@ mod storage;
 mod volume;
 mod words;
 
-#[cfg(target_pointer_width = "64")]
-pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024 * 1024;
-#[cfg(not(target_pointer_width = "64"))]
+#[cfg(target_arch = "wasm32")]
 pub const MAX_FILE_BYTES: usize = 256 * 1024 * 1024;
+#[cfg(target_arch = "wasm32")]
 pub const MAX_ROWS: usize = 100_000_000;
 
 #[derive(Clone, Copy, Debug)]
@@ -63,7 +62,9 @@ pub struct Check {
     reader: Reader,
     facts: Value,
     options: Value,
-    remaining: Option<usize>,
+    failed: bool,
+    #[cfg(target_arch = "wasm32")]
+    remaining: usize,
 }
 
 fn charge(value: &Value, depth: u8, left: &mut usize) -> Option<()> {
@@ -113,13 +114,15 @@ impl Check {
             reader,
             facts: request["facts"].clone(),
             options,
-            remaining: Some(MAX_FILE_BYTES),
+            failed: false,
+            #[cfg(target_arch = "wasm32")]
+            remaining: MAX_FILE_BYTES,
         })
     }
 
     /// A terminal reader question or fault requires no more input.
     pub fn stopped(&self) -> bool {
-        self.reader.stopped || self.remaining.is_none()
+        self.reader.stopped || self.failed
     }
 
     /// Respect a host's tighter evidence budgets without raising the core ceilings.
@@ -138,12 +141,18 @@ impl Check {
     }
 
     fn feed(&mut self, bytes: &[u8], text: Option<&str>) -> Result<(), String> {
-        let left = self
-            .remaining
-            .take()
-            .ok_or("check already failed")?
-            .checked_sub(bytes.len())
-            .ok_or("file byte limit exceeded")?;
+        if self.failed {
+            return Err("check already failed".into());
+        }
+        // A failed feed must never allow a report on just the accepted prefix.
+        self.failed = true;
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len())
+                .ok_or("file byte limit exceeded")?;
+        }
         if !self.reader.stopped {
             let take = frame(&mut self.reader);
             let result = match text {
@@ -152,7 +161,7 @@ impl Check {
             };
             self.reader.framing(result)?;
         }
-        self.remaining = Some(left);
+        self.failed = false;
         Ok(())
     }
 
@@ -161,7 +170,9 @@ impl Check {
     }
 
     fn end_input(&mut self) -> Result<bool, String> {
-        self.remaining.ok_or("check already failed")?;
+        if self.failed {
+            return Err("check already failed".into());
+        }
         if !self.reader.stopped {
             let result = self.lines.finish_events(frame(&mut self.reader));
             self.reader.framing(result)?;

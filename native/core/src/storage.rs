@@ -1,29 +1,25 @@
 //! Bounded replay of parsed bars. The caller's input is never reopened.
-use crate::{Bar, MAX_ROWS};
+use crate::Bar;
 use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 
 // A small check opens no files. Thereafter the log contains whole pages and
-// the not-yet-spilled suffix stays in memory. At 100M bars the file cannot
-// exceed 5.6 GB. The suffix and four cached pages together use at most 8 MiB
+// the not-yet-spilled suffix stays in memory. Each spilled bar uses 56 bytes.
+// The suffix and four cached pages together use at most 8 MiB
 // unless temporary storage is unavailable and the whole log moves to RAM.
 const MEMORY_ROWS: usize = 131_072;
 const PAGE_ROWS: usize = 4_096;
 pub(crate) const RECORD: usize = 7 * 8;
 const PAGE_BYTES: usize = PAGE_ROWS * RECORD;
-#[cfg(not(target_arch = "wasm32"))]
-const IO_BUDGET: u64 = 128 * 1024 * 1024 * 1024;
-const VISIT_BUDGET: u64 = 128 * MAX_ROWS as u64;
+#[cfg(target_arch = "wasm32")]
+const VISIT_BUDGET: u64 = 128 * crate::MAX_ROWS as u64;
 const MEMORY_ERROR: &str = "not enough space for bars";
 const INDEX_ERROR: &str = "invalid bar storage index";
-const WORK_ERROR: &str = "bar replay work limit exceeded";
-const SEEK_ERROR: &str = "cannot seek temporary bar storage";
-const READ_ERROR: &str = "cannot read temporary bar storage";
-pub(crate) const NO_ROOM: &str = if cfg!(windows) {
-    "There is no room for the temporary file that a check of this many rows needs. Name another folder in TMP."
+pub(crate) const READ_ERROR: &str = if cfg!(windows) {
+    "The temporary file that this check needs can't be read back. Name another folder in TMP and run the check again."
 } else {
-    "There is no room for the temporary file that a check of this many rows needs. Name another folder in TMPDIR."
+    "The temporary file that this check needs can't be read back. Name another folder in TMPDIR and run the check again."
 };
 
 type StorageResult<T> = Result<T, &'static str>;
@@ -75,7 +71,6 @@ struct Disk {
     // Most recently used first. Concurrent forward and reverse iterators can
     // alternate between opposite ends without re-reading a page per bar.
     pages: [Page; 4],
-    remaining: u64,
 }
 
 impl Disk {
@@ -84,7 +79,6 @@ impl Disk {
         Ok(tempfile::tempfile().ok().map(|file| Self {
             file,
             pages: Default::default(),
-            remaining: IO_BUDGET,
         }))
     }
 
@@ -97,13 +91,9 @@ impl Disk {
         let offset = (number as u64)
             .checked_mul(PAGE_BYTES as u64)
             .ok_or(INDEX_ERROR)?;
-        self.remaining = self
-            .remaining
-            .checked_sub(PAGE_BYTES as u64)
-            .ok_or(WORK_ERROR)?;
         self.file
             .seek(SeekFrom::Start(offset))
-            .map_err(|_| SEEK_ERROR)?;
+            .map_err(|_| READ_ERROR)?;
         Ok(())
     }
 
@@ -149,6 +139,7 @@ pub(crate) struct BarStore {
     tail: Vec<Bar>,
     memory_only: bool,
     reversed: bool,
+    #[cfg(target_arch = "wasm32")]
     visits: Cell<u64>,
     failed: Cell<Option<&'static str>>,
 }
@@ -199,9 +190,11 @@ impl BarStore {
     }
 
     fn append(&mut self, bar: Bar) -> StorageResult<()> {
-        if self.len() >= MAX_ROWS {
+        #[cfg(target_arch = "wasm32")]
+        if self.len() >= crate::MAX_ROWS {
             return Err("bar limit exceeded");
         }
+        self.len().checked_add(1).ok_or(INDEX_ERROR)?;
         if self.reversed {
             return Err("cannot append after reversing bars");
         }
@@ -248,17 +241,14 @@ impl BarStore {
             return Ok(());
         }
         let mut bars = Vec::new();
-        bars.try_reserve_exact((self.len() + MEMORY_ROWS).min(MAX_ROWS))
+        bars.try_reserve_exact(self.len().saturating_add(MEMORY_ROWS))
             .map_err(|_| MEMORY_ERROR)?;
         let changed = std::mem::take(&mut disk.pages[0]);
         for number in 0..self.spilled / PAGE_ROWS {
             let page = if changed.number == Some(number) {
                 changed.bytes.as_slice()
             } else {
-                disk.page(number, false).map_err(|error| match error {
-                    SEEK_ERROR | READ_ERROR => NO_ROOM,
-                    other => other,
-                })?
+                disk.page(number, false)?
             };
             for record in page.as_chunks::<RECORD>().0 {
                 bars.push(decode(record)?);
@@ -270,20 +260,20 @@ impl BarStore {
         Ok(())
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn visit(&self, count: usize) -> StorageResult<()> {
         let visits = self
             .visits
             .get()
             .checked_add(count as u64)
-            .ok_or(WORK_ERROR)?;
-        if visits > VISIT_BUDGET {
-            return Err(WORK_ERROR);
-        }
+            .filter(|&n| n <= VISIT_BUDGET)
+            .ok_or("bar replay work limit exceeded")?;
         self.visits.set(visits);
         Ok(())
     }
 
     fn read(&self, index: usize) -> StorageResult<Bar> {
+        #[cfg(target_arch = "wasm32")]
         self.visit(1)?;
         if index >= self.len() {
             return Err(INDEX_ERROR);
@@ -351,6 +341,7 @@ impl BarStore {
         &mut self,
         apply: &mut impl FnMut(Bar) -> Result<Bar, String>,
     ) -> Result<(), String> {
+        #[cfg(target_arch = "wasm32")]
         self.visit(self.len())?;
         let mut start = 0;
         if self.reversed {
@@ -401,7 +392,7 @@ impl BarStore {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Bar, BarStore, MEMORY_ROWS, NO_ROOM, PAGE_BYTES, PAGE_ROWS};
+    use super::{Bar, BarStore, MEMORY_ROWS, PAGE_BYTES, PAGE_ROWS};
     use std::io::{Seek, SeekFrom, Write};
 
     fn bar(index: usize) -> Bar {
@@ -493,8 +484,9 @@ mod tests {
         for index in rows.len()..2 * MEMORY_ROWS {
             rows.push(bar(index)).unwrap();
         }
-        assert_eq!(rows.push(bar(rows.len())).unwrap_err(), NO_ROOM);
-        assert_eq!(rows.status().unwrap_err(), NO_ROOM);
+        let reason = rows.push(bar(rows.len())).unwrap_err();
+        super::assert_read_error(&reason);
+        assert_eq!(rows.status().unwrap_err(), reason);
     }
 
     #[test]
@@ -534,9 +526,18 @@ mod tests {
         // The first page was evicted while writing the later pages.
         rows.at(0);
         let reason = rows.status().unwrap_err();
-        assert_eq!(reason, "cannot read temporary bar storage");
+        super::assert_read_error(&reason);
         rows.clear();
         assert!(rows.is_empty());
         assert_eq!(rows.status(), Err(reason));
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn assert_read_error(reason: &str) {
+    let variable = if cfg!(windows) { "TMP" } else { "TMPDIR" };
+    assert_eq!(
+        reason,
+        format!("The temporary file that this check needs can't be read back. Name another folder in {variable} and run the check again.")
+    );
 }

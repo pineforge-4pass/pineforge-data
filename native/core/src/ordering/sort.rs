@@ -1,6 +1,6 @@
 //! Fixed-width external sort for both bars and duplicate ranges. A record's
 //! first two big-endian words (time, ordinal) give it a unique bytewise order.
-use crate::MAX_ROWS;
+use crate::storage::READ_ERROR;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::fs::File;
@@ -26,6 +26,7 @@ fn scratch() -> Result<Option<File>, String> {
 // run is held in memory. If scratch fills, keep all records in memory.
 pub(super) struct Sort<const N: usize> {
     capacity: usize,
+    memory_only: bool,
     pending: Vec<Record<N>>,
     file: Option<File>,
     count: usize,
@@ -35,6 +36,7 @@ impl<const N: usize> Sort<N> {
     pub(super) fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            memory_only: false,
             pending: Vec::new(),
             file: None,
             count: 0,
@@ -42,10 +44,12 @@ impl<const N: usize> Sort<N> {
     }
 
     pub(super) fn push(&mut self, item: Record<N>) -> Result<(), String> {
-        if self.count >= MAX_ROWS {
+        #[cfg(target_arch = "wasm32")]
+        if self.count >= crate::MAX_ROWS {
             return Err(LIMIT.into());
         }
-        if self.pending.len() == self.capacity {
+        let next = self.count.checked_add(1).ok_or(LIMIT)?;
+        if !self.memory_only && self.pending.len() == self.capacity {
             if self.file.is_none() {
                 self.file = scratch()?;
             }
@@ -55,7 +59,7 @@ impl<const N: usize> Sort<N> {
             self.pending.try_reserve(1).map_err(|_| MEMORY)?;
         }
         self.pending.push(item);
-        self.count += 1;
+        self.count = next;
         Ok(())
     }
 
@@ -76,7 +80,7 @@ impl<const N: usize> Sort<N> {
     // A failed write may have appended part of pending. Read exactly the
     // committed prefix after pending; their relative order is immaterial.
     fn recover(&mut self) -> Result<(), String> {
-        self.capacity = MAX_ROWS;
+        self.memory_only = true;
         let start = self.pending.len();
         let committed = self.count.checked_sub(start).ok_or(LIMIT)?;
         let file = self.file.take();
@@ -89,7 +93,7 @@ impl<const N: usize> Sort<N> {
             let bytes = self.pending[start..].as_flattened_mut().as_flattened_mut();
             file.rewind()
                 .and_then(|_| file.read_exact(bytes))
-                .map_err(|_| crate::storage::NO_ROOM)?;
+                .map_err(|_| READ_ERROR)?;
         }
         Ok(())
     }
@@ -113,10 +117,8 @@ impl<const N: usize> Sort<N> {
             }
         }
         let mut run = self.capacity;
-        // At 100M rows there are at most 763 runs, then 24. The final
-        // merge feeds the consumer directly. During the intermediate pass
-        // input bars + source + destination take at most (56+64+64)*100M
-        // bytes; both sort files are dropped before sorting any ranges.
+        // Each pass combines up to FAN_IN runs, so the run count strictly
+        // decreases. The final merge feeds the consumer directly.
         'passes: while let Some(source) = self.file.as_mut() {
             if self.count.div_ceil(run) <= FAN_IN {
                 merge(source, 0, self.count, run, |item| emit(item).map(|_| true))?;
@@ -126,7 +128,7 @@ impl<const N: usize> Sort<N> {
             let Some(dest) = create()? else { break };
             let mut dest = BufWriter::with_capacity(64 * 1024, dest);
             for start in (0..self.count).step_by(group) {
-                let end = (start + group).min(self.count);
+                let end = start.saturating_add(group).min(self.count);
                 let complete = merge::<N>(source, start, end, run, |item| {
                     Ok(dest.write_all(item.as_flattened()).is_ok())
                 })?;
@@ -169,10 +171,9 @@ impl<const N: usize> Cursor<N> {
             let offset = (self.next as u64)
                 .checked_mul(std::mem::size_of::<Record<N>>() as u64)
                 .ok_or(LIMIT)?;
-            file.seek(SeekFrom::Start(offset))
-                .map_err(|_| "cannot seek temporary bar order")?;
+            file.seek(SeekFrom::Start(offset)).map_err(|_| READ_ERROR)?;
             file.read_exact(self.block.as_flattened_mut().as_flattened_mut())
-                .map_err(|_| "cannot read temporary bar order")?;
+                .map_err(|_| READ_ERROR)?;
             self.next += count;
             self.used = 0;
         }
@@ -198,7 +199,7 @@ fn merge<const N: usize>(
     for next in (start..end).step_by(run) {
         let mut cursor = Cursor::<N> {
             next,
-            end: (next + run).min(end),
+            end: next.saturating_add(run).min(end),
             block: Vec::new(),
             used: 0,
         };
@@ -249,7 +250,7 @@ mod tests {
     fn a_short_run_is_an_error_not_end_of_input() {
         let mut file = tempfile::tempfile().unwrap();
         let result = merge::<2>(&mut file, 0, 1, 1, |_| Ok(true));
-        assert_eq!(result.unwrap_err(), "cannot read temporary bar order");
+        crate::storage::assert_read_error(&result.unwrap_err());
     }
 
     #[test]
@@ -274,7 +275,7 @@ mod tests {
             let item = [7u64.to_be_bytes(); 4];
             let result = sort.push(item);
             if truncate {
-                assert_eq!(result.unwrap_err(), crate::storage::NO_ROOM);
+                crate::storage::assert_read_error(&result.unwrap_err());
                 continue;
             }
             result.unwrap();

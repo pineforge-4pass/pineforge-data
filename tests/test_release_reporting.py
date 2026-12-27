@@ -1189,13 +1189,20 @@ def test_cli_context_bearing_publisher_rechecks_actual_stage_evidence(report_job
     # case intentionally has no release PR, bundle, OCI or publication proof.
 
 
+@pytest.mark.parametrize("inputs", [
+    {"bump": "patch", "ci_run": "", "rollback_package": "", "claim_placeholder": "false"},
+    # Release run 52025626869 had all four named, two of them empty. GitHub leaves those out.
+    {"bump": "minor", "claim_placeholder": "false"},
+    {"bump": "patch", "ci_run": "52026247970"},
+    {"bump": "patch"},
+], ids=["all-named", "empty-ones-left-out", "replay", "bump-alone"])
 @pytest.mark.parametrize("conclusion", ["success", "cancelled"])
 def test_cli_context_bearing_manual_publisher_preserves_target_and_failure(
-    report_job, monkeypatch, conclusion
+    report_job, monkeypatch, conclusion, inputs
 ):
     job = report_job
     context = no_producer_facts(job, monkeypatch, "claim")
-    context["event"]["inputs"]["claim_placeholder"] = "false"
+    context["event"]["inputs"] = dict(inputs)
     context["needs"]["claim-name"]["result"] = "skipped"
     context["needs"]["manual-pr"]["result"] = conclusion
     observed, publisher = job["observed"], job["observed"].reporter
@@ -1352,11 +1359,15 @@ def test_cli_empty_inventory_requires_complete_orchestration(
     ("attempt", "release-run-context-invalid: run binding differs"),
     ("head", "release-run-context-invalid: run binding differs"),
     ("inputs", "release-run-context-invalid: original Release inputs missing"),
+    ("no-bump", "release-run-context-invalid: original Release inputs missing"),
+    ("unknown-input", "release-run-context-invalid: original Release inputs missing"),
+    ("claim-left-out", "release-run-context-invalid: dispatch requires a producer"),
     ("not-claim", "release-run-context-invalid: dispatch requires a producer"),
     ("claim-failed", "release-producer-job-mismatch: API contradicts workflow needs"),
 ], ids=[
     "missing", "expired", "stale", "duplicate", "json", "layout", "repository", "run",
-    "attempt", "head", "inputs", "not-claim", "claim-failed",
+    "attempt", "head", "inputs", "no-bump", "unknown-input", "claim-left-out", "not-claim",
+    "claim-failed",
 ])
 def test_cli_publication_refuses_unbound_no_producer_context(
     report_job, monkeypatch, damage, cause
@@ -1373,6 +1384,12 @@ def test_cli_publication_refuses_unbound_no_producer_context(
         )
     elif damage == "inputs":
         context["event"].pop("inputs")
+    elif damage == "no-bump":
+        context["event"]["inputs"].pop("bump")
+    elif damage == "unknown-input":
+        context["event"]["inputs"]["version"] = "9.9.9"
+    elif damage == "claim-left-out":
+        context["event"]["inputs"] = {"bump": "patch"}
     elif damage == "not-claim":
         context["event"]["inputs"]["claim_placeholder"] = "false"
     row = retain_context_facts(job, context)

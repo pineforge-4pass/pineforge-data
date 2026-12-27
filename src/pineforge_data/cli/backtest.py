@@ -13,9 +13,9 @@ import warnings
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard, cast
 
 from ..backtest import BacktestOptions, JsonValue
 from ..coverage import BarCoverage, IncompleteBarsWarning, bar_coverage
@@ -485,16 +485,33 @@ def _older_report(path: Path) -> bool:
         return False
 
 
+def _finite_amount(value: JsonValue) -> TypeGuard[int | float]:
+    # JSON integers can be too large even for conversion to a float.
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and abs(value) <= sys.float_info.max
+    )
+
+
 def _say_result(path: Path, backtest: JsonValue) -> None:
-    """Only the release's own statistics, with the percentage already in percent."""
+    """Use the same net amount, including open-position entry fees, for both figures."""
     match backtest:
-        case {
-            "summary": {"total_trades": count, "net_pnl": net},
-            "metrics": {"all": {"net_profit_pct": pct}},
-        }:
-            if type(count) is int and type(net) in (int, float) and type(pct) in (int, float):
-                trades = "trade" if count == 1 else "trades"
-                print(f"{path}: {count:,} {trades}, net profit {net:,.2f} ({pct:.1f} %).")
+        case {"summary": {"total_trades": count, "net_pnl": net}}:
+            if type(count) is not int or not _finite_amount(net):
+                return
+        case _:
+            return
+
+    percentage = ""
+    match backtest:
+        case {"fingerprint": {"provenance": {"strategy": {"initial_capital": capital}}}}:
+            if _finite_amount(capital) and capital > 0:
+                pct = net / capital * 100
+                if isfinite(pct):
+                    percentage = f" ({pct:.1f} %)"
+    trades = "trade" if count == 1 else "trades"
+    print(f"{path}: {count:,} {trades}, net profit {net:,.2f}{percentage}.")
 
 
 def main(argv: list[str] | None = None) -> int:

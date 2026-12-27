@@ -46,6 +46,15 @@ pub fn select<'a>(items: &'a [Value], query: &str) -> Result<&'a Value, String> 
 }
 
 fn unknown_market(items: &[Value], query: &str) -> String {
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    enum Rank {
+        Base(usize),
+        Contains,
+        OtherKind,
+        Typo(usize),
+    }
+    const QUOTES: [&str; 3] = ["USDT", "USDC", "USD"];
+
     let typed = query.to_ascii_uppercase();
     let stem = typed.strip_suffix(".P").unwrap_or(&typed);
     let mut nearby = Vec::new();
@@ -53,12 +62,18 @@ fn unknown_market(items: &[Value], query: &str) -> String {
         let Some(tv) = item["tv"].as_str() else { continue };
         let upper = tv.to_ascii_uppercase();
         let name = upper.strip_suffix(".P").unwrap_or(&upper);
-        // An exact chart match would already have been selected. An equal
-        // stem here is the other market, behind longer names like 1000XYZ.
-        let rank = if !stem.is_empty() && name.contains(stem) {
-            usize::from(name == stem)
+        // A chart prefix alone could also be the start of a longer coin.
+        let base = item["base"].as_str().unwrap_or_default();
+        let rank = if !stem.is_empty() && base.eq_ignore_ascii_case(stem) {
+            let quote = item["quote"].as_str().unwrap_or_default();
+            let priority = QUOTES.iter().position(|q| quote.eq_ignore_ascii_case(q));
+            Rank::Base(priority.unwrap_or(QUOTES.len()))
+        } else if !stem.is_empty() && name.contains(stem) {
+            // An exact chart would already have been selected, so an
+            // equal stem here is the other kind of the same market.
+            if name == stem { Rank::OtherKind } else { Rank::Contains }
         } else if let Some(distance) = edit_distance(query, tv, 2) {
-            2 + distance
+            Rank::Typo(distance)
         } else {
             continue;
         };
@@ -72,7 +87,7 @@ fn unknown_market(items: &[Value], query: &str) -> String {
         let names: Vec<_> = nearby
             .into_iter()
             .map(|(rank, _, tv, kind)| match (rank, kind) {
-                (1, Some(kind)) => format!("{tv} ({kind})"),
+                (Rank::OtherKind, Some(kind)) => format!("{tv} ({kind})"),
                 _ => tv.to_owned(),
             })
             .collect();
@@ -217,6 +232,44 @@ mod tests {
             let kind = if name.ends_with(".P") { "perpetual" } else { "spot" };
             json!({"id":name, "tv":name, "kind":kind})
         }).collect()
+    }
+
+    #[test]
+    fn base_markets_come_before_quote_matches_and_longer_coins() {
+        for (base, suffix, query) in [("RIME", "", "rime"), ("SNOW", ".P", "sNow.p")] {
+            let pair = |coin: &str, quote: &str| {
+                json!({
+                    "id":format!("{coin}-{quote}"), "tv":format!("{coin}{quote}{suffix}"),
+                    "base":coin, "quote":quote
+                })
+            };
+            let mut listings: Vec<_> = ["A", "B", "C", "D", "E", "F"]
+                .iter()
+                .map(|coin| pair(coin, base))
+                .collect();
+            listings.push(pair(&format!("{base}A"), "USDT"));
+            let mut broken = pair(base, "AAA");
+            broken["fault"] = json!("Unknown size step.");
+            listings.push(broken);
+            for quote in ["EUR", "USD", "USDC", "USDT"] {
+                listings.push(pair(base, quote));
+            }
+            both_orders(listings, |items| {
+                let names = format!(
+                    "{base}USDT{suffix}, {base}USDC{suffix}, {base}USD{suffix}, \
+                     {base}EUR{suffix}, A{base}{suffix}"
+                );
+                assert_eq!(
+                    select(items, query).unwrap_err(),
+                    format!("unknown market '{query}'. Similar names: {names}")
+                );
+                assert_eq!(
+                    select(items, &format!("{base}USDT{suffix}")),
+                    Ok(&pair(base, "USDT"))
+                );
+                assert!(select(items, &format!("{base}US{suffix}")).is_err());
+            });
+        }
     }
 
     #[test]

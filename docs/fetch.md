@@ -61,13 +61,16 @@ pineforge-fetch --markets BINANCE:pepe
 
 A file with the columns `timestamp,open,high,low,close,volume`. The timestamp is the time
 at which the bar opens, in milliseconds (UTC). The numbers are the exchange's own, digit by
-digit. Each bar stands there once, in order, and none that wasn't finished yet.
+digit. Each bar stands there once, in order, and none that wasn't finished yet: a bar counts as
+finished half a minute after its end, because the exchange can still add trades to it in the
+first seconds.
 
 At the end the command says how many bars came, from when to when, and **what is missing**.
 If the file starts later than you asked, the command names the first bar it found.
 It distinguishes two kinds of gaps:
 
-- The market didn't exist yet, or no longer: those days lie outside of what the exchange has.
+- The market didn't exist yet, or no longer: those days lie before its first bar or after its
+  last one.
 - The exchange has no bar there. It was asked twice. Some exchanges write none for a minute
   in which nobody traded; the command says so.
 
@@ -121,12 +124,20 @@ and whether you may pass them on.**
 - **Markets:** spot, such as `BINANCE:BTCUSDT`, and the perpetuals, such as
   `BINANCE:BTCUSDT.P`; those on gold, oil, shares and indexes as well, such as
   `BINANCE:XAUUSDT.P`. They trade around the clock, too.
-  Perpetuals that aren't traded any more don't stand in Binance's list, and from the United
-  States Binance answers no question about perpetuals. For both, `fetch_bars.py` in the
-  repository's [`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts)
-  folder loads what the public archive has.
+- **A name that was listed twice.** A file begins with the first bar that Binance's API has of a
+  market. The archive can have older files under the same name, from an earlier listing and
+  sometimes of another coin, as with `LITUSDT.P` until 2025. They aren't in your file. The API
+  itself can join two coins, too: in spot `LUNAUSDT`, the bars from 31 May 2022 on are another
+  coin's: begin your file there, or end it before.
+- **What this command doesn't have:** those earlier listings, and perpetuals that Binance has
+  taken off its list after their end. From the United States Binance answers no question about
+  perpetuals at all. For all three, `fetch_bars.py` in the repository's
+  [`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts) folder loads
+  what the public archive has. Some of those files lack trades on a few days
+  ([known issue](https://github.com/pineforge-4pass/pineforge-engine/issues/1812)).
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`, `3d`
-  and `1w`; for spot `1s` as well.
+  and `1w`; for spot `1s` as well. Binance counts its `3d` bars on without a break since 1970. A
+  TradingView chart begins anew each 1 January, so in most years its `3D` bars hold other days.
 - **Where they come from:** bars up to a day come out of the month files in Binance's public
   archive, also for a part of a month, and each file is held against its published checksum;
   `1s` comes out of the day files. Where a file isn't there, and for `3d` and `1w`, the

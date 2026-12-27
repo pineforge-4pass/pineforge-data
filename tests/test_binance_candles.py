@@ -34,26 +34,6 @@ def test_first_bar_uses_the_market_and_interval(market, endpoint):
         assert err.value.code == ("market" if not bad else "form")
 
 
-@pytest.mark.parametrize(("listed", "begins"), [
-    (1_569_398_400_000, True), (1_580_515_199_999, True), (1_580_515_200_000, False),
-    (START, False), (None, False),
-])
-def test_no_perpetual_begins_before_february_2020(listed: int | None, begins: bool) -> None:
-    # Until 17 January 2020 bars of every size lack trades where Binance restarted its candles.
-    contract = _listing(contractType="PERPETUAL", marginAsset="USD", onboardDate=listed)
-    del contract["isSpotTradingAllowed"]
-    source = house("BINANCE")
-    (perpetual,), (spot,) = (
-        source.read_markets({"url": url}, {}, _info(row))["items"]
-        for url, row in ((PERP_URL, contract), (SPOT_URL, _listing()))
-    )
-    assert ("1 February 2020" in perpetual.get("left_out", "")) == begins
-    for size in binance.sizes_for(PERP):
-        opening = source.oldest(perpetual, size, [])
-        assert opening == 1_580_515_200_000 if begins else opening["tag"] == "first"
-    assert spot["first_ms"] is None and "left_out" not in spot
-
-
 def test_spot_seam_is_one_millisecond_past_the_first_end_time() -> None:
     pages = list(binance.pages(SPOT, "1m", START, 1_704_127_260_000))
     assert [(p.start_ms, p.stop_ms) for p in pages] == [

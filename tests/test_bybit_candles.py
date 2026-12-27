@@ -229,7 +229,10 @@ def test_rate_limit_names_the_reason_without_promising_saved_pages(
     assert dated["message"] == f"Bybit asked us to wait ({reason})"
     assert "restart_seconds" not in dated
     blocked = venue.classify(question, 403, {}, b"This region is not served")
-    assert blocked == {"kind": "region", "message": "Bybit HTTP 403: This region is not served"}
+    assert blocked == {
+        "kind": "region",
+        "message": 'Bybit doesn\'t answer from this location ("This region is not served").',
+    }
 
 
 @pytest.mark.parametrize(("category", "ticker", "field"), [

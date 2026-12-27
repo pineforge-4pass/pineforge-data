@@ -8,6 +8,8 @@ from typing import Any, NoReturn
 from urllib.parse import parse_qsl, quote_from_bytes, unquote_to_bytes, urlencode, urlsplit
 
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
+from ._words import location, retry_message, unreadable, wait_message
+from ._words import page as login_page
 
 NAME = "BYBIT"
 TITLE = "Bybit"
@@ -140,19 +142,23 @@ def _wait(headers: dict[str, str], minimum: int, message: str) -> NoReturn:
     dated = delay is None and "retry-after" in headers
     restart = None if dated or seconds > 600 else 600
     raise FetchError(
-        "wait", f"Bybit asked us to wait ({message})", wait=seconds, restart_seconds=restart
+        "wait", wait_message(TITLE, message).rstrip("."), wait=seconds, restart_seconds=restart
     )
+
+
+def _bad(reason: str) -> NoReturn:
+    raise FetchError("form", unreadable(TITLE, reason))
 
 
 def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise FetchError("form", "Bybit returned a duplicate JSON field.")
+        _bad("repeated JSON field")
     return fields
 
 
 def _invalid_number(token: str) -> NoReturn:
-    raise FetchError("form", f"Invalid Bybit JSON number: {token}.")
+    _bad(f"{token} isn't a number")
 
 
 def _result(body: bytes, headers: dict[str, str]) -> dict[str, Any]:
@@ -161,33 +167,35 @@ def _result(body: bytes, headers: dict[str, str]) -> dict[str, Any]:
             body, parse_float=Decimal, parse_constant=_invalid_number,
             object_pairs_hook=_unique_fields,
         )
-    except (ValueError, InvalidOperation, RecursionError) as exc:
-        raise FetchError("form", "Invalid Bybit JSON.") from exc
+    except (ValueError, InvalidOperation, RecursionError):
+        if body.removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+            raise FetchError("form", login_page(TITLE)) from None
+        _bad("broken JSON")
     if not isinstance(envelope, dict) or type(envelope.get("retCode")) is not int:
-        raise FetchError("form", "Expected an integer Bybit retCode.")
+        _bad("expected an integer retCode")
     code = envelope["retCode"]
     message = envelope.get("retMsg")
     if not isinstance(message, str):
-        raise FetchError("form", "Expected a Bybit response message.")
+        _bad("expected a message in retMsg")
     if code or message not in ("OK", "success", "SUCCESS", ""):
         reason = f"Bybit {code}: {message}"
         if code in (429, 10006, 10429):
             default = 10 if code == 10006 and "retry-after" not in headers else 1
-            _wait(headers, default, f"{code}: {message}")
+            _wait(headers, default, f"{code}: {message}" if message else "")
         if code in (10000, 10016):
-            raise FetchError("retry", reason)
+            raise FetchError("retry", retry_message(TITLE, 200, f"{code}: {message}"))
         if code == 10009 or "country" in message.lower() or "region" in message.lower():
-            raise FetchError("country", reason)
+            raise FetchError("country", location(TITLE, message))
         if code in (10029, 170121) or (code == 10001 and "symbol" in message.lower()):
             raise FetchError("market", reason)
-        raise FetchError("form", reason)
+        _bad(f"{code}: {message}")
     result = envelope.get("result")
     if (
         not isinstance(result, dict)
         or result.get("category") not in ("spot", "linear")
         or not isinstance(result.get("list"), list)
     ):
-        raise FetchError("form", "Expected a Bybit spot or linear result list.")
+        _bad("expected a spot or linear result list")
     return result
 
 
@@ -197,7 +205,6 @@ def check(status: int, headers: dict[str, str], body: bytes) -> None:
         _result(body, headers)
         return
     reason = body.decode(errors="replace")
-    prefix = f"Bybit HTTP {status}: "
     if status in (403, 451):
         # The restriction may follow a long HTML header. Quote the relevant passage.
         frequent = re.search("access too frequent", reason, re.I)
@@ -207,13 +214,18 @@ def check(status: int, headers: dict[str, str], body: bytes) -> None:
         region = re.search("country|region", reason, re.I)
         if region:
             passage = reason[max(0, region.start() - 200) : region.end() + 200]
-            raise FetchError("country", prefix + passage)
+            raise FetchError("country", location(TITLE, _visible(passage)))
         if status == 451:
-            raise FetchError("country", prefix + reason[:1000])
+            raise FetchError("country", location(TITLE, _visible(reason)))
     if status == 429:
-        _wait(headers, 1, f"HTTP {status}: {reason[:1000]}")
-    code = "retry" if status >= 500 or status == 408 else "form"
-    raise FetchError(code, prefix + reason[:1000])
+        _wait(headers, 1, _visible(reason))
+    if status >= 500 or status == 408:
+        raise FetchError("retry", retry_message(TITLE, status, ""))
+    _bad(_visible(reason) or f"HTTP {status}")
+
+
+def _visible(text: str) -> str:
+    return " ".join(re.sub(r"<[^>]*>", " ", text[:1000]).split())
 
 
 def market_urls() -> tuple[str, str]:
@@ -236,27 +248,29 @@ def check_identity(question: dict[str, Any], body: bytes) -> None:
     if url.startswith(_KLINE + "?"):
         category, symbol = _question(question)
         if result.get("symbol") != symbol:
-            raise FetchError("form", "Bybit answered for another symbol.")
+            _bad("the answer is for another symbol")
     else:
         category = _catalogue(url)
     if result["category"] != category:
-        raise FetchError("form", "Bybit answered for another category.")
+        _bad("the answer is for another category")
 
 
 def _text(item: dict[str, Any], key: str) -> str:
     value = item.get(key)
     if not isinstance(value, str) or not value:
-        raise FetchError("form", f"Expected Bybit {key} as text.")
+        _bad(f"{key} is missing" if key not in item else f"expected text in {key}")
     return value
 
 
 def _increment(item: dict[str, Any], group: str, key: str) -> str:
     fields = item.get(group)
     if not isinstance(fields, dict):
-        raise FetchError("form", f"Expected Bybit {group}.")
+        _bad(f"expected a list of fields in {group}")
     value = _text(fields, key)
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value) or not value.strip("0."):
-        raise FetchError("form", f"Expected a positive Bybit {key}.")
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
+        _bad(f"{key} isn't a number")
+    if not value.strip("0."):
+        _bad(f"{key} must be positive")
     return value
 
 
@@ -265,7 +279,7 @@ def _time(item: dict[str, Any], key: str) -> int | None:
         return None
     value = _text(item, key)
     if not re.fullmatch(r"[1-9][0-9]{12}", value):
-        raise FetchError("form", f"Expected Bybit {key} in milliseconds.")
+        _bad(f"expected {key} in milliseconds")
     return int(value)
 
 
@@ -289,7 +303,7 @@ def _instrument(item: Any, category: str) -> Market | None:
     symbol = _text(item, "symbol")
     base, quote_coin = _text(item, "baseCoin"), _text(item, "quoteCoin")
     if not _matches(symbol, base, quote_coin, category):
-        raise FetchError("form", "Bybit symbol does not match its base and quote.")
+        _bad("the market and its currencies disagree")
     if linear and item.get("settleCoin", quote_coin) != quote_coin:
         raise FetchError("form", "Bybit linear settlement and quote coins disagree.")
     first, stop = _time(item, "launchTime"), _time(item, "deliveryTime")

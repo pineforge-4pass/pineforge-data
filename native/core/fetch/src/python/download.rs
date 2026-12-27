@@ -131,7 +131,7 @@ impl<'py> Download<'py> {
         let mut retries = 0;
         loop {
             let receipt = self.clock.at(reply.received());
-            if let Some(date) = reply.capture_ms(receipt).filter(|&d| settled_through(d) >= b) {
+            if let Some(date) = reply.page_capture(receipt, b).filter(|&d| settled_through(d) >= b) {
                 return Ok((reply, date));
             }
             drop(reply);
@@ -552,8 +552,9 @@ fn run<'py>(
     for field in ["price_step", "size_step", "volume_unit"] {
         state[field] = listing[field].clone();
     }
-    let last = state["stop_ms"].as_i64().ok_or_else(|| io("missing checkpoint end".into()))?;
-    let end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
+    let current_end = end;
+    let mut last = state["stop_ms"].as_i64().ok_or_else(|| io("missing checkpoint end".into()))?;
+    let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
     if cursor < first || cursor > last || last > end || end > now || !aligned(cursor)
@@ -575,6 +576,13 @@ fn run<'py>(
     }
     if cursor == last && state["plan_complete"] != true {
         return Err(io("unverified final page; restart with a new output path".into()));
+    }
+    // Extend only a verified, unpublished open request, together with its next page.
+    if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {
+        end = current_end;
+        last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+        state["end_ms"] = json!(end);
+        state["stop_ms"] = json!(last);
     }
     if cursor < last {
         let questions = download.questions(cursor, last, false)?;

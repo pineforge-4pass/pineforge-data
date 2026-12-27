@@ -15,20 +15,24 @@ That is every minute of Bitcoin's perpetual at Binance from 1 January 2021 to 31
 
 ## Get it
 
+You need Python 3.11 or newer; `python3 --version` shows yours. If it is older, as the one
+that comes with Apple's developer tools usually is, take a newer one from
+[python.org](https://www.python.org/downloads/).
+
 On Linux and macOS, use a virtual environment. On Ubuntu and Debian first:
 `sudo apt install python3-venv`.
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-pip install pineforge-data
+pip install --upgrade pineforge-data
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 py -m venv .venv
-.venv\Scripts\pip install pineforge-data
+.venv\Scripts\pip install --upgrade pineforge-data
 .venv\Scripts\pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv
 ```
 
@@ -43,13 +47,13 @@ command says that it isn't there.
 
 | | |
 |---|---|
-| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
+| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well; where the spot market and the perpetual share it, as at Binance and Bybit, you get the spot market |
 | the size of a bar | `1m` to `1d`, depending on the exchange; `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
 `-o FILE` names the price file. Without it the name is made of the market, the size and the
-days. It includes the exchange and keeps letters in any script. Times other than midnight
+days. It includes the exchange and keeps the letters of any alphabet. Times other than midnight
 in UTC are included too, as in `BINANCE-BTCUSDT-1m-2024-02-08T0100-2024-02-09.csv`.
 `--overwrite` lets the command replace a file that is there. `--json` prints the result
 for programs. You don't know a market's name? This lists all that fit:
@@ -186,8 +190,11 @@ and whether you may pass them on.**
 - **Markets:** spot, such as `COINBASE:BTCUSD`.
 - **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
   [Longer bars](#bars-longer-than-a-day) are made of days.
-- **Minutes without a trade** have no bar at Coinbase. The command counts them and doesn't
-  list them; `--json` has the number in `missing_bars`.
+- **For bars of four hours** load `1h` and run the strategy with
+  `--timeframe 1h --script-timeframe 240`.
+- **Minutes without a trade** mostly have no bar at Coinbase. The command counts the missing
+  ones and doesn't list them, even where a busy market stood still; `--json` has the number
+  in `missing_bars`.
 - **The volume** counts coins.
 
 ## OKX

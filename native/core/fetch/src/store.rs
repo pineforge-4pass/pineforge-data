@@ -514,6 +514,11 @@ impl Store {
         self.checkpoint.as_ref()
     }
 
+    #[cfg(feature = "python")]
+    pub(crate) fn published(&self) -> bool {
+        self.published
+    }
+
     /// Check a resumed prefix without collecting its openings in memory.
     /// Reading through the committed length leaves the writer at append.
     #[cfg(feature = "python")]

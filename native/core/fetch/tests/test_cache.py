@@ -3,6 +3,7 @@
 import importlib.util
 import os
 from pathlib import Path
+from time import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,7 +12,7 @@ from pineforge_data.fetch import house
 
 
 @pytest.fixture
-def prices(monkeypatch, tmp_path):
+def prices(monkeypatch, tmp_path, request):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
 
@@ -32,7 +33,9 @@ def prices(monkeypatch, tmp_path):
                 isSpotTradingAllowed=True, filters=[dict(filterType="PRICE_FILTER", tickSize="1"),
                                                    dict(filterType="LOT_SIZE", stepSize="1")])
     step = 60_000
-    start = 86_400_000
+    age, field, value = getattr(request, "param", (None, "Age", "4294967295"))
+    start = (86_400_000 if age is None else
+             (int(time()) - age) // 60 * step - 1000 * step)
     stop = start + 1000 * step
     output = tmp_path / "bars.csv"
     request = dict(market="BINANCE:MISTUSD", size="1m", start_ms=start, end_ms=stop,
@@ -50,7 +53,7 @@ def prices(monkeypatch, tmp_path):
 
     def headers(handler):
         if handler.path in stale:
-            handler.send_header("Age", "4294967295")
+            handler.send_header(field, value)
         original(handler)
 
     monkeypatch.setattr(loopback.Origin, "end_headers", headers)
@@ -63,9 +66,78 @@ def prices(monkeypatch, tmp_path):
         attempts.append(attempt)
         return dict(question, url="https://localhost" + pages[attempt])
 
-    monkeypatch.setattr(adapter, "fresh", fresh, raising=False)
+    if age is None:
+        monkeypatch.setattr(adapter, "fresh", fresh, raising=False)
     with loopback.server(replies) as calls:
         yield core, adapter, request, output, attempts, calls, pages, replies, stale
+
+
+OLD = 3 * 365 * 86400
+
+
+@pytest.mark.parametrize("prices,accept", [
+    ((OLD, "X-Cache", "Hit"), True),
+    ((OLD, "CF-Cache-Status", "SOMETHING-NEW"), True),
+    ((3600, "X-Cache", "Hit"), False),
+    ((3600, "CF-Cache-Status", "SOMETHING-NEW"), False),
+    ((3600, "CF-Cache-Status", "EXPIRED"), True),
+    ((3600, "CF-Cache-Status", "NONE"), True),
+    ((3600, "CF-Cache-Status", "UNKNOWN"), True),
+    ((OLD, "Age", str(OLD + 3600)), False),
+], indirect=["prices"])
+def test_direct_page_age(prices, accept):
+    core, adapter, request, output, _, calls, pages, _, _ = prices
+    if accept:
+        report = core.fetch(request, adapter)
+        assert report["bars"] == 1000
+        assert output.read_bytes() == b"timestamp,open,high,low,close,volume\n" + b"".join(
+            f"{request['start_ms'] + i * 60_000},3,5,1,4,{i + 1}\n".encode() for i in range(1000)
+        )
+    else:
+        with pytest.raises(core.FetchError, match="older answer") as caught:
+            core.fetch(request, adapter)
+        assert caught.value.code == "retry" and not output.exists()
+    assert calls[3:] == pages[:1]
+
+
+@pytest.mark.parametrize("field,value", [("X-Cache", "Hit"), ("CF-Cache-Status", "SOMETHING-NEW")])
+def test_recent_coinbase_changes_start(monkeypatch, tmp_path, field, value):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    import loopback
+
+    spec = importlib.util.spec_from_file_location("pineforge_data._core", os.environ["FETCH_LIB"])
+    core = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(core)
+    adapter = house("COINBASE")
+    source = adapter.source
+    monkeypatch.setattr(source, "HOSTS", ["localhost"])
+    monkeypatch.setattr(source, "_PRODUCTS", "https://localhost/products")
+    stop = (int(time()) - 3600) // 60 * 60000
+    start = stop - 60000
+    product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
+                   quote_increment="0.01", base_increment="0.001")
+    initial = source._url("MIST-USD", 60000, start, stop)
+    question = dict(url=initial, a=start, b=stop, tag="spot:MIST-USD:60")
+    first, second = [url.removeprefix("https://localhost")
+                     for url in (initial, source.fresh(question, 1))]
+    assert first != second
+    replies = {"/products": (200, [product]), first: (200, [[start//1000, 1, 9, 2, 3, 4]]),
+               second: (200, [[start//1000, 1, 9, 2, 5, 6]])}
+    original = loopback.Origin.end_headers
+
+    def headers(handler):
+        if handler.path == first:
+            handler.send_header(field, value)
+        original(handler)
+
+    monkeypatch.setattr(loopback.Origin, "end_headers", headers)
+    path = tmp_path / "fresh.csv"
+    with loopback.server(replies) as calls:
+        core.fetch(dict(market="COINBASE:MISTUSD", size="1m", start_ms=start, end_ms=stop,
+                        output=str(path)), adapter)
+    assert calls == ["/products", first, second]
+    expected = f"timestamp,open,high,low,close,volume\n{start},2,9,1,5,6\n"
+    assert path.read_bytes() == expected.encode()
 
 
 def test_stale_page_replanned_against_original_bounds(prices):

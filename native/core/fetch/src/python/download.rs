@@ -131,7 +131,7 @@ impl<'py> Download<'py> {
         let mut retries = 0;
         loop {
             let receipt = self.clock.at(reply.received());
-            if let Some(date) = reply.capture_ms(receipt).filter(|&d| settled_through(d) >= b) {
+            if let Some(date) = reply.page_capture(receipt, b).filter(|&d| settled_through(d) >= b) {
                 return Ok((reply, date));
             }
             drop(reply);

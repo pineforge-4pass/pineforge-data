@@ -49,6 +49,17 @@ impl Reply {
         let bound = receipt_ms.checked_sub(age)?;
         Some(self.date().ok()?.map_or(bound, |date| date.min(bound)))
     }
+
+    pub(super) fn page_capture(&self, receipt: i64, end: i64) -> Option<i64> {
+        // Only recent pages need a known cache age; an explicit earlier Date or Age still wins.
+        const WEEK_MS: i64 = 7 * 86_400_000;
+        if receipt.saturating_sub(end) < WEEK_MS || self.status != 200 {
+            return self.capture_ms(receipt);
+        }
+        let age = self.headers.get("age").and_then(|v| age_ms(v)).unwrap_or(0);
+        let bound = receipt.checked_sub(age)?;
+        Some(self.date().ok()?.map_or(bound, |date| date.min(bound)))
+    }
 }
 
 fn age_ms(text: &str) -> Option<i64> {
@@ -60,8 +71,8 @@ fn age_ms(text: &str) -> Option<i64> {
 
 fn cached(text: &str) -> Option<bool> {
     match text.to_ascii_uppercase().as_str() {
-        "MISS" | "BYPASS" | "DYNAMIC" => Some(false),
-        "HIT" | "STALE" | "UPDATING" | "REVALIDATED" | "EXPIRED" => Some(true),
+        "MISS" | "BYPASS" | "DYNAMIC" | "EXPIRED" | "NONE" | "UNKNOWN" => Some(false),
+        "HIT" | "STALE" | "UPDATING" | "REVALIDATED" => Some(true),
         _ => None,
     }
 }
@@ -447,6 +458,12 @@ mod capture_tests {
         assert_eq!(page(b"Age: 40\r\n").capture_ms(END + 70_000), Some(END + 30_000));
         assert_eq!(page(b"").capture_ms(END + 70_000), Some(END + 70_000));
         assert_eq!(page(DATE).capture_ms(END + 39_000), Some(END + 39_000));
+        let week_later = END + 604_800_000;
+        let hit = page(b"X-Cache: Hit\r\n");
+        assert_eq!(hit.page_capture(week_later - 1, END), None);
+        assert_eq!(hit.page_capture(week_later, END), Some(week_later));
+        assert_eq!(earlier.page_capture(week_later, END), Some(END + 29_000));
+        assert_eq!(page(b"Date: unreadable\r\n").page_capture(week_later, END), None);
     }
 
     #[test]
@@ -476,14 +493,14 @@ mod capture_tests {
             assert_eq!(reply.capture_ms(END), Some(END - 1_000));
         }
         assert_eq!(page(b"X-Cache: Miss from cloudfront\r\n").capture_ms(END), Some(END));
-        for status in ["HIT", "hIt", "STALE", "UPDATING", "REVALIDATED", "EXPIRED",
+        for status in ["HIT", "hIt", "STALE", "UPDATING", "REVALIDATED",
                        "HIT\r\ncf-cache-status: MISS", "MISS\r\ncf-cache-status: HIT"] {
             let fields = format!("CF-Cache-Status: {status}\r\n");
             assert_eq!(page(fields.as_bytes()).capture_ms(END), None, "{status}");
             let reply = page(&[fields.as_bytes(), b"Age: 0\r\n"].concat());
             assert_eq!(reply.capture_ms(END), Some(END));
         }
-        for status in ["MISS", "DYNAMIC", "BYPASS"] {
+        for status in ["MISS", "DYNAMIC", "BYPASS", "EXPIRED", "NONE", "UNKNOWN"] {
             let fields = format!("CF-Cache-Status: {status}\r\n");
             assert_eq!(page(fields.as_bytes()).capture_ms(END), Some(END));
         }

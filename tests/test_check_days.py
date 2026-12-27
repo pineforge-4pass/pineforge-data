@@ -18,10 +18,11 @@ from pineforge_data.price_check import Facts, check_file
 OURS = "timestamp,open,high,low,close,volume"
 OTHER = "time,open,high,low,close,volume"
 COIN = [datetime(2025, 1, 6, tzinfo=UTC) + timedelta(n) for n in range(30)]
-READ_AS_OPENING = (
-    "Each time was read as the opening of its day, as pineforge-fetch writes it. If this file "
+READ_AS_BEGINNING = (
+    "Each time was read as the beginning of its day, as pineforge-fetch writes it. If this file "
     "comes from elsewhere and its times mark the end of the day, add --day-stamp end."
 )
+MIDNIGHT = "Each daily bar in this file has a midnight as its time. Does that midnight begin the "
 Run = Callable[[str, int], tuple[str, str]]
 
 
@@ -64,20 +65,20 @@ def test_the_downloader_s_own_days_need_no_answer(run: Run) -> None:
     Path("btc.csv").write_text(_text(COIN))
     out, err = run("pineforge-check btc.csv", 0)
     assert out.startswith("30 bars of 1 day, from 6 January 2025 00:00 to 4 February 2025 00:00")
-    assert out.splitlines()[-1] == READ_AS_OPENING and "day_stamp" not in out and not err
+    assert out.splitlines()[-1] == READ_AS_BEGINNING and "day_stamp" not in out and not err
     out, err = run("pineforge-check btc.csv --json", 0)
     assert json.loads(out) == check_file(_text(COIN), told={"dayStamp": "beginning"})
-    assert err == f"pineforge-check: {READ_AS_OPENING}\n"
+    assert err == f"pineforge-check: {READ_AS_BEGINNING}\n"
 
 
 def test_an_answer_wins_over_the_form(run: Run) -> None:
     Path("btc.csv").write_text(_text(COIN))
     out, _ = run("pineforge-check btc.csv --day-stamp end", 0)
     assert "from 5 January 2025 00:00 to 3 February 2025 00:00" in out
-    assert READ_AS_OPENING not in out
+    assert READ_AS_BEGINNING not in out
     out, _ = run("pineforge-check btc.csv --day-stamp unknown", 0)
     assert "does not tell whether each day stands at its beginning" in out
-    assert READ_AS_OPENING not in out
+    assert READ_AS_BEGINNING not in out
 
 
 def test_the_weekdays_win_over_the_form(run: Run) -> None:
@@ -85,12 +86,12 @@ def test_the_weekdays_win_over_the_form(run: Run) -> None:
     Path("share.csv").write_text(_text(ends))
     out, _ = run("pineforge-check share.csv", 0)
     assert "from 6 January 2025 00:00 to 4 February 2025 00:00" in out
-    assert READ_AS_OPENING not in out
+    assert READ_AS_BEGINNING not in out
 
 
 def test_hours_in_the_downloader_s_form_have_no_such_line(run: Run) -> None:
     Path("btc.csv").write_text(_text(COIN[0] + timedelta(hours=n) for n in range(60)))
-    assert READ_AS_OPENING not in run("pineforge-check btc.csv", 0)[0]
+    assert READ_AS_BEGINNING not in run("pineforge-check btc.csv", 0)[0]
 
 
 @pytest.mark.parametrize("facts", [None, {"timezone": "America/Chicago", "session": "1700-1600"}])
@@ -122,16 +123,24 @@ def test_an_open_question_stops_nothing_else(run: Run) -> None:
     Path("a coin.csv").write_text(_text(COIN, OTHER))
     out, err = run("pineforge-check 'a coin.csv' --mintick 1", 0)
     lines = out.splitlines()
-    assert "beginning or the end of that day (day_stamp)?" in lines[0] and not err
+    assert lines[0].startswith(MIDNIGHT) and not err
     known, _ = run("pineforge-check 'a coin.csv' --mintick 1 --day-stamp unknown", 0)
-    assert out.endswith(known) and out.count("(day_stamp)") == 1
+    assert out.endswith(known) and out.count(MIDNIGHT) == 1
     commands = [line.strip() for line in lines if line.startswith("  pineforge-check")]
     assert [command.split()[-2:] for command in commands] == [
         ["--day-stamp", "beginning"], ["--day-stamp", "end"]]
     for command, first in zip(commands, ("6 January", "5 January"), strict=True):
         answered, _ = run(command, 0)
         assert f"30 bars of 1 day, from {first} 2025" in answered
-        assert "(day_stamp)" not in answered
+        assert MIDNIGHT not in answered
+
+
+def test_an_evening_isn_t_called_a_midnight(run: Run) -> None:
+    evenings = [datetime(2025, 1, day, 22, tzinfo=UTC) for day in (6, 7, 8, 9, 13)]
+    Path("coin.csv").write_text(_text(evenings, OTHER))
+    out, _ = run("pineforge-check coin.csv --timezone America/Chicago --session 1700-1600", 0)
+    assert out.startswith("Does the time on each daily bar mark the beginning or the end of that ")
+    assert "midnight" not in out.splitlines()[0] and "\n5 bars of 1 day, " in out
 
 
 def test_what_is_wrong_is_found_behind_the_open_question(run: Run) -> None:
@@ -139,7 +148,7 @@ def test_what_is_wrong_is_found_behind_the_open_question(run: Run) -> None:
     rows[9] = rows[9].replace(",111,", ",1,", 1)  # A high below everything else.
     Path("coin.csv").write_text("\n".join(rows) + "\n")
     out, _ = run("pineforge-check coin.csv", 1)
-    assert "(day_stamp)?" in out.splitlines()[0] and "\nstop: 1 bar can't be" in out
+    assert out.startswith(MIDNIGHT) and "\nstop: 1 bar can't be" in out
 
 
 def test_the_question_can_come_through_a_pipe(
@@ -147,7 +156,7 @@ def test_the_question_can_come_through_a_pipe(
 ) -> None:
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(_text(COIN, OTHER).encode())))
     out, _ = run("pineforge-check -", 0)
-    assert "(day_stamp)?" in out.splitlines()[0] and "\n30 bars of 1 day, " in out
+    assert out.startswith(MIDNIGHT) and "\n30 bars of 1 day, " in out
 
 
 def test_a_program_still_gets_the_question(run: Run) -> None:

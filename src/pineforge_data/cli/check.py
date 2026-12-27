@@ -454,13 +454,16 @@ def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
     return f"The columns were read like this: {words}."
 
 
-def _day_question(argv: Sequence[str]) -> str:
-    """What stands on top when a file of days leaves open which end its midnights mark."""
+def _day_question(argv: Sequence[str], reader: _Reader) -> str:
+    """What stands on top when a file of days leaves open which end of the day its times mark."""
     write = list2cmdline if os.name == "nt" else shlex.join
     said = [write(["pineforge-check", *argv, "--day-stamp", answer])
             for answer in ("beginning", "end")]
-    return ("Does the time on each daily bar mark the beginning or the end of that day "
-            "(day_stamp)? The file doesn't say it. If you know it, use one of these commands:\n"
+    question = "Does the time on each daily bar mark the beginning or the end of that day?"
+    if reader.midnight or reader.mark:
+        question = ("Each daily bar in this file has a midnight as its time. "
+                    "Does that midnight begin the day or end it?")
+    return (f"{question} The file doesn't say. If you know, use one of these commands:\n"
             f"  {said[0]}\n  {said[1]}\nWithout an answer, the check finds this:")
 
 
@@ -572,16 +575,16 @@ def main(argv: list[str] | None = None) -> int:
         passed_by.append("The file has bars outside the period that you named with --asked-from "
                          "and --asked-to.")
     if reader.day_answer == "beginning" and args.day_stamp is None:
-        passed_by.append("Each time was read as the opening of its day, as pineforge-fetch writes "
-                         "it. If this file comes from elsewhere and its times mark the end of the "
-                         "day, add --day-stamp end.")
+        passed_by.append("Each time was read as the beginning of its day, as pineforge-fetch "
+                         "writes it. If this file comes from elsewhere and its times mark the end "
+                         "of the day, add --day-stamp end.")
     if args.json:
         print(json.dumps(report))
         for line in passed_by:
             print("pineforge-check: " + line, file=sys.stderr)
     else:
         if unsaid:
-            _say(_day_question(sys.argv[1:] if argv is None else argv))
+            _say(_day_question(sys.argv[1:] if argv is None else argv, reader))
         print(report_text(report, told=told))
         for hint in _hints(report, args, reader, sample, told):
             _say(hint)

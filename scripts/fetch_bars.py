@@ -88,11 +88,11 @@ def bars_of(data):
                 yield (int(cell[0]) // 1000 if len(cell[0]) > 14 else int(cell[0]), *cell[1:6])
 
 
-def klines(coin, market, frame, first, last):
-    """The bars of Binance's API that open from first to before last and are over by now: time -> bar."""
+def klines(coin, market, frame, first, last, sure=True):
+    """The bars of Binance's API that open from first to before last and are over by now: time -> bar. If there have to be some (sure), an empty list is no answer."""
     url = f"{API[market]}?symbol={coin}&interval={frame}&startTime={first}&endTime={last - 1}&limit={(last - first - 1) // (MINUTES[frame] * 60_000) + 1}"
-    rows = re.findall(r"\[(\d+)" + r',"([\d.]+)"' * 5, (get(url, "API", (0, 2), 15) or b"").decode("ascii", "replace"))
-    if not rows:
+    rows = re.findall(r"\[(\d+)" + r',"([\d.]+)"' * 5, (says := (get(url, "API", (0, 2), 15) or b"").decode("ascii", "replace")))
+    if not rows and (sure or says != "[]"):
         raise Stop("Binance's API doesn't know these bars.")
     over = datetime.now(timezone.utc).timestamp() * 1000 - MINUTES[frame] * 60_000
     return {int(row[0]): (int(row[0]), *row[1:]) for row in rows if int(row[0]) <= over}
@@ -107,7 +107,7 @@ def better(path, first, last, coin, market, frame, taken, short, missed):
     try:
         if missed:
             raise Stop(missed[0])  # no answer once: it isn't asked again
-        hours = klines(coin, market, frame if wide == step else "1h", first, last) if any(first <= t < last for t in bars) else {}
+        hours = klines(coin, market, frame if wide == step else "1h", first, last, any(first <= t < last for t in bars))
         found = hours if wide == step else {}
         for t in hours:
             if wide > step and t >= until and lack(t):

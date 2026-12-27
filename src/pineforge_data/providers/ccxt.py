@@ -92,7 +92,9 @@ def _load_exchange(exchange_id: str, config: Mapping[str, object]) -> _AsyncCcxt
 
     factory = getattr(module, exchange_id, None)
     if factory is None or not callable(factory):
-        raise ValueError(f"unknown CCXT exchange: {exchange_id}")
+        near = get_close_matches(exchange_id.lower(), getattr(module, "exchanges", ()), 3, 0.7)
+        words = f"; near it: {', '.join(near)}" if near else ""
+        raise ValueError(f"unknown CCXT exchange: {exchange_id}{words}")
     return cast(_AsyncCcxtExchange, factory(dict(config)))
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from difflib import get_close_matches
 from pathlib import Path
@@ -30,6 +31,8 @@ _CALLED = {
 }
 # What a run counts with if nobody names the price step.
 DEFAULT_PRICE_STEP = 0.01
+# One for one is right between these, but for a small part of a percent.
+_DOLLARS = {"USD", "USDT", "USDC", "FDUSD", "BUSD", "TUSD", "DAI"}
 # So many warnings of a run stand on the screen; the report has them all.
 _MOST_LINES = 12
 
@@ -171,6 +174,24 @@ def step_warning(record: Mapping[str, JsonValue], bars: Sequence[Bar], symbol: s
             "it as mintick in a file with --syminfo"
         )
     return None
+
+
+def currency_warning(record: Mapping[str, JsonValue], script: str) -> str | None:
+    """A sentence if the script counts in another currency than the prices, and no rate is named."""
+
+    facts = cast(Mapping[str, JsonValue], record["syminfo"])
+    market = facts.get("currency")
+    # strategy() takes a constant alone here, so its text says it. A comment doesn't.
+    said = re.search(r"\bcurrency\s*=\s*currency\.([A-Z]{3,})\b", re.sub(r"//.*", "", script))
+    if said is None or not isinstance(market, str) or facts.get("currency_rates"):
+        return None
+    if said[1] in ("NONE", market) or {said[1], market} <= _DOLLARS:
+        return None
+    return (
+        f"the script counts in {said[1]} and the prices are in {market}: the run counts one for "
+        "one. Name the rates as currency_rates in a file for --syminfo, or leave currency out of "
+        "strategy()"
+    )
 
 
 def _named(facts: object) -> str:

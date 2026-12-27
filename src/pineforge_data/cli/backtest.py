@@ -20,6 +20,7 @@ from ..backtest import BacktestOptions, JsonValue
 from ..coverage import BarCoverage, IncompleteBarsWarning, bar_coverage
 from ..docker_runtime import DockerBacktestRuntime
 from ..market_facts import (
+    currency_warning,
     market_record,
     misread_facts,
     read_market_file,
@@ -239,6 +240,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _one_line(message: Warning | str, *_where: object, **_more: object) -> None:
+    print(f"warning: {message}", file=sys.stderr)
+
+
 def _said_facts(args: argparse.Namespace, market: Instrument) -> dict[str, JsonValue]:
     """The market facts of the command line and of its file, in the form of that file."""
 
@@ -250,7 +255,11 @@ def _said_facts(args: argparse.Namespace, market: Instrument) -> dict[str, JsonV
             if facts.get(name) not in (None, option):
                 raise ValueError(f"--{name} and the file of --syminfo name different values")
             facts[name] = option
-        elif facts.get(name) is None and market.asset_class is not AssetClass.CRYPTO:
+        elif (
+            facts.get(name) is None
+            and market.asset_class is not AssetClass.CRYPTO
+            and getattr(market, name) == getattr(Instrument(market.symbol), name)
+        ):
             facts[name] = None  # Nobody knows it: the run takes its own default, and says so.
     return said
 
@@ -337,6 +346,8 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     if not pine_path.is_file():
         raise FileNotFoundError(f"PineScript file not found: {pine_path}")
     pine_source = pine_path.read_text(encoding="utf-8")
+    if words := currency_warning(record, pine_source):
+        print(f"warning: {words}", file=sys.stderr)
     server_url = args.server_url or os.environ.get("PINEFORGE_SERVER_URL")
     if server_url:
         api_key = os.environ.get(args.server_api_key_env) if args.server_api_key_env else None
@@ -436,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         with warnings.catch_warnings():
             # run_harness says the same for every provider, in one line and in the report.
             warnings.simplefilter("ignore", IncompleteBarsWarning)
+            warnings.showwarning = _one_line
             payload = asyncio.run(run_harness(args))
         rendered = json.dumps(
             payload,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
@@ -118,6 +119,12 @@ class FastApiBacktestClient:
                     "market, and it would count in whole cents. Update pineforge-data on the server"
                 ) from exc
             del payload["syminfo"]
+            known = ("ticker", "timezone", "session", "mintick", "pointvalue")
+            if lost := [name for name in facts if name not in known]:
+                warnings.warn(
+                    "this server has an older pineforge-data and can't be told the facts of a "
+                    f"market: the run goes without {', '.join(lost)}", stacklevel=2,
+                )
             return self._post(payload)
 
     def _post(self, payload: dict[str, object]) -> dict[str, object]:

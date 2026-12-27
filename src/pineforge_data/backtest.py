@@ -449,6 +449,11 @@ class PineForgeBacktestRunner:
             library.strategy_set_syminfo_session(state, instrument.session.encode())
         if instrument.price_step and hasattr(library, "strategy_set_syminfo_mintick"):
             library.strategy_set_syminfo_mintick(state, instrument.price_step)
+        elif instrument.price_step not in (None, 0.01):
+            raise EngineBacktestError(
+                f"this strategy library can't be told a price step and would count in steps of "
+                f"0.01, not of {instrument.price_step:g}: build it with a newer engine"
+            )
         if options.trade_start_time_ms is not None:
             if not hasattr(library, "strategy_set_trade_start_time"):
                 raise EngineBacktestError(

@@ -109,6 +109,10 @@ and the command says so on the screen. It also says how many of your prices don'
 the step: an exchange names today's step, and years ago it can have been a finer one.
 Then name that one in the file.
 
+If the script counts in another currency than the prices, say in US dollars on a market
+priced in euros, the run counts one for one and the command says so. Name the rates in the
+file as `currency_rates`, or leave `currency` out of `strategy()`.
+
 Whatever the run itself warns of stands on the screen, too, with its code in brackets.
 You find the whole warning in the report, in `backtest.diagnostics.warnings`.
 

@@ -72,7 +72,7 @@ def test_one_read_per_input(
 @pytest.mark.parametrize(("typed", "pine"), [
     ("8h", "480"), ("7m", "7"), ("4h", "240"), ("4H", "240"), ("1d", "1D"), ("1w", "1W"),
     ("10s", "10S"), ("480", "480"), ("3D", "3D"), ("D", "D"), ("1W", "1W"), ("1M", "1M"),
-    ("30S", "30S"),
+    ("30S", "30S"), ("", "1"),
 ])
 def test_a_timeframe_is_read_as_people_type_it(
     received: list[dict[str, Any]], option: str, typed: str, pine: str

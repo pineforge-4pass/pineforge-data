@@ -77,7 +77,7 @@ old folder.
 (`--mode bars`): every market order leaves one chart bar late,** on an hourly
 chart an hour, on a daily chart a day. Finer bars don't change that. Feed single
 trades (`--mode ticks`); a script with `request.security` or `varip` is refused
-there. Or let the strategy trade on the close, with
+there, and from Bybit this feed has bars alone. Or let the strategy trade on the close, with
 `--override process_orders_on_close=true`, and test it with the same setting:
 then a market order leaves in time, but a stop, a limit or a target still waits
 for the end of its chart bar.

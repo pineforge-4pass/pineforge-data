@@ -77,6 +77,38 @@ def test_summary(core, capsys):
     assert "file begins on 2021-01-01 00:00" in text
 
 
+@pytest.mark.parametrize("as_json", [False, True])
+def test_scheduled_append_has_no_progress(core, capsys, as_json):
+    result = core.fetch.return_value
+    result.update(missing_bars=3, gaps=[dict(a=1609462800000, b=1609462980000,
+                                            count=3, kind="empty")])
+
+    def download(request, adapter, progress):
+        progress.resumed(1000, result["first_ms"] + 999 * 60_000)
+        progress(dict(next_ms=result["last_ms"] + 60_000, bars=result["bars"]))
+        return result
+
+    core.fetch.side_effect = download
+    assert fetch.main(ARGS + (["--json"] if as_json else [])) == 0
+    said = capsys.readouterr()
+    assert not said.err
+    if as_json:
+        assert json.loads(said.out) == result
+    else:
+        assert 1 <= len(said.out.splitlines()) <= 2
+        assert "1,440 bars added" in said.out and "1 bar changed" in said.out
+        assert "3" in said.out and "missing" in said.out
+        assert "2021-01-02 23:59" in said.out and "%" not in said.out
+
+
+def test_append_terminal_keeps_full_report(core, capsys, monkeypatch):
+    monkeypatch.setattr(fetch.sys.stdout, "isatty", lambda: True)
+    assert fetch.main(ARGS) == 0
+    text = capsys.readouterr().out
+    assert "Price step 0.1" in text and "example.org" in text
+    assert core.fetch.return_value["sha256"] in text
+
+
 def test_market_steps(core):
     path = Path("steps.json")
     assert fetch.main([*ARGS, *MARKET]) == 0

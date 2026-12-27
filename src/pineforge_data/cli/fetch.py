@@ -186,9 +186,10 @@ def _whole_bars(
 class _Progress:
     """How far it is: one line that renews itself, or a line now and then for a log."""
 
-    def __init__(self, start: int, end: int, *, show_resume: bool) -> None:
+    def __init__(self, start: int, end: int, *, show_resume: bool, silent: bool = False) -> None:
         self.start, self.whole, self.begun = start, end - start, monotonic()
-        self.show_resume = show_resume
+        self.silent = silent
+        self.show_resume = show_resume and not silent
         self.said = self.begun - 10
         self.found: tuple[float, float] | None = None  # When it first spoke, and how far it was.
         self.live = sys.stderr.isatty()
@@ -203,6 +204,8 @@ class _Progress:
             )
 
     def __call__(self, step: Mapping[str, Any]) -> None:
+        if self.silent:
+            return
         now = monotonic()
         if now - self.said < (0.2 if self.live else 10):
             return
@@ -627,7 +630,9 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     }
     if args.append:
         request["append"] = True
-    progress = _Progress(start, _now() if end is None else end, show_resume=not args.json)
+    scheduled = args.append and not sys.stdout.isatty() and not sys.stderr.isatty()
+    progress = _Progress(start, _now() if end is None else end, show_resume=not args.json,
+                         silent=scheduled)
     try:
         if facts_only:
             before = args.output.lstat()
@@ -693,6 +698,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         if problem:
             _say(problem, error=True)
         return 2 if problem else 0
+    details = []
     name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
@@ -702,9 +708,10 @@ def _download(core: Any, args: argparse.Namespace) -> int:
             else:
                 _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
                      f"of {size} now, {span} (UTC, the last bar's beginning).")
-                _say(f"{_bars(result['changed'])} changed.")
+                if result["changed"]:
+                    details.append(f"{_bars(result['changed'])} changed.")
             if start < result["first_ms"]:
-                _say(f"The file begins on {_clock(result['first_ms'])} (UTC).")
+                details.append(f"The file begins on {_clock(result['first_ms'])} (UTC).")
         else:
             _say(
                 f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
@@ -712,6 +719,19 @@ def _download(core: Any, args: argparse.Namespace) -> int:
             )
     else:
         _say(f"{output}: no bars of {size}, {name}.")
+    if scheduled:
+        if count := result["missing_bars"]:
+            details.append(f"{_bars(count)} missing in the requested update.")
+        if result.get("doubtful") or result.get("empty_runs") or result.get("mended"):
+            details.append("See --json for details of the affected bars.")
+        details.extend(result["notes"])
+        if details:
+            _say(" ".join(details))
+        if problem:
+            _say(problem.removesuffix(" The steps stand above."), error=True)
+        return 2 if problem else 0
+    for detail in details:
+        _say(detail)
     _say("\n".join(_report(result, facts, size)))
     if args.market_file is not None and not problem:
         _say(

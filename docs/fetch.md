@@ -90,7 +90,8 @@ like a whole one.
 
 Now and then an exchange shows minutes without a trade that it fills hours later. If a
 market that otherwise trades all the time stands still in your file for ten bars or more,
-the command names the place. Download such recent days once more the next day.
+the command names the place; at [Coinbase](#coinbase), where most such minutes have no bar,
+it only counts them. Download such recent days once more the next day.
 
 ## If it stops
 

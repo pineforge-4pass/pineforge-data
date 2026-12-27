@@ -99,8 +99,11 @@ pineforge-check btc.csv
 ```
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
-with the size step and both currencies. If you already have a `btc.csv`, use a new name
-for this example and put that name in `btc-bars.json` below.
+with both currencies. When volume counts coins, the file also gives the size step and
+sets `pointvalue` to 1.
+
+If you already have a `btc.csv`, use a new name for this example and put that name
+in `btc-bars.json` below.
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv --market-file btc.json

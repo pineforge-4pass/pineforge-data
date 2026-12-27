@@ -333,6 +333,7 @@ def _market_facts(result: Mapping[str, Any]) -> dict[str, object]:
     }
     if result["volume_unit"] == "base":
         facts["mincontract"] = step("size_step")
+        facts["pointvalue"] = 1
     return facts
 
 

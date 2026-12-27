@@ -1,6 +1,6 @@
-//! A checkpoint commits exactly one durable prefix of the CSV. The journal
-//! also carries the writer lock: its replacement is locked before the old
-//! handle is released, including when the CSV moves to its final name.
+//! A checkpoint commits exactly one durable prefix of the CSV. Unix locks
+//! successive journals; Windows keeps an exclusive sibling handle so the
+//! journal is closed whenever it is replaced.
 use crate::Row;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -18,6 +18,7 @@ pub struct Store {
     output: PathBuf,
     part: PathBuf,
     journal: PathBuf,
+    #[cfg(not(windows))]
     lock: File,
     csv: File,
     identity: String,
@@ -27,6 +28,8 @@ pub struct Store {
     hash: Sha256,
     failed: bool,
     published: bool,
+    #[cfg(windows)]
+    _writer: File,
 }
 
 fn io_error(error: impl std::fmt::Display) -> String {
@@ -87,7 +90,9 @@ fn install_exclusive(from: &Path, to: &Path) -> io::Result<Install> {
 
     match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
         Ok(()) => return Ok(Install::Renamed),
-        Err(Errno::NOSYS | Errno::INVAL) => {}
+        // Some filesystems reject exclusive moves with ENOTSUP. Its
+        // numeric value can be the same as EOPNOTSUPP or distinct from it.
+        Err(e) if [Errno::NOSYS, Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&e) => {}
         Err(e) => return Err(e.into()),
     }
     match linkat(CWD, from, CWD, to, AtFlags::empty()) {
@@ -135,6 +140,24 @@ fn sync_dir(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
+fn claim_writer(path: &Path) -> Result<File, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    // No other handle may open or replace this name. The kernel also
+    // retires it on process death. Never claim or delete a pre-existing file.
+    OpenOptions::new().write(true).create_new(true).share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(path)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists || e.raw_os_error() == Some(32) {
+                format!("lock: another download is writing this file ({})", path.display())
+            } else {
+                io_error(e)
+            }
+        })
+}
+
+#[cfg(not(windows))]
 fn lock(file: &File) -> Result<(), String> {
     match file.try_lock() {
         Ok(()) => Ok(()),
@@ -146,18 +169,8 @@ fn lock(file: &File) -> Result<(), String> {
 }
 
 fn open_journal(path: &Path) -> Result<File, String> {
-    // Pin the name until we own the lock. On Unix, check after locking
-    // instead: a delayed opener may hold a journal already replaced.
-    #[cfg(windows)]
-    let _pin = {
-        use std::os::windows::fs::OpenOptionsExt;
-        OpenOptions::new()
-            .read(true)
-            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE, deny delete
-            .open(path)
-            .map_err(io_error)?
-    };
     let file = File::open(path).map_err(io_error)?;
+    #[cfg(not(windows))]
     lock(&file)?;
     #[cfg(unix)]
     {
@@ -171,7 +184,7 @@ fn open_journal(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn save_journal(path: &Path, record: &Value, create: bool) -> Result<File, String> {
+fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File>, String> {
     // Cover the cursor as well as the CSV. A damaged but still valid JSON
     // cursor must not skip a page on restart.
     let body = serde_json::to_vec(record).map_err(io_error)?;
@@ -186,7 +199,6 @@ fn save_journal(path: &Path, record: &Value, create: bool) -> Result<File, Strin
     let mut temp = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
     temp.write_all(&bytes).map_err(io_error)?;
     temp.as_file().sync_all().map_err(io_error)?;
-    lock(temp.as_file())?;
     let claim_error = |e: io::Error| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             "lock: another download started writing this file".into()
@@ -194,6 +206,29 @@ fn save_journal(path: &Path, record: &Value, create: bool) -> Result<File, Strin
             io_error(e)
         }
     };
+    #[cfg(windows)]
+    {
+        // Close the source too. This permits replacement on volumes that
+        // cannot rename open files, without a gap in writer exclusion.
+        let temp = temp.into_temp_path();
+        if create {
+            temp.persist_noclobber(path).map_err(|e| claim_error(e.error))?;
+        } else {
+            temp.persist(path).map_err(|e| io_error(e.error))?;
+        }
+        Ok(None)
+    }
+    #[cfg(not(windows))]
+    install_journal(temp, path, create, claim_error).map(Some)
+}
+
+#[cfg(not(windows))]
+fn install_journal(
+    temp: NamedTempFile, path: &Path, create: bool,
+    claim_error: impl Fn(io::Error) -> String + Copy,
+) -> Result<File, String> {
+    let mut temp = temp;
+    lock(temp.as_file())?;
     let file = if create {
         match install_exclusive(temp.path(), path).map_err(claim_error)? {
             Install::Renamed => {
@@ -281,11 +316,13 @@ impl Store {
         };
         let part = sidecar(".fetching");
         let journal = sidecar(".fetching.json");
+        #[cfg(windows)]
+        let writer = claim_writer(&sidecar(".fetching.lock"))?;
         let exists = || format!("exists: {} already exists", output.display());
         let (lock, mut record) = if regular(&journal)? {
             let mut file = open_journal(&journal)?;
             let record = read_journal(&mut file)?;
-            (file, record)
+            (Some(file), record)
         } else {
             if regular(&output)? && !overwrite {
                 return Err(exists());
@@ -298,6 +335,8 @@ impl Store {
             let record = json!({"identity": identity, "len": 0});
             (save_journal(&journal, &record, true)?, record)
         };
+        #[cfg(windows)]
+        drop(lock);
         let owner = record["identity"].as_str().ok_or("io: missing command")?;
         if !same_download(owner, identity) {
             return Err(format!("conflict: download started by {owner}"));
@@ -354,7 +393,10 @@ impl Store {
             output,
             part,
             journal,
-            lock,
+            #[cfg(not(windows))]
+            lock: lock.ok_or("io: missing journal lock")?,
+            #[cfg(windows)]
+            _writer: writer,
             csv,
             identity: identity.to_owned(),
             overwrite,
@@ -415,7 +457,13 @@ impl Store {
         if let Some(value) = checkpoint {
             record["checkpoint"] = value.clone();
         }
-        self.lock = save_journal(&self.journal, &record, false)?;
+        let next = save_journal(&self.journal, &record, false)?;
+        #[cfg(not(windows))]
+        {
+            self.lock = next.ok_or("io: missing journal lock")?;
+        }
+        #[cfg(windows)]
+        drop(next);
         Ok(())
     }
 
@@ -526,7 +574,16 @@ impl Store {
             check(&self.part)?;
             let checkpoint = self.checkpoint.take();
             self.commit(checkpoint.as_ref(), true)?;
+            #[cfg(windows)]
+            drop(self.csv);
             publish(&self.part, &self.output, self.overwrite).map_err(|e| {
+                #[cfg(windows)]
+                if self.overwrite && matches!(e.raw_os_error(), Some(5 | 32)) && self.output.is_file() {
+                    return format!(
+                        "io: {} is open in another program. Close it and start the same command again: all bars are there",
+                        self.output.display()
+                    );
+                }
                 let code = if e.kind() == io::ErrorKind::AlreadyExists {
                     "exists"
                 } else {

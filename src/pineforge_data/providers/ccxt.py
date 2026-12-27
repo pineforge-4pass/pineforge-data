@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import re
 import warnings
 from collections import deque
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
+from functools import partial
 from importlib import import_module
 from math import isfinite
-from typing import NamedTuple, Protocol, cast
+from typing import NamedTuple, Protocol, TypeVar, cast
 
 from ..coverage import IncompleteBarsWarning, bar_coverage
 from ..models import (
@@ -174,6 +177,30 @@ _WINDOWS = {
     "okx": _Window(compared=300),  # 2026-12-26: empty windows.
 }
 _DAY_MS = 86_400_000
+_LOG = logging.getLogger("pineforge_data")
+_Answer = TypeVar("_Answer")
+# Seconds to wait before the same question is asked again: about two minutes in all.
+_WAITS_S = (1, 2, 5, 10, 20, 30, 60)
+_LONGEST_WAIT_S = 600  # 2026-12-27: Bitfinex asks for 300.
+_TOO_OFTEN = re.compile("rate.?limit|too many requests", re.I)
+_REFUSED_FOR_GOOD = re.compile(r"\S+ [A-Z]+ \S+ 4\d\d\b")  # As CCXT writes an HTTP status.
+
+
+def _asked_too_often(error: Exception) -> bool:
+    """CCXT's errors are known by their names: the exchange may be one that was handed in."""
+    names = {cls.__name__ for cls in type(error).__mro__}
+    return bool(names & {"RateLimitExceeded", "DDoSProtection"}) or (
+        # 2026-12-27: Bullish and dYdX say it in an ordinary error.
+        "ExchangeError" in names and _TOO_OFTEN.search(str(error)) is not None
+    )
+
+
+def _passes(error: Exception) -> bool:
+    """A failure of the moment, not a closed exchange or a place that it doesn't serve."""
+    names = {cls.__name__ for cls in type(error).__mro__}
+    if "OnMaintenance" in names or _REFUSED_FOR_GOOD.match(str(error)):
+        return "RequestTimeout" in names
+    return bool(names & {"RequestTimeout", "ExchangeNotAvailable"})
 
 
 class CcxtProvider:
@@ -223,6 +250,40 @@ class CcxtProvider:
         self.market_params = dict(market_params or {})
         self.ohlcv_params = dict(ohlcv_params or {})
         self.trade_params = dict(trade_params or {})
+        self._pause_s = 0.0
+
+    async def _patiently(self, ask: Callable[[], Awaitable[_Answer]]) -> _Answer:
+        """Ask again when the exchange refuses only for now, and more slowly from then on."""
+        if self._pause_s:
+            await asyncio.sleep(self._pause_s)
+        turn = 0
+        while True:
+            try:
+                return await ask()
+            except Exception as error:
+                too_often = _asked_too_often(error)
+                waits = _WAITS_S if too_often else _WAITS_S[:3] if _passes(error) else ()
+                if turn >= len(waits):
+                    raise
+                wait = waits[turn]
+                if too_often:
+                    wait = self._wait_asked_for() or wait
+                    if wait > _LONGEST_WAIT_S:  # Whoever asks before that may be shut out longer.
+                        _LOG.warning("%s asks to wait %d seconds", self.name, wait)
+                        raise
+                    _LOG.warning("%s asks to wait: on again in %d seconds", self.name, wait)
+                    self._pause_s = min(max(0.5, 2 * self._pause_s), 4.0)
+            await asyncio.sleep(wait)
+            turn += 1
+
+    def _wait_asked_for(self) -> int:
+        """Seconds that the exchange named in its answer, or zero."""
+        headers = getattr(self._exchange, "last_response_headers", None)
+        if isinstance(headers, Mapping):
+            for name, value in headers.items():
+                if str(name).lower() == "retry-after" and str(value).strip().isdecimal():
+                    return int(value)
+        return 0
 
     def _require_capability(self, name: str) -> None:
         if not self._exchange.has.get(name):
@@ -285,10 +346,15 @@ class CcxtProvider:
             margin_supported=_optional_bool(raw.get("margin"), "market.margin"),
         )
 
+    async def _load_markets(self, reload: bool) -> Mapping[str, Mapping[str, object]]:
+        return await self._patiently(
+            lambda: self._exchange.load_markets(reload, self.market_params)
+        )
+
     async def list_markets(self, query: MarketQuery | None = None) -> Sequence[MarketListing]:
         """Load and normalize every market advertised by this CCXT exchange."""
 
-        raw_markets = await self._exchange.load_markets(self.reload_markets, self.market_params)
+        raw_markets = await self._load_markets(self.reload_markets)
         listings = [self._normalize_market(raw) for raw in raw_markets.values()]
         if query is not None:
             listings = [listing for listing in listings if query.matches(listing)]
@@ -299,7 +365,7 @@ class CcxtProvider:
 
         if not symbol.strip():
             raise ValueError("symbol must not be empty")
-        raw_markets = await self._exchange.load_markets(self.reload_markets, self.market_params)
+        raw_markets = await self._load_markets(self.reload_markets)
         raw = raw_markets.get(symbol)
         if raw is None:
             raise MarketNotFoundError(f"{self.name} has no exact unified market symbol {symbol!r}")
@@ -318,6 +384,33 @@ class CcxtProvider:
             volume=_number(raw[5], "volume"),
             source=self.name,
         )
+
+    async def _ask_bars(
+        self, request: BarRequest, since_ms: int, limit: int, end_ms: int | None
+    ) -> list[Bar]:
+        params = self.ohlcv_params if end_ms is None else {**self.ohlcv_params, "until": end_ms}
+        ask = partial(
+            self._exchange.fetch_ohlcv,
+            request.instrument.symbol,
+            request.timeframe,
+            since_ms,
+            limit,
+            params,
+        )
+        return [self._normalize_bar(raw, request) for raw in await self._patiently(ask) or ()]
+
+    async def _left_out(
+        self, request: BarRequest, cursor: int, first_ms: int, limit: int, timeframe_ms: int
+    ) -> bool:
+        """Whether the exchange has bars right in front of the first one that it gave."""
+        since_ms = max(cursor, first_ms - (limit + 1) * timeframe_ms + 1)
+        try:
+            answer = await self._ask_bars(request, since_ms, limit, first_ms - 1)
+        except Exception as error:
+            if _asked_too_often(error) or _passes(error):
+                raise
+            return False  # This exchange takes no end.
+        return any(since_ms <= bar.timestamp_ms < first_ms for bar in answer)
 
     async def fetch_bars(self, request: BarRequest) -> Sequence[Bar]:
         """Fetch paginated, deduplicated, confirmed OHLCV bars."""
@@ -339,7 +432,7 @@ class CcxtProvider:
             )
         page = self.page_limit
         if cursor < observed_at_ms:
-            await self._exchange.load_markets(False, self.market_params)
+            await self._load_markets(False)
             page = self._page(request.instrument.symbol, timeframe_ms, window)
             if not window.by_date:
                 # The first question begins like all later ones, 1 ms behind a bar: some exchanges
@@ -349,6 +442,9 @@ class CcxtProvider:
                 earliest = _DAY_MS if observed_at_ms > _DAY_MS else 0
                 cursor = max(earliest, request.start_ms - timeframe_ms + 1)
         careful = _SMALLEST_PAGE if self.ohlcv_params else window.compared
+        may_leave_out = not window.by_date and "until" not in self.ohlcv_params
+        with_end = False
+        most_at_once = 0  # So many bars came for one question without one left out in front.
         by_timestamp: dict[int, Bar] = {}
         in_a_pause = False
         while cursor < observed_at_ms:
@@ -361,18 +457,29 @@ class CcxtProvider:
                 batch_limit = page
             else:
                 batch_limit = min(page, remaining)
-            raw_bars = await self._exchange.fetch_ohlcv(
-                request.instrument.symbol,
-                request.timeframe,
-                cursor,
-                batch_limit,
-                self.ohlcv_params,
-            )
+            behind_ms = cursor + batch_limit * timeframe_ms
+            end_ms = min(behind_ms, observed_at_ms) if with_end else None
+            answer = await self._ask_bars(request, cursor, batch_limit, end_ms)
+
+            there = sorted(bar.timestamp_ms for bar in answer if bar.timestamp_ms >= cursor)
+            if may_leave_out and len(there) > most_at_once:
+                late = there[0] >= cursor + timeframe_ms
+                if late and await self._left_out(
+                    request, cursor, there[0], batch_limit, timeframe_ms
+                ):
+                    # Some exchanges give their newest bars when a question names its start alone,
+                    # some the last ones of a window. So name an end, then ask for fewer at once.
+                    if not with_end:
+                        with_end = True
+                        continue
+                    if len(there) < page:
+                        page = len(there)
+                        continue
+                most_at_once = len(there)
 
             newest_ms = cursor - 1
-            for raw in raw_bars or ():
-                bar = self._normalize_bar(raw, request)
-                if window.discard_later and bar.timestamp_ms >= cursor + batch_limit * timeframe_ms:
+            for bar in answer:
+                if (window.discard_later or with_end) and bar.timestamp_ms >= behind_ms:
                     continue
                 newest_ms = max(newest_ms, bar.timestamp_ms)
                 if (
@@ -468,12 +575,14 @@ class CcxtProvider:
 
         while True:
             poll_since = since
-            raw_trades = await self._exchange.fetch_trades(
+            ask = partial(
+                self._exchange.fetch_trades,
                 subscription.instrument.symbol,
                 since,
                 self.page_limit,
                 self.trade_params,
             )
+            raw_trades = await self._patiently(ask)
             ordered = sorted(raw_trades, key=lambda raw: _timestamp(raw.get("timestamp")))
             for raw in ordered:
                 candidate = self._normalize_trade(raw, subscription, sequence + 1)

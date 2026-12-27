@@ -14,14 +14,25 @@ That is every minute of Bitcoin's perpetual at Binance from 1 January 2021 to 31
 
 ## Get it
 
-In a virtual environment (recent Linux systems refuse `pip` in the system's Python).
-On Ubuntu and Debian first: `sudo apt install python3-venv`.
+On Linux and macOS, use a virtual environment. On Ubuntu and Debian first:
+`sudo apt install python3-venv`.
 
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
 pip install pineforge-data
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\pip install pineforge-data
+.venv\Scripts\pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv
+```
+
+Put `.venv\Scripts\` before the other `pineforge-` commands on this page as well.
+You don't need to activate the environment.
 
 `pineforge-fetch` runs on Linux (x86_64 and ARM, glibc 2.28 or newer), macOS and
 Windows (x86_64). On other systems everything else in the package works, and this
@@ -32,7 +43,7 @@ command says that it isn't there.
 | | |
 |---|---|
 | the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
-| the size of a bar | `1m`, `5m`, `1h`, `1d` or another one that the exchange has; `5`, `60` and `D` from the chart are understood |
+| the size of a bar | `1m` to `1w`; for spot `1s`, too. `5`, `60` and `D` from the chart are understood |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
@@ -50,11 +61,15 @@ at which the bar opens, in milliseconds (UTC). The numbers are the exchange's ow
 digit. Each bar stands there once, in order, and none that wasn't finished yet.
 
 At the end the command says how many bars came, from when to when, and **what is missing**.
-There are two kinds:
+If the file starts later than you asked, the command names the first bar it found.
+It distinguishes two kinds of gaps:
 
 - The market didn't exist yet, or no longer: those days lie outside of what the exchange has.
 - The exchange has no bar there. It was asked twice. Some exchanges write none for a minute
   in which nobody traded; the command says so.
+
+The command also tells you if it could not compare some bars or hours. A file can have
+every bar and still lack trades. See [Binance](#binance) below.
 
 If the exchange doesn't answer, there is no finished file, so an incomplete one never looks
 like a whole one.
@@ -78,7 +93,8 @@ pineforge-check btc.csv
 ```
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
-with the size step and both currencies:
+with the size step and both currencies. If you already have a `btc.csv`, use a new name
+for this example and put that name in `bars.json` below.
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv --market-file btc.json
@@ -89,13 +105,7 @@ through the [CSV provider](providers/csv.md):
 
 ```bash
 echo '{"path": "btc.csv"}' > bars.json
-pineforge-backtest \
-  --pine strategy.pine \
-  --provider csv --provider-config bars.json \
-  --venue BINANCE --symbol BTCUSDT.P --timeframe 1h \
-  --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z \
-  --syminfo btc.json \
-  --output report.json
+pineforge-backtest --pine strategy.pine --provider csv --provider-config bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
 ```
 
 ## Binance
@@ -107,13 +117,23 @@ and whether you may pass them on.**
 - **Markets:** spot, such as `BINANCE:BTCUSDT`, and the perpetuals, such as
   `BINANCE:BTCUSDT.P`; those on gold, oil, shares and indexes as well, such as
   `BINANCE:XAUUSDT.P`. They trade around the clock, too.
+  Perpetuals that aren't traded any more don't stand in Binance's list, and from the United
+  States Binance answers no question about perpetuals. For both, `fetch_bars.py` in the
+  repository's [`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts)
+  folder loads what the public archive has.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`, `3d`
   and `1w`; for spot `1s` as well.
-- **Where they come from:** whole months out of the archive that Binance publishes, each held
-  against its published sum, and the rest from its public interface.
+- **Where they come from:** for bars up to a day, the command checks Binance's archive
+  against its published checksums, even for part of a month. For `1s` it uses daily files.
+  If a file isn't available, or for `3d` and `1w`, it asks Binance's public API directly.
 - **Days on which the two differ.** On a few days, such as 28 October 2024, bars in the archive
   are empty or cut off while the interface has their trades; now and then it is the other way
   round. The command holds each month against the interface's hours. Where they don't fit it
   asks for the bars and takes of each the one with more volume, and it names these days, so
-  that two people can see why their files differ. `--json` lists the bars themselves.
+  that two people can see why their files differ. `--json` lists the stretches in `mended`.
+- **What could not be verified.** In `--json`, `doubtful` lists stretches by first and last
+  opening in UTC milliseconds, count and kind. `thin` counts bars in hours still short by
+  more than 1% of the volume Binance reports for that hour. `uncompared` counts hours
+  without an hourly reference. When the command compares individual bars instead,
+  `uncompared_bars` counts bars the API didn't return. The archive's bars stay in the file.
 - **The volume** counts coins.

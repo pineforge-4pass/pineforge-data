@@ -44,7 +44,8 @@ class House:
     def describe(self) -> Record:
         source = self.source
         facts: Record = {
-            "name": source.NAME, "sizes": dict(source.SIZES), "terms": source.TERMS,
+            "name": source.NAME, "title": source.TITLE,
+            "sizes": dict(source.SIZES), "terms": source.TERMS,
             "quiet": source.QUIET, "volume_unit": "base", "per_minute": source.PER_MINUTE,
             "concurrency": source.CONCURRENCY, "hosts": list(source.HOSTS),
             "notes": [source.WARNING] if source.WARNING else [],

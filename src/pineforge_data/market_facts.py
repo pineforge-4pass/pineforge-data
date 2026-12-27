@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -88,11 +89,21 @@ def market_record(
     return {**whole, "syminfo": {name: value for name, value in facts.items() if value is not None}}
 
 
+def read_editor_text(path: Path) -> str:
+    """Read a script or settings once, including non-seekable inputs, with universal newlines."""
+    data = path.read_bytes()
+    marked = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    text = data.decode("utf-16" if marked else "utf-8-sig")
+    if "\0" in text:
+        raise ValueError("expected UTF-8 or UTF-16 with a byte order mark")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def read_json_file(option: str, path: Path, holds: str = "options") -> dict[str, JsonValue]:
     """The JSON object in a file that an option names. Each fault names the option and the file."""
 
     try:
-        value = json.loads(path.read_text(encoding="utf-8-sig"))
+        value = json.loads(read_editor_text(path))
     except OSError as exc:
         if str(path).lstrip().startswith("{"):
             raise ValueError(  # without a word of what was typed: it can hold a key

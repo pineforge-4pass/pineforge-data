@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, quote, urlencode
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 
 NAME = "BINANCE"
+TITLE = "Binance"
 TERMS = "https://www.binance.com/en/terms"
 QUIET = False
 WARNING = ""
@@ -295,6 +296,7 @@ def _invalid(token: str) -> NoReturn:
 
 def _symbols(status: int, headers: dict[str, str], body: bytes) -> list[object]:
     """Only exchangeInfo is a successful JSON object. Errors can also be HTTP 200."""
+    _reject_page(status, body)
     try:
         data = json.loads(body, object_pairs_hook=_unique, parse_constant=_invalid)
     except (ValueError, RecursionError):
@@ -322,6 +324,13 @@ def _symbols(status: int, headers: dict[str, str], body: bytes) -> list[object]:
     ):
         raise FetchError("form", message)
     return symbols
+
+
+def _reject_page(status: int, body: bytes) -> None:
+    if status == 200 and body[:512].removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+        raise FetchError(
+            "form", "This isn't Binance's answer. Does this network want you to sign in first?"
+        )
 
 
 def check(status: int, headers: dict[str, str], body: bytes, *, catalogue: bool = False) -> None:
@@ -352,6 +361,7 @@ def check_archive(
     if not isinstance(url, str) or not url.startswith("https://data.binance.vision/data/"):
         raise FetchError("form", "Unknown Binance archive address.")
     checksum = url == question.get("checksum_url")
+    _reject_page(status, body)
     layout({**question, "url": url.removesuffix(".CHECKSUM")} if checksum else question)
     if status == 404 and not checksum:
         raise FetchError("missing", "Binance has not published this archive.")

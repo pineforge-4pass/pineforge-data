@@ -41,7 +41,8 @@ def check(status, headers, body):
 def source():
     module = ModuleType("example")
     vars(module).update(
-        NAME="EXAMPLE", SIZES={"1m": 60000, "1w": 604800000}, WARNING="Native sizes only.",
+        NAME="EXAMPLE", TITLE="ExAmple", SIZES={"1m": 60000, "1w": 604800000},
+        WARNING="Native sizes only.",
         ANCHOR_MS={"1w": 345600000}, TERMS=ORIGIN + "/terms", QUIET=True,
         PER_MINUTE=90, CONCURRENCY=2, HOSTS=["example.org"],
         market_urls=lambda: [ORIGIN + "/list"], markets=catalogue,
@@ -66,7 +67,8 @@ def test_paged_market_facts_and_independent_descriptions(source):
     provider = House(source)
     description = provider.describe()
     assert description == {
-        "name": "EXAMPLE", "sizes": {"1m": 60000, "1w": 604800000}, "terms": ORIGIN + "/terms",
+        "name": "EXAMPLE", "title": "ExAmple", "sizes": {"1m": 60000, "1w": 604800000},
+        "terms": ORIGIN + "/terms",
         "quiet": True, "volume_unit": "base", "per_minute": 90, "concurrency": 2,
         "hosts": ["example.org"], "notes": ["Native sizes only."], "anchor_ms": {"1w": 345600000},
     }

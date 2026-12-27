@@ -79,6 +79,19 @@ def test_leap_month_restart_midday_and_short_gap_use_only_requested_bars():
     assert "fallback" not in retry
 
 
+def test_sign_in_page_instead_of_data():
+    first = utc("2025-01-01")
+    archive, = BINANCE.questions(pair("spot"), "1m", first, first + MINUTE, False)
+    for question in (archive, {**archive, "url": archive["checksum_url"]},
+                     archive["fallback"][0], {"tag": "markets"}):
+        page = b" \n<!DOCTYPE html><HTML>Hotel</HTML>"
+        error = BINANCE.classify(question, 200, {}, page)
+        assert error["kind"] == "format" and "sign in first?" in error["message"]
+        assert "sign in" not in BINANCE.classify(question, 200, {}, b"broken")["message"]
+    with pytest.raises(FetchError, match="sign in first"):
+        binance.markets(binance.market_urls()[0], b"<html>Hotel</html>")
+
+
 def test_only_an_absent_zip_may_select_another_download():
     start = utc("2025-04-01")
     archive, = BINANCE.questions(pair("spot"), "1d", start, utc("2025-05-01"), False)

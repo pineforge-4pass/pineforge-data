@@ -108,6 +108,7 @@ def better(path, first, last, coin, market, frame, taken, short, missed):
         if missed:
             raise Stop(missed[0])  # no answer once: it isn't asked again
         hours = klines(coin, market, frame if wide == step else "1h", first, last, any(first <= t < last for t in bars))
+        bars = {t: bar for t, bar in bars.items() if (t - 345_600_000 * (frame == "1w")) % step == 0}  # after an outage in February 2018 the archive's clock was late
         found = hours if wide == step else {}
         for t in hours:
             if wide > step and t >= until and lack(t):

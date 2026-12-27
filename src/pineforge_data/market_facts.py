@@ -91,14 +91,14 @@ def market_record(
 def read_json_file(option: str, path: Path, holds: str = "options") -> dict[str, JsonValue]:
     """The JSON object in a file that an option names. Each fault names the option and the file."""
 
-    if str(path).lstrip().startswith("{"):
-        raise ValueError(  # without a word of what was typed: it can hold a key
-            f"{option} takes the name of a file. Write what stands between the quotes into one, "
-            f"such as options.json, and say {option} options.json"
-        )
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as exc:
+        if str(path).lstrip().startswith("{"):
+            raise ValueError(  # without a word of what was typed: it can hold a key
+                f"{option} takes the name of a file. Write what stands between the quotes into "
+                f"one, such as options.json, and say {option} options.json"
+            ) from None
         raise ValueError(f"{option} {path}: {exc.strerror or exc}") from None
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"{option} {path} isn't a JSON file: {exc}") from None

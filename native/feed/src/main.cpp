@@ -56,7 +56,7 @@ void help() {
                  "  bybit spot|linear BTCUSDT   bars\n"
                  "Journal: --segment-bytes N --replay-bytes N --replay-age-seconds N\n"
                  "Limits: --max-messages N --max-replay-seconds N --max-queue-bytes N --reconnect-seconds N --keepalive-seconds N --silence-seconds N\n"
-                 "Addresses, unless --rest-url ORIGIN or --ws-url ORIGIN names another [--allow-insecure-http (loopback only)]:\n";
+                 "Addresses. --rest-url ORIGIN and --ws-url ORIGIN name others; --allow-insecure-http is for loopback addresses only:\n";
     for (const auto& row : built_in)
         std::cout << "  " << std::left << std::setw(15) << std::string(row.venue) + ' ' + row.market << std::setw(26) << row.rest << row.ws << '\n';
 }

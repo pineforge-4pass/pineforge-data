@@ -1,5 +1,7 @@
 # Backtesting with PineForge Data
 
+> **Don't use `pineforge-backtest` yet for a coin whose price moves in steps smaller than a cent, such as DOGE, SHIB or PEPE (in every version so far).** The command doesn't tell the run the coin's price step, so the run counts in whole cents: at a price of 0.0000125 a strategy gets no trade at all, and at 0.1843 it buys and sells at 0.18 and 0.19. Nothing on the screen says so. **What works today:** write the bars into a CSV file, for Binance with [`fetch_bars.py`](https://github.com/pineforge-4pass/pineforge-data#load-price-files-with-a-script), and start the image yourself with a small file that names the coin's price step, such as `{"mintick": 0.00000001}` for the first of these two prices and `{"mintick": 0.00001}` for the second: [how to write and name that file](https://github.com/pineforge-4pass/pineforge-release#say-which-market-it-is). Look the step up at your exchange. In our test every trade was right then.
+
 The harness accepts raw PineScript. Data acquisition stays in Python while
 transpilation, compilation, and deterministic execution stay in
 `pineforge-release`.

@@ -127,6 +127,9 @@ def test_append(monkeypatch, tmp_path, origin, case):
                     core.fetch(req, adapter)
                 if case != "alias":
                     assert f"Move {part} and {note} away" in str(bad.value)
+                if case == "stale":
+                    assert f"{path} has changed since the last start was stopped. Move" in str(
+                        bad.value)
                 assert calls == ["/products"]
                 assert (path.read_bytes(), part.read_bytes(), note.read_bytes()) == saved
                 return

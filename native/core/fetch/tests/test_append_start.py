@@ -95,6 +95,9 @@ def test_append_start(monkeypatch, tmp_path, coinbase_opening, case):
                 assert calls == ["/products"]
                 assert {p: p.read_bytes() for p in tmp_path.iterdir()} == saved
                 if not existing:
+                    what = "is gone" if case == "header-gone" else "has changed"
+                    assert f"{path} {what} since the last start was stopped. Move" in str(
+                        refusal.value)
                     return
                 calls.clear()
 

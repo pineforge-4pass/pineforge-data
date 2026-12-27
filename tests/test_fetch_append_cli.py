@@ -130,8 +130,10 @@ def test_summary(core, capsys, monkeypatch, terminal):
     assert "1 bar that was there is different at Binance now, and the file has the new one." in text
     assert "2,880 bars of 1m" in text
     assert "from 2021-01-01 00:00 to 2021-01-02 23:59" in text
-    assert ("daily.csv begins on 2021-01-01 00:00 (UTC). --append adds only at its end; "
-            "for older bars load it anew with --overwrite.") in text
+    # The first day asked for may lie before the market's own. A log says that every day.
+    assert ("If the market is older than this file, load it anew with --overwrite: "
+            "--append adds only at its end." in text) == terminal
+    assert ("--overwrite" in text) == terminal
     assert "Price step" not in text and "example.org" not in text
     assert f"sha256 {core.fetch.return_value['sha256']}" in text
     core.fetch.return_value.update(added=0, changed=3)
@@ -145,6 +147,24 @@ def test_summary(core, capsys, monkeypatch, terminal):
     said = capsys.readouterr()
     assert said.out == "daily.csv: nothing new since 2021-01-02 23:59 (UTC).\n"
     assert not said.err
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+def test_an_error_in_a_log_says_when(core, capsys, monkeypatch, terminal):
+    class Silent(Exception):
+        code = "retry"
+        exit_code = 1
+
+    monkeypatch.setattr(fetch.sys.stderr, "isatty", lambda: terminal)
+    monkeypatch.setattr(fetch, "_now", lambda: 1609631999999)
+    when = "" if terminal else "2021-01-02 23:59 (UTC) "
+    core.FetchError = Silent
+    core.fetch.side_effect = Silent("FetchError: Binance doesn't answer")
+    assert fetch.main(ARGS) == 1
+    assert capsys.readouterr().err == f"{when}error: Binance doesn't answer.\n"
+    Path("steps.json").write_text("mine")
+    assert fetch.main([*ARGS, *MARKET]) == 2
+    assert capsys.readouterr().err.startswith(f"{when}error: steps.json isn't a matching")
 
 
 def test_unchanged_does_not_repeat_alignment_note(core, capsys):
@@ -246,5 +266,8 @@ def test_destination_changed_during_download(core, capsys):
     assert fetch.main([*ARGS, *MARKET]) == 2
     assert path.read_text() == "mine"
     said = capsys.readouterr()
-    assert "error:" in said.err and "steps.json" in said.err
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\d \d\d:\d\d \(UTC\) error: daily\.csv is ready, but steps\.json .*\.\n",
+        said.err,
+    )
     assert "new price step" not in said.out and "stand above" not in said.err

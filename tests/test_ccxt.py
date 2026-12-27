@@ -367,6 +367,62 @@ def test_fetch_bars_asks_for_nothing_behind_the_present() -> None:
     assert max(exchange.asked) < START + 1_000 * MINUTE
 
 
+class StillTrading(FakeCcxtExchange):
+    """Adds trades to a bar until eleven seconds behind its end, as Binance does to its newest."""
+
+    def __init__(self, now: int) -> None:
+        super().__init__()
+        self.now = now
+
+    def milliseconds(self) -> int:
+        return self.now
+
+    async def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        since: int | None,
+        limit: int | None,
+        params: Mapping[str, object],
+    ) -> Sequence[Sequence[object]]:
+        final, early = [10.0, 12.0, 9.0, 11.0, 5.0], [10.0, 10.5, 9.0, 10.5, 1.0]
+        rows = [
+            [time, *(final if self.now >= time + MINUTE + 11_000 else early)]
+            for time in range(START, self.now, MINUTE)
+            if time >= (since or 0)
+        ]
+        return rows if limit is None else rows[:limit]
+
+
+@pytest.mark.parametrize("asked_until", [3, 10])
+@pytest.mark.parametrize(
+    ("seconds", "bars"), [(0, 2), (1, 2), (11, 2), (29, 2), (30, 3), (59, 3)]
+)
+def test_a_bar_counts_from_half_a_minute_behind_its_end(
+    seconds: int, bars: int, asked_until: int
+) -> None:
+    """The third minute is over, but the exchange can still add trades to it."""
+
+    exchange = StillTrading(START + 3 * MINUTE + seconds * 1_000)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + asked_until * MINUTE)
+
+    got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START + bar * MINUTE for bar in range(bars)]
+    assert {bar.volume for bar in got} == {5.0}
+
+
+def test_an_end_that_lies_further_back_is_kept() -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + 2 * MINUTE)
+
+    got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START, START + MINUTE]
+
+
 def test_fetch_bars_limit_counts_bars_across_pauses() -> None:
     exchange = PausingExchange([0, 500, 1_000, 1_500])
 

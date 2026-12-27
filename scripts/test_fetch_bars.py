@@ -170,6 +170,17 @@ class FetchBars(unittest.TestCase):
         self.assertEqual((code, text.count("\n")), (0, 1 + 4 * 24))
         self.assertIn("to 2024-03-04 23:00 UTC", out)
 
+    def test_in_the_first_seconds_of_a_day_it_waits_for_yesterdays_last_bars(self):
+        """Binance can still add trades to a bar for some seconds behind its end."""
+        for second, last, waits in ((0, None, [30]), (4, None, [26]), (29, None, [1]), (30, None, []), (4, "2024-03-05", [26]), (4, "2024-03-04", [])):
+            slept, words = [], ["BINANCE:MADEUPUSDT", "1h", "2024-03-01", *([last] if last else [])]
+            early = datetime(2024, 3, 5, 0, 0, second, tzinfo=timezone.utc)
+            with self.subTest(second=second, last=last), mock.patch.object(Clock, "now", lambda tz=None: early), mock.patch.object(fb.time, "sleep", slept.append):
+                code, _, err, text = self.command(*words, name=f"{second}-{last}.csv")
+                self.assertEqual((code, [s for s in slept if s]), (0, waits))
+                self.assertEqual(text.count("\n"), 1 + (3 if last == "2024-03-04" else 4) * 24)
+                self.assertEqual(err, f"Waiting {waits[0]} seconds: Binance can still add trades to yesterday's last bars.\n".replace("1 seconds", "1 second") if waits else "")
+
     def test_weeks_are_the_archives_own_and_end_with_the_last_whole_month(self):
         self.archive = Archive(hours=168)
         code, out, _, text = self.command("BINANCE:MADEUPUSDT", "W", "2024-01-03")

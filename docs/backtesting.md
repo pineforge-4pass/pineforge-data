@@ -59,9 +59,12 @@ the strategy runs, it stays. Then the report is printed instead, as it is if
 the disk is full.
 
 `--start` and `--end` accept Unix milliseconds or timezone-aware ISO-8601. The
-end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion
-of the provider timeframe, and `--script-timeframe` defaults to the engine
-timeframe.
+end is exclusive. For a run up to now, name an end that lies ahead, such as
+midnight tomorrow: the run goes up to the last finished bar.
+
+`--engine-timeframe` defaults to a Pine-compatible conversion of the provider
+timeframe, and `--script-timeframe` defaults to the engine timeframe. Both read
+`4h` or `3d` as well as Pine's own `240` or `3D`.
 
 ### What the run knows of your market
 

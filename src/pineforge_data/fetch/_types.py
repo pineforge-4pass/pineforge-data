@@ -100,7 +100,7 @@ def retry_after(headers: dict[str, str], venue: str) -> int | None:
             pass
         else:
             return None
-    raise FetchError("form", f"{venue} returned an invalid Retry-After header.")
+    raise FetchError("form", f"{venue} asked us to wait, but not until when.")
 
 
 def checked_pages(

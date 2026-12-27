@@ -41,6 +41,14 @@ class House:
     def __init__(self, source: ModuleType) -> None:
         self.source = source
 
+    def size_label(self, size: str) -> str:
+        return str(getattr(self.source, "SIZE_LABELS", {}).get(size, size))
+
+    def explain(self, code: str, words: str, market: str) -> str:
+        if hasattr(self.source, "explain"):
+            return str(self.source.explain(code, words, market))
+        return words
+
     def describe(self) -> Record:
         source = self.source
         facts: Record = {

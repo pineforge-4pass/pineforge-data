@@ -16,6 +16,8 @@ from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_aft
 
 NAME = "BINANCE"
 TITLE = "Binance"
+SIZE_LABELS = {"1s": "1s (spot only)"}
+_GUIDE = "https://github.com/pineforge-4pass/pineforge-data/blob/main/docs/fetch.md#binance"
 TERMS = "https://www.binance.com/en/terms"
 QUIET = False
 WARNING = ""
@@ -41,6 +43,22 @@ _CANDLE_WIDTH = 12  # Both endpoints include six fields after base volume.
 # https://developers.binance.com/docs/derivatives/usds-margined-futures/market-data/rest-api
 PER_MINUTE = min(6000 // (2 * 20), 2400 // (2 * 5))
 CONCURRENCY = 4
+
+
+def explain(code: str, words: str, market: str) -> str:
+    """Add Binance-specific guidance to native errors, leaving listing faults intact."""
+    if code == "market" and market.endswith(".P") and words.startswith("unknown market '"):
+        return (
+            f"{words.rstrip('.')}. Is it a perpetual that isn't traded any more? "
+            f"Those don't stand in Binance's list. How to load them: {_GUIDE}"
+        )
+    prefix = "SHA-256 mismatch for "
+    if code == "format" and words.startswith(prefix):
+        return (
+            f"{words.removeprefix(prefix)} doesn't match the checksum that Binance publishes "
+            "for it. Try again later."
+        )
+    return words
 
 
 def market_urls() -> tuple[str, str]:
@@ -308,9 +326,12 @@ def _symbols(status: int, headers: dict[str, str], body: bytes) -> list[object]:
     if status == 451 and not message:
         message = body[:1024].decode(errors="replace").strip()
     if not isinstance(message, str) or not message.strip():
-        message = f"Unrecognized Binance response (HTTP {status})."
+        message = f"Binance sent an answer that this command can't read (HTTP {status})."
     if status == 451 or "restricted location" in message.lower():
-        raise FetchError("country", message)
+        raise FetchError(
+            "country", f'Binance doesn\'t answer from this location ("{message}"). '
+            f"What still works: {_GUIDE}",
+        )
     if code == -1121:
         raise FetchError("market", message)
     if code == -1003:
@@ -341,7 +362,7 @@ def check(status: int, headers: dict[str, str], body: bytes, *, catalogue: bool 
     if status in (418, 429):
         raise _wait(headers, "Binance asked us to wait.")
     if status >= 500 or status == 408:
-        raise FetchError("retry", f"Binance returned HTTP {status}.")
+        raise FetchError("retry", f"Binance answered with an error (HTTP {status}).")
     _symbols(status, headers, body)
     if not catalogue:
         raise FetchError("form", "Binance returned a market catalogue instead of candles.")

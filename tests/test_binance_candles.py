@@ -256,13 +256,36 @@ def test_failures_cannot_be_empty_pages(status: int, body: bytes, code: str) -> 
     assert err.value.code == code
 
 
+@pytest.mark.parametrize("status", [408, 502, 503])
+def test_retry_names_the_http_error(status: int) -> None:
+    with pytest.raises(FetchError) as err:
+        binance.check(status, {}, b"")
+    assert err.value.code == "retry"
+    assert str(err.value) == f"Binance answered with an error (HTTP {status})."
+
+
 @pytest.mark.parametrize("status", [200, 403, 451])
 def test_region_failure_keeps_the_exchange_sentence(status: int) -> None:
     sentence = "This service cannot be used from a restricted location."
     with pytest.raises(FetchError) as err:
         binance.check(status, {}, json.dumps({"code": 0, "msg": sentence}).encode())
     assert err.value.code == "country"
-    assert sentence in str(err.value)
+    assert str(err.value) == (
+        f'Binance doesn\'t answer from this location ("{sentence}"). What still works: '
+        "https://github.com/pineforge-4pass/pineforge-data/blob/main/docs/fetch.md#binance"
+    )
+
+
+@pytest.mark.parametrize(("status", "headers", "words"), [
+    (429, {"retry-after": "soon"}, "Binance asked us to wait, but not until when."),
+    (200, {}, "Binance sent an answer that this command can't read (HTTP 200)."),
+    (404, {}, "Binance sent an answer that this command can't read (HTTP 404)."),
+])
+def test_unreadable_reply_names_the_problem(status, headers, words) -> None:
+    with pytest.raises(FetchError) as err:
+        binance.check(status, headers, b"unreadable")
+    assert err.value.code == "form"
+    assert str(err.value) == words
 
 
 @pytest.mark.parametrize("status", [200, 418, 429])

@@ -17,6 +17,7 @@ from time import monotonic, time_ns
 from typing import Any
 
 from ..fetch import FetchError, house, houses
+from ..fetch._house import House
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -122,7 +123,7 @@ def _named(text: str) -> tuple[str, str]:
     return name.upper(), market
 
 
-def _size(text: str, sizes: Mapping[str, int], venue: str) -> str:
+def _size(text: str, sizes: Mapping[str, int], venue: str, source: House) -> str:
     """The exchange's own name of a size, also for what a chart calls it: 5, 240, D."""
 
     if text in sizes:
@@ -133,7 +134,8 @@ def _size(text: str, sizes: Mapping[str, int], venue: str) -> str:
         for name, step in sizes.items():
             if step == length:
                 return name
-    raise Refused(f"{venue} has no bars of {text}. It has {', '.join(sizes)}")
+    choices = ", ".join(source.size_label(size) for size in sizes)
+    raise Refused(f"{venue} has no bars of {text}. It has {choices}")
 
 
 def _whole_bars(
@@ -145,7 +147,7 @@ def _whole_bars(
     """
 
     if end is not None and end <= start:
-        raise Refused("the second day has to come after the first; it isn't in the file any more")
+        raise Refused("the second day has to come after the first: the file ends before it")
     step, anchor = facts["sizes"][size], facts.get("anchor_ms", {}).get(size, 0)
     first = start + (anchor - start) % step
     last = None if end is None else end - (end - anchor) % step
@@ -190,7 +192,7 @@ class _Progress:
             print("\r\x1b[K", end="", file=sys.stderr, flush=True)
 
 
-def _mended(runs: Sequence[Sequence[Any]]) -> list[str]:
+def _mended(runs: Sequence[Sequence[Any]], venue: str) -> list[str]:
     """By day: which bars the exchange has in two forms, and which of the two is in the file."""
 
     days: dict[str, dict[str, int]] = {}
@@ -200,13 +202,13 @@ def _mended(runs: Sequence[Sequence[Any]]) -> list[str]:
     if not days:
         return []
     lines = [
-        f"On {len(days):,} day{'' if len(days) == 1 else 's'} the exchange's month files and its "
-        "answers of today differ. Of each bar the one with more volume is in the file:"
+        f"On {len(days):,} day{'' if len(days) == 1 else 's'} {venue}'s archive and its API "
+        "differ. Of each bar the one with more volume is in the file:"
     ]
     for day, count in sorted(days.items())[:_PLACES]:
         parts = [
             f"{_bars(count[source])} from {words}"
-            for source, words in (("interface", "today's answers"), ("archive", "the month files"))
+            for source, words in (("interface", "the API"), ("archive", "the archive"))
             if count[source]
         ]
         lines.append(f"  {day}: {', '.join(parts)}")
@@ -227,8 +229,9 @@ def _doubtful(runs: Sequence[Sequence[Any]], direct: int, venue: str) -> list[st
         elif kind == "uncompared":
             hours += count
     lines = [
-        f"On {day} trades can be missing even so: {venue} itself has fewer there than "
-        f"its own hours say ({_bars(count)})."
+        f"Even so, trades can be missing on {day}: {_bars(count)} there "
+        f"{'lies' if count == 1 else 'lie'} in an hour for which {venue}'s own hourly bar "
+        "has more volume."
         for day, count in sorted(thin.items())[:_PLACES]
     ]
     if len(thin) > _PLACES:
@@ -287,7 +290,7 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
     doubtful = result.get("doubtful", ())
     if not lines and not any(kind == "thin" for _, _, _, kind in doubtful):
         lines.append("Nothing is missing.")
-    lines += _mended(result.get("mended", ()))
+    lines += _mended(result.get("mended", ()), venue)
     lines += _doubtful(doubtful, result.get("uncompared_bars", 0), venue)
     if runs := result.get("empty_runs"):
         lines.append(
@@ -404,7 +407,9 @@ def _why(error: Any, output: str) -> str:
 
 def _error(words: str, stays: str = "") -> None:
     words = words.rstrip(".")
-    stop = "" if words.endswith(("?", "!")) else "."
+    # A trailing full stop can become part of a copied link.
+    link = words.rpartition(" ")[2].startswith("https://")
+    stop = "" if link or words.endswith(("?", "!")) else "."
     _say(f"error: {words}{stop}{stays}", error=True)
 
 
@@ -412,7 +417,8 @@ def _list_markets(core: Any, text: str) -> int:
     venue, _, query = text.partition(":")
     venue = venue.upper()
     try:
-        found = core.markets(house(venue), query)
+        source = house(venue)
+        found = core.markets(source, query)
     except KeyboardInterrupt:
         print("stopped.", file=sys.stderr)
         return 1
@@ -431,7 +437,8 @@ def _list_markets(core: Any, text: str) -> int:
     if len(found) > _NAMES:
         print(f"and {len(found) - _NAMES:,} more; name more of it")
     if not found:
-        _say(f"{venue} has no market with {query} in its name", error=True)
+        title = source.describe().get("title", venue)
+        _say(f"{title} has no market with {query} in its name", error=True)
     return 0 if found else 1
 
 
@@ -444,7 +451,8 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     venue, market = _named(args.market)
     source = house(venue)
     facts = source.describe()
-    size = _size(args.size, facts["sizes"], venue)
+    title = facts.get("title", venue)
+    size = _size(args.size, facts["sizes"], title, source)
     start, end = _whole_bars(args.start, args.end, facts, size)
     if args.output is None:
         days = "-".join(
@@ -458,7 +466,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         if path is None:
             continue
         if not os.path.isdir(path.parent):
-            raise Refused(f"there is no folder {path.parent}")
+            raise Refused(f"there is no folder '{path.parent}'")
         if not os.access(path.parent, os.W_OK | os.X_OK):
             raise Refused(f"{path} can't be written: Permission denied")
     _refuse_file(args.output, True)
@@ -480,7 +488,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     except core.FetchError as error:
         progress.close()
         stays = _stays(output) if error.exit_code == 1 else ""
-        _error(_why(error, output), stays)
+        _error(source.explain(error.code, _why(error, output), market), stays)
         return int(error.exit_code)
     progress.close()
     problem = ""
@@ -519,10 +527,11 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         )
     else:
         print(
-            f"Price step {result['price_step']}, size step {result['size_step']}. For a backtest "
-            "of this file say so with --syminfo; --market-file writes that file for you."
+            f"Price step {result['price_step']}, size step {result['size_step']}. A backtest "
+            "of this file has to know both (--syminfo); with --market-file NAME.json this "
+            "command writes them down for it."
         )
-    _say(f"{venue}'s terms say what you may do with these prices: {result['terms']}")
+    _say(f"{title}'s terms say what you may do with these prices: {result['terms']}")
     print(f"sha256 {result['sha256']}")
     if problem:
         _say(problem, error=True)

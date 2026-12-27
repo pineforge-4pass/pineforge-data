@@ -47,8 +47,11 @@ command says that it isn't there.
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
-`-o FILE` names the price file, `--overwrite` lets it replace one that is there, `--json`
-prints the result for programs. You don't know a market's name? This lists all that fit:
+`-o FILE` names the price file. Without it the name is made of the market, the size and the
+days. It includes the exchange and keeps letters in any script. Times other than midnight
+in UTC are included too, as in `BINANCE-BTCUSDT-1m-2024-02-08T0100-2024-02-09.csv`.
+`--overwrite` lets the command replace a file that is there. `--json` prints the result
+for programs. You don't know a market's name? This lists all that fit:
 
 ```bash
 pineforge-fetch --markets BINANCE:pepe
@@ -94,7 +97,7 @@ pineforge-check btc.csv
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
 with the size step and both currencies. If you already have a `btc.csv`, use a new name
-for this example and put that name in `bars.json` below.
+for this example and put that name in `btc-bars.json` below.
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv --market-file btc.json
@@ -104,8 +107,8 @@ pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv --market-f
 through the [CSV provider](providers/csv.md):
 
 ```bash
-echo '{"path": "btc.csv"}' > bars.json
-pineforge-backtest --pine strategy.pine --provider csv --provider-config bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
+echo '{"path": "btc.csv"}' > btc-bars.json
+pineforge-backtest --pine strategy.pine --provider csv --provider-config btc-bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
 ```
 
 ## Binance
@@ -123,14 +126,16 @@ and whether you may pass them on.**
   folder loads what the public archive has.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h`, `1d`, `3d`
   and `1w`; for spot `1s` as well.
-- **Where they come from:** for bars up to a day, the command checks Binance's archive
-  against its published checksums, even for part of a month. For `1s` it uses daily files.
-  If a file isn't available, or for `3d` and `1w`, it asks Binance's public API directly.
+- **Where they come from:** bars up to a day come out of the month files in Binance's public
+  archive, also for a part of a month, and each file is held against its published checksum;
+  `1s` comes out of the day files. Where a file isn't there, and for `3d` and `1w`, the
+  command asks Binance's public API.
 - **Days on which the two differ.** On a few days, such as 28 October 2024, bars in the archive
-  are empty or cut off while the interface has their trades; now and then it is the other way
-  round. The command holds each month against the interface's hours. Where they don't fit it
-  asks for the bars and takes of each the one with more volume, and it names these days, so
-  that two people can see why their files differ. `--json` lists the stretches in `mended`.
+  are empty or cut off while the API has their trades; now and then it is the other way round.
+  The command holds each month against the API's hourly bars. Where the two don't add up to
+  the same, it asks the API for the bars as well, takes of each the one with more volume, and
+  names these days, so that two people can see why their files differ. `--json` lists the
+  stretches in `mended`.
 - **What could not be verified.** In `--json`, `doubtful` lists stretches by first and last
   opening in UTC milliseconds, count and kind. `thin` counts bars in hours still short by
   more than 1% of the volume Binance reports for that hour. `uncompared` counts hours

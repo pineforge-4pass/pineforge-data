@@ -271,10 +271,6 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
         subject = f"{_bars(count)} lie{'s' if count == 1 else ''}"
         if gap["a"] == result.get("stop_ms"):
             lines.append(f"{subject} after {venue}'s last bar of this market: {where}.")
-        elif why := result["market"].get("left_out"):
-            lines.append(
-                f"{_bars(count)} {'is' if count == 1 else 'are'} left out: {where}. {why}."
-            )
         else:
             lines.append(
                 f"{subject} before {venue}'s first bar of this market: {where}. "

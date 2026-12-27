@@ -244,6 +244,22 @@ class FetchBars(unittest.TestCase):
         self.assertIn(TAKEN + "6, on 2024-01-21.\n", out)
         self.assertIn("Missing in between: 0.", out)
 
+    def test_days_that_the_archive_doesnt_have_asked_for_by_themselves(self):
+        """The quarters of an hour of SOLUSDT.P end on 25 February in the archive's month of February 2022."""
+        for hours, count in ((0.25, 192), (1, 48)):
+            self.archive = Archive(hours, cut={480 + n * hours: None for n in range(count)})
+            code, out, err, text = self.command("BINANCE:MADEUPUSDT.P", SIZES[hours], "2024-01-21", "2024-01-23", name=f"{hours}.csv")
+            self.assertEqual((code, err, text), (0, "", self.whole(480, 528, hours)))
+            self.assertIn(TAKEN + f"{count}, on 2024-01-21, 2024-01-22.\n", out)
+
+    def test_days_of_which_the_api_has_none_either(self):
+        """Before a market began."""
+        self.archive = Archive(skip=range(480, 528))
+        code, out, err, text = self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-21", "2024-01-23")
+        self.assertEqual((code, text), (1, None))
+        self.assertIn("There are no 1h bars of BINANCE:MADEUPUSDT in these days.", err)
+        self.assertNotIn("Binance's API", out + err)
+
     def test_weeks_that_are_left_out_at_the_edge_of_a_month(self):
         """The archive's month files of weeks lack some altogether, often the last week or the first of a month."""
         self.archive = Archive(168, cut={4 * 168: None, 5 * 168: None})  # 29 January and 5 February
@@ -263,7 +279,8 @@ class FetchBars(unittest.TestCase):
     def test_days_in_which_no_week_begins(self):
         self.archive = Archive(168)
         code, out, err, text = self.command("BINANCE:MADEUPUSDT.P", "1w", "2024-01-31", "2024-02-02")
-        self.assertEqual((code, text, self.archive.questions()), (1, None, []))
+        self.assertEqual((code, text), (1, None))
+        self.assertNotIn("Binance's API", out + err)
         self.assertIn("There are no 1w bars of BINANCE:MADEUPUSDT.P in these days.", err)
 
     def test_a_bar_without_a_trade_in_both_stays_as_it_is(self):

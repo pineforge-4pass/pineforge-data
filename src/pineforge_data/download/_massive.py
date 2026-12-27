@@ -27,6 +27,31 @@ _LATE = 15 * 60_000
 # It takes cancelled and corrected trades out by the morning after the session. Behind a
 # weekend with a holiday that morning is days away, so a whole week can still change.
 _OPEN = 7 * DAY
+# A wall clock set to the wrong zone can be more than a day ahead.
+_RECENT = 2 * DAY
+
+
+def _server_time(value: object, now: int) -> int | None:
+    """Read a zoned RFC 3339 time. Use the wall clock only to reject distant dates."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    match = re.fullmatch(
+        r"(\d{4})-(\d\d)-(\d\d)[Tt]([01]\d|2[0-3]):([0-5]\d):([0-5]\d)"
+        r"(?:\.(\d+))?(?:[Zz]|([+-])([01]\d|2[0-3]):([0-5]\d))", value, re.ASCII,
+    )
+    if not match:
+        return None
+    year, month, day, hour, minute, second, fraction, sign, zh, zm = match.groups("0")
+    offset = (int(zh) * 60 + int(zm)) * 60_000 * (-1 if sign == "-" else 1)
+    within_day = ((int(hour) * 60 + int(minute)) * 60 + int(second)) * 1000
+    within_day += int((fraction + "000")[:3])
+    # Match the stated date in its own zone, independent of the machine's zone.
+    today = (now + offset) // DAY
+    for date in range(today - 2, today + 3):
+        if time.gmtime(date * 86400)[:3] == (int(year), int(month), int(day)):
+            stamp = date * DAY + within_day - offset
+            return stamp if abs(stamp - now) <= _RECENT else None
+    return None
 
 
 def _step(kind: str, symbol: str, timeframe: str) -> int:
@@ -87,13 +112,39 @@ class Massive:
 
     def __init__(self, request: Request) -> None:
         self._request = request
+        self._tried_clock = False
+        self._offset_ns: int | None = None
 
-    async def _pages(self, url: str) -> AsyncIterator[tuple[str, dict[str, object], int | None]]:
+    async def _clock(self, sent: int, now: int, stop: int) -> int | None:
+        if not self._tried_clock and stop > now - _RECENT:
+            self._tried_clock = True
+            try:
+                reply, _ = await get(self._request, _ROOT + "/v1/marketstatus/now", _PER_MINUTE)
+            except Refusal as error:
+                if error.code == "rate_limit":
+                    self._tried_clock = False
+                    raise
+                return None
+            if isinstance(reply, dict):
+                stamp = _server_time(reply.get("serverTime"), now)
+                if stamp is not None:
+                    self._offset_ns = stamp * 1_000_000 - time.monotonic_ns()
+        # Backdate even the first reading to the send time of the price request.
+        if self._offset_ns is None:
+            return None
+        return (sent + self._offset_ns) // 1_000_000
+
+    async def _pages(
+        self, url: str, *, now: int = 0, stop: int = 0,
+    ) -> AsyncIterator[tuple[str, dict[str, object], int | None]]:
         seen: set[str] = set()
         while True:
+            sent = time.monotonic_ns()
             reply, source_time = await get(self._request, url, _PER_MINUTE, decimal=True)
             if not isinstance(reply, dict):
                 raise Refusal("bad_response")
+            if stop and source_time is None:
+                source_time = await self._clock(sent, now, stop)
             yield url, reply, source_time
             if "next_url" not in reply:
                 return
@@ -151,6 +202,8 @@ class Massive:
         for start, stop in _months(from_ms, to_ms, step, timeframe):
             count += 1
             questions += (stop - start + _WINDOW - 1) // _WINDOW
+        if to_ms > time.time_ns() // 1_000_000 - _RECENT:
+            questions += 1
         maximum = (to_ms - from_ms) // step
         return {
             "first_day": None, "months": count, "questions": questions,
@@ -167,9 +220,10 @@ class Massive:
         if next(_months(from_ms, to_ms, step, timeframe))[1] != to_ms:
             raise Refusal("invalid_request")
         now = time.time_ns() // 1_000_000
-        end = min(to_ms, now // step * step)
+        end = to_ms
+        local_end = now // step * step
         calendar = timeframe in CALENDAR
-        if end <= from_ms or (calendar and end < to_ms):
+        if local_end + _RECENT <= from_ms or (calendar and local_end < to_ms):
             raise Refusal("invalid_request")
         span = {3_600_000: "1/hour", DAY: "1/day"}.get(step, f"{step // 60_000}/minute")
         adjusted = kind == "stock"
@@ -186,13 +240,19 @@ class Massive:
         # original rows until the final boundary is known, even for empty pages.
         rows: list[_Bar] = []
         settled = end
-        uncertain = False
-        for start in range(from_ms, end, _WINDOW):
-            if start >= end:
-                break
+        uncertain: int | None = None
+        start = from_ms
+        while start < end:
             stop = min(start + _WINDOW, end)
+            # Ask only to the apparent present. If the machine is slow, the
+            # source can prove a further stretch; read it before claiming it.
+            if start < local_end:
+                stop = min(stop, local_end)
+            elif start == from_ms:
+                # Even the first bar may look future-dated on a slow machine.
+                stop = min(stop, local_end + _RECENT)
             url = f"{base}/{start}/{stop - 1}?{query}"
-            async for page_url, reply, source_time in self._pages(url):
+            async for page_url, reply, source_time in self._pages(url, now=now, stop=stop):
                 try:
                     page = bars(reply, symbol, adjusted)
                 except ValueError:
@@ -204,10 +264,17 @@ class Massive:
                 if clock - _OPEN < stop:
                     # Corrections can still come, so the caller reads these again.
                     settled = min(settled, boundary(clock - _OPEN))
-                if source_time is not None and source_time - _LATE < stop:
+                if source_time is None:
+                    if stop >= local_end:
+                        end = min(end, local_end)
+                elif source_time - _LATE < stop or stop == local_end:
                     end = min(end, boundary(source_time - _LATE))
-                if (source_time is None or reply["status"] == "DELAYED") and stop > now - DAY:
-                    uncertain = True
+                if source_time is None or reply["status"] == "DELAYED":
+                    proven = now - DAY
+                    if source_time is not None:
+                        proven = max(proven, source_time - 3_600_000)
+                    if stop > proven:
+                        uncertain = proven if uncertain is None else min(uncertain, proven)
                 page_start = int(page_url.partition("?")[0].rsplit("/", 2)[1])
                 for bar in page:
                     if bar[0] % step or not page_start - step <= bar[0] <= stop:
@@ -217,10 +284,10 @@ class Massive:
                     if rows and bar[0] <= rows[-1][0]:
                         raise Refusal("quality")
                     rows.append(bar)
-        if uncertain:
-            # Only an actual later opening proves the preceding bars are over.
-            # A quiet tail, even on a separate page, proves nothing by itself.
-            witness = max(now - DAY, rows[-1][0] - _LATE if rows else from_ms)
+            start = stop
+        if uncertain is not None:
+            # A later trade can prove more even if the final page is quiet.
+            witness = max(uncertain, rows[-1][0] - _LATE if rows else from_ms)
             end = min(end, boundary(witness))
         if end <= from_ms:
             raise Refusal("delayed")

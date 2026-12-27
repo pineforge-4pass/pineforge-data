@@ -95,6 +95,7 @@ few days that close at 13:00 the regular day still has the bars from 13:00 to 16
 
 ## Your key
 
+If you write your own `request`, let it ask `https://api.massive.com/v1/marketstatus/now` for the time as well.
 Your key lies in your own `request` function, in memory, and nowhere else. The reader never sees it. So it can't print
 it, keep it in a file or put it into an error.
 
@@ -181,7 +182,8 @@ part of it. Ask for whole weeks from Monday to Monday, or a whole month from the
 the next. A week belongs to the month of its opening Monday. A minute without a trade has no bar, and none is made up.
 
 `await source.reckon(kind, symbol, timeframe, from_ms, to_ms)` estimates the number of questions and how long they take
-at five a minute. An answer in several pages takes extra questions. Let all your downloads wait in one queue.
+at five a minute. For recent prices it counts one possible question for the time. Extra pages and a computer clock
+that runs slow can add questions. Let all your downloads wait in one queue.
 
 ## The same file, every day
 
@@ -307,9 +309,11 @@ What the program takes care of, for one that you write yourself:
   split the file then begins there.
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
-  long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen, and the prices
-  of some plans come with a delay. Then a bar counts once a later one has begun at least a quarter of an hour after its
-  end, or once a day has passed by your computer's clock, which has to be right.
+  long. The `Date` header tells the time at Massive. When a browser hides it, the reader asks Massive for the time
+  once for recent prices. It takes off the time spent waiting for both answers. The same clock tells the reader which
+  bars are a week old. For prices marked `DELAYED`, the reader allows a full hour after a bar ends. A later trade
+  can prove it sooner: its bar must have begun at least a quarter of an hour after that end. Without either clock
+  from Massive, the reader waits for such a trade or for a whole day to pass by your computer's clock.
 
 ## Is something missing?
 

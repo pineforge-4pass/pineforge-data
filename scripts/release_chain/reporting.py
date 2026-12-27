@@ -79,6 +79,8 @@ NO_TARGET_INPUTS = {
     "publisher-cancelled-before-execution": {"publication_run", "publication_attempt", "source"},
 }
 
+NO_EVENT = "runs-without-an-event"
+
 
 def current_run(repo: str) -> dict[str, Any]:
     run_id, attempt = int(os.environ["GITHUB_RUN_ID"]), int(os.environ["GITHUB_RUN_ATTEMPT"])
@@ -873,6 +875,27 @@ def collect(directory: Path, *, failed: bool) -> dict[str, Any]:
     return report
 
 
+def released_since(repo: str, issues: list[Any], run_url: str) -> None:
+    """A release closes the standing incident if the failed run named there began before it."""
+    run = re.compile(rf"https://github\.com/{re.escape(repo)}/actions/runs/(\d+)")
+    for issue in issues:
+        body = issue.get("body") or ""
+        failed = run.search(body)
+        if (
+            incident_marker(NO_EVENT) in body
+            and issue.get("state") == "open"
+            and failed
+            and int(failed[1]) < int(os.environ["GITHUB_RUN_ID"])
+        ):
+            where = f"issues/{issue['number']}"
+            api(repo, f"{where}/comments", "POST", {"body": f"Released since: {run_url}"})
+            api(repo, where, "PATCH", {"state": "closed"})
+
+
+def incident_marker(identity: str) -> str:
+    return f"<!-- release-chain-data:{identity} -->"
+
+
 def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
     if report["state"] not in {"failed", "verified", "superseded"}:
         return
@@ -884,9 +907,9 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
     title = f"Data release {report['state']}: {identity}"
     if report["state"] == "failed" and not report["event_id"]:
         # No release event names these runs, so they share one standing incident.
-        identity = "runs-without-an-event"
+        identity = NO_EVENT
         title = "Data release failed: runs without a release event"
-    marker = f"<!-- release-chain-data:{identity} -->"
+    marker = incident_marker(identity)
     signature = sha256(
         json_bytes(
             {
@@ -907,6 +930,8 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
         f"{marker}\n{state_marker}\n"
     )
     issues = inventory(repo, "issues?state=all&sort=updated&direction=desc")
+    if report["state"] == "verified":
+        released_since(repo, issues, run_url)
     matches = [issue for issue in issues if marker in (issue.get("body") or "")]
     require(len(matches) <= 1, "ambiguous release incident")
     if report["state"] == "superseded" and not matches:
@@ -925,7 +950,12 @@ def incident(repo: str, report: dict[str, Any], owner: str, stage: str) -> None:
             )
         ]
     issue = matches[0]
-    if state_marker not in (issue.get("body") or ""):
+    # The standing incident speaks when it opens, not at every failing stage behind that.
+    speaks = (
+        issue.get("state") == "closed" if identity == NO_EVENT
+        else state_marker not in (issue.get("body") or "")
+    )
+    if speaks:
         api(repo, f"issues/{issue['number']}/comments", "POST", {"body": text})
     api(
         repo,

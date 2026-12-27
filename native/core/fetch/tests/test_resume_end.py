@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from pineforge_data.cli import fetch as command
 from pineforge_data.fetch import house
 
 MINUTE = 60_000
@@ -31,9 +32,121 @@ def origin(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
-    "first", "last", "twice", "published", "ended", "named", "quiet", "rollback", "unverified",
+    "resume", "json", "callback", "edited", "short", "lost", "damaged", "published-edit",
+    "behind", "behind-edited",
 ])
-def test_resume_end(monkeypatch, tmp_path, origin, case):
+def test_resume_words(monkeypatch, tmp_path, capsys, origin, case, coinbase_opening):
+    core, loopback = origin
+    adapter = house("COINBASE")
+    source = adapter.source
+    monkeypatch.setattr(source, "HOSTS", ["localhost"])
+    monkeypatch.setattr(source, "_PRODUCTS", "https://localhost/products")
+    monkeypatch.setattr(source, "PER_MINUTE", 6000)
+    monkeypatch.setattr(command, "_compiled", lambda: core)
+    monkeypatch.setattr(command, "house", lambda name: adapter)
+    monkeypatch.chdir(tmp_path)
+    now = OLD
+    monkeypatch.setattr(loopback.Origin, "date_time_string",
+                        lambda self: formatdate(now // 1000 + 35, usegmt=True))
+    product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
+                   quote_increment="0.01", base_increment="0.001")
+    start = OLD - 3 * MINUTE
+    opening = coinbase_opening(start)
+    replies = {"/products": (200, [product]), **opening}
+    # The saved page ends with an empty minute. Its cursor isn't the last bar.
+    for a, b in [(start, OLD), (OLD - MINUTE, OLD), (OLD, LATER), (start, LATER)]:
+        url = urlsplit(source._url("MIST-USD", MINUTE, a, b))
+        rows = [[t // 1000, 1, 5, 2, 4, 1] for t in range(a, b, MINUTE) if t != OLD - MINUTE]
+        replies[url.path + "?" + url.query] = (200, rows)
+    path = Path("mist.csv")
+    part, note = Path("mist.csv.fetching"), Path("mist.csv.fetching.json")
+    req = dict(market="COINBASE:MISTUSD", size="1m", start_ms=start, end_ms=None, output=str(path))
+    args = [req["market"], "1m", "2025-01-31T23:57Z", "-o", str(path)]
+
+    def cut(update):
+        assert update["next_ms"] == OLD
+        raise KeyboardInterrupt
+
+    with loopback.server(replies) as calls:
+        with pytest.raises(KeyboardInterrupt):
+            core.fetch(req, adapter, cut)
+        now = LATER
+        calls.clear()
+        if case.startswith("behind"):
+            now = OLD - 2 * MINUTE
+            if case == "behind-edited":
+                part.write_bytes(b"x" + part.read_bytes()[1:])
+            saved = part.read_bytes(), note.read_bytes()
+            assert command.main(args) == 2
+            said = capsys.readouterr()
+            assert not said.out and calls == ["/products", *opening]
+            assert (part.read_bytes(), note.read_bytes()) == saved and not path.exists()
+            if case == "behind-edited":
+                assert "was changed since. Move " in said.err and "clock" not in said.err
+                return
+            assert said.err == (
+                "error: Coinbase's clock says 2025-01-31 23:58 (UTC), and what is here already "
+                "goes up to 2025-02-01 00:00. Start the same command again in some minutes; "
+                "what has come stays.\n"
+            )
+            now = LATER
+            assert command.main(args) == 0
+            assert command.main([*args[:-1], "fresh.csv"]) == 0
+            assert path.read_bytes() == Path("fresh.csv").read_bytes()
+            return
+        if case in ("resume", "json", "callback"):
+            if case == "callback":
+                updates = []
+                core.fetch(req, adapter, updates.append)
+                assert len(updates) == 1 and updates[0]["next_ms"] == LATER
+            else:
+                assert command.main(args + (["--json"] if case == "json" else [])) == 0
+                said = capsys.readouterr()
+                if case == "json":
+                    assert json.loads(said.out)["bars"] == 12 and "Going on" not in said.err
+                else:
+                    assert said.err.splitlines()[0] == (
+                        "2 bars are here already, up to 2025-01-31 23:58 (UTC). "
+                        "Going on from there."
+                    )
+                    assert said.err.count("Going on") == 1
+            assert command.main([*args[:-1], "fresh.csv"]) == 0
+            assert "Going on" not in capsys.readouterr().err
+            assert path.read_bytes() == Path("fresh.csv").read_bytes()
+            return
+        reason = "This download can't safely go on."
+        if case == "lost":
+            note.rename("lost.json")
+            reason = f"The note {note} for the half file {part} is missing."
+        elif case == "damaged":
+            note.write_bytes(b"{")
+        elif case == "published-edit":
+            envelope = json.loads(note.read_bytes())
+            record = envelope["fetch_v1"]
+            record["publishing"] = True
+            data = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+            envelope["sha256"] = sha256(data).hexdigest()
+            note.write_text(json.dumps(envelope))
+            part.rename(path)
+            path.write_bytes(b"x" + path.read_bytes()[1:])
+        else:
+            data = part.read_bytes()
+            part.write_bytes(data[:-1] if case == "short" else b"x" + data[1:])
+            reason = "The half file mist.csv.fetching was changed since."
+        saved = {p: p.read_bytes() for p in tmp_path.iterdir()}
+        assert command.main(args) == 2
+        assert capsys.readouterr().err == (
+            f"error: {reason} Move {part} and {note} away, then start again.\n"
+        )
+        assert calls == (["/products"] if case == "damaged" else ["/products", *opening])
+        assert {p: p.read_bytes() for p in tmp_path.iterdir()} == saved
+
+
+@pytest.mark.parametrize("case", [
+    "first", "last", "twice", "published", "ended", "named", "quiet", "rollback", "unverified",
+    "behind-partial", "behind-plan",
+])
+def test_resume_end(monkeypatch, tmp_path, origin, case, coinbase_opening):
     core, loopback = origin
     adapter = house("COINBASE")
     source = adapter.source
@@ -48,7 +161,8 @@ def test_resume_end(monkeypatch, tmp_path, origin, case):
     monkeypatch.setattr(loopback.Origin, "date_time_string", clock)
     product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
                    quote_increment="0.01", base_increment="0.001")
-    replies = {"/products": (200, [product])}
+    opening = coinbase_opening(START)
+    replies = {"/products": (200, [product]), **opening}
     retired = OLD - MINUTE
     if case == "ended":
         listing = adapter.read_markets
@@ -75,7 +189,9 @@ def test_resume_end(monkeypatch, tmp_path, origin, case):
             replies[url.path + "?" + url.query] = (200, rows)
 
     def cut(update):
-        if case == "first" or update["next_ms"] == (retired if case == "ended" else OLD):
+        if case in ("first", "behind-partial", "behind-plan") or update["next_ms"] == (
+            retired if case == "ended" else OLD
+        ):
             raise KeyboardInterrupt
 
     with loopback.server(replies) as calls:
@@ -86,7 +202,21 @@ def test_resume_end(monkeypatch, tmp_path, origin, case):
         envelope = json.loads(original[1])
         record = envelope["fetch_v1"]
         assert record["checkpoint"]["end_ms"] == OLD
-        assert record["checkpoint"]["plan_complete"] == (case != "first")
+        assert record["checkpoint"]["plan_complete"] == (case not in (
+            "first", "behind-partial", "behind-plan"
+        ))
+        if case.startswith("behind-"):
+            calls.clear()
+            now = OLD - (4 if case == "behind-partial" else 1) * MINUTE
+            with pytest.raises(core.FetchError) as refusal:
+                core.fetch(req, adapter)
+            assert refusal.value.exit_code == 2
+            expected = ("23:56 (UTC), and what is here already goes up to 23:58."
+                        if case == "behind-partial" else
+                        "23:59 (UTC), and the saved end is 2025-02-01 00:00.")
+            assert expected in str(refusal.value) and "Move " not in str(refusal.value)
+            assert calls == ["/products", *opening]
+            assert (part.read_bytes(), note.read_bytes()) == original
         # A clock correction moves the settled minute back, but the saved close has passed.
         now = OLD - 10_000 if case == "rollback" else LATER
         if case == "twice":
@@ -99,7 +229,15 @@ def test_resume_end(monkeypatch, tmp_path, origin, case):
                     core.fetch(req, adapter)
             assert (part.read_bytes(), note.read_bytes()) == original
         calls.clear()
+
+        def progress(update):
+            assert update["next_ms"] > START
+
+        def unexpected_resume(*args):
+            pytest.fail("No continuation for an unverified or published download")
+
         if case in ("published", "unverified"):
+            progress.resumed = unexpected_resume
             if case == "published":
                 record["publishing"] = True
             else:
@@ -110,16 +248,16 @@ def test_resume_end(monkeypatch, tmp_path, origin, case):
             if case == "unverified":
                 saved = note.read_bytes()
                 with pytest.raises(core.FetchError, match="can't safely go on"):
-                    core.fetch(req, adapter)
-                assert calls == ["/products"] and not path.exists()
+                    core.fetch(req, adapter, progress)
+                assert calls == ["/products", *opening] and not path.exists()
                 assert (part.read_bytes(), note.read_bytes()) == (original[0], saved)
                 return
             part.rename(path)
             before = path.stat()
-        result = core.fetch(req, adapter)
+        result = core.fetch(req, adapter, progress)
         assert not part.exists() and not note.exists()
         if case in ("published", "rollback"):
-            assert calls == ["/products"] and path.read_bytes() == original[0]
+            assert calls == ["/products", *opening] and path.read_bytes() == original[0]
             if case == "published":
                 after = path.stat()
                 assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)

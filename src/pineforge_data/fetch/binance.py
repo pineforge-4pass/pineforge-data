@@ -16,7 +16,8 @@ from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_aft
 
 NAME = "BINANCE"
 TITLE = "Binance"
-SIZE_LABELS = {"1s": "1s (spot only)"}
+SPOT_ONLY = {"1s"}
+SIZE_LABELS = {size: f"{size} (spot only)" for size in SPOT_ONLY}
 _GUIDE = "https://github.com/pineforge-4pass/pineforge-data/blob/main/docs/fetch.md#binance"
 TERMS = "https://www.binance.com/en/terms"
 QUIET = False
@@ -49,7 +50,18 @@ CONCURRENCY = 4
 
 def explain(code: str, words: str, market: str) -> str:
     """Add Binance-specific guidance to native errors, leaving listing faults intact."""
-    if code == "market" and market.endswith(".P") and words.startswith("unknown market '"):
+    if code == "market" and words.startswith("unknown market '"):
+        message, separator, names = words.partition(". Similar names: ")
+        suggestions = names.split(", ")
+        typed = market.upper()
+        stem = typed.removesuffix(".P")
+        if not typed.endswith(".P") or any(
+            stem in name.partition(" ")[0].upper().removesuffix(".P") for name in suggestions
+        ):
+            return message + separator + ", ".join(
+                f"{NAME}:{name}" if name.endswith((" (spot)", " (perpetual)")) else name
+                for name in suggestions
+            )
         return (
             f"{words.rstrip('.')}. Is it a perpetual that isn't traded any more? "
             f"Those don't stand in Binance's list. How to load them: {_GUIDE}"
@@ -172,7 +184,7 @@ def sizes_for(market: Market) -> list[str]:
         or market.ticker != (market.symbol if spot else market.symbol + ".P")
     ):
         raise FetchError("market", "Expected a Binance spot pair or USD-M perpetual.")
-    return [s for s in SIZES if spot or s != "1s"]
+    return [s for s in SIZES if spot or s not in SPOT_ONLY]
 
 
 def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:
@@ -192,6 +204,7 @@ def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:
 
 def oldest(
     market: Market, size: str, replies: list[tuple[dict[str, Any], dict[str, str], bytes]],
+    start: int = 0, end: int | None = None, exchange_ms: int | None = None,
 ) -> int | dict[str, Any]:
     """Archives can contain an earlier instrument with the same symbol."""
     if size not in sizes_for(market):

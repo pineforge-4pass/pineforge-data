@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from . import names, times
+from ._native import implementation
 from .names import PRICES, SEPARATORS, SPACE, Layout, cell, split_cells
 from .times import DAY, END, Dates, DayMark, Evidence, FileClock, Openings, TimeColumn
 
@@ -1338,4 +1339,19 @@ def read_into(
     The listener receives each bar after adjustment to its opening, and a flag
     indicating whether the timestamp represents a trading date.
     """
+    read = implementation("read_into", _read_into)
+    return read(check, file, facts=facts, told=told, bar=bar, above=above, hear=hear)
+
+
+def _read_into(
+    check: Observer,
+    file: File,
+    *,
+    facts: Facts | None = None,
+    told: Mapping[str, object] | None = None,
+    bar: str | None = None,
+    above: int = 0,
+    hear: Callable[[Row, bool], None] | None = None,
+) -> Reading:
+    """Read directly with the Python reader, including when called from the core."""
     return _Reader(check, facts, told or {}, above, hear, bar).run(file)

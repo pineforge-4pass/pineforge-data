@@ -13,6 +13,7 @@ from pineforge_data.page import Refusal, provider
 MINUTE = 60_000
 QUARTER = 15 * MINUTE  # late trades still change a bar for this long
 DAY = 1440 * MINUTE
+WEEK = 7 * DAY
 JAN = 1735689600000
 MONDAY = JAN + 5 * DAY
 
@@ -52,7 +53,7 @@ def test_source_clock_closes_the_bar(monkeypatch, kind, symbol, frame, start, st
         assert error.value.code == "delayed"
     data, facts = read(end + QUARTER)
     assert facts["covered_through_ms"] == end
-    assert facts["settled_through_ms"] == start + (end + QUARTER - DAY - start) // step * step
+    assert facts["settled_through_ms"] == start + (end + QUARTER - WEEK - start) // step * step
     assert data.splitlines()[1:] == ([f"{start},7,13,6,8,21".encode()] if traded else [])
     assert facts["gaps"] == ([] if traded else [[start, end]])
 
@@ -76,7 +77,7 @@ def test_earlier_clock_on_either_page_cuts_rows_and_gaps(monkeypatch, early_page
     assert request.await_count == 2
     assert facts["gaps"] == [[MONDAY + MINUTE, MONDAY + 2 * MINUTE]]
     assert facts["covered_through_ms"] == MONDAY + 2 * MINUTE
-    assert facts["settled_through_ms"] == MONDAY + 2 * MINUTE + QUARTER - DAY
+    assert facts["settled_through_ms"] == MONDAY + 2 * MINUTE + QUARTER - WEEK
 
 
 @pytest.mark.parametrize("age", [DAY - 1, DAY])
@@ -91,8 +92,8 @@ def test_delayed_last_bar_ages_by_the_caller_clock(monkeypatch, age):
         expected.append(f"{end - MINUTE},7,13,6,8,21".encode())
     assert data.splitlines()[1:] == expected
     assert facts["covered_through_ms"] == (end if age == DAY else end - MINUTE)
-    # The source's own clock lacks 90 seconds of the day.
-    assert facts["settled_through_ms"] == end - 2 * MINUTE
+    # The source's own clock stands 90 seconds before a day behind the end.
+    assert facts["settled_through_ms"] == end + DAY - 2 * MINUTE - WEEK
     assert facts["rows"] == len(expected)
     assert facts["gaps"] == [[MONDAY + MINUTE, end - MINUTE]]
 
@@ -109,7 +110,7 @@ def test_no_source_clock_keeps_a_quarter_behind_the_last_opening(monkeypatch, he
     assert data.splitlines()[1:] == [f"{MONDAY},7,13,6,8,21".encode()]
     assert facts["gaps"] == [[MONDAY + MINUTE, end - MINUTE - QUARTER]]
     assert facts["covered_through_ms"] == end - MINUTE - QUARTER
-    assert facts["settled_through_ms"] == end - DAY
+    assert facts["settled_through_ms"] == end - WEEK
 
 
 def test_no_date_and_no_completed_period(monkeypatch):

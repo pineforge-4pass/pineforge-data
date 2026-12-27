@@ -24,6 +24,9 @@ _WINDOW = 28 * DAY
 # Massive adds late trades to a share's minute for a quarter of an hour after its end.
 # It names no such time for coins, so their bars wait just as long.
 _LATE = 15 * 60_000
+# It takes cancelled and corrected trades out by the morning after the session. Behind a
+# weekend with a holiday that morning is days away, so a whole week can still change.
+_OPEN = 7 * DAY
 
 
 def _step(kind: str, symbol: str, timeframe: str) -> int:
@@ -198,9 +201,9 @@ class Massive:
                 if type(queries) is not int or (queries >= _LIMIT and "next_url" not in reply):
                     raise Refusal("bad_response")
                 clock = now if source_time is None else source_time
-                if clock - DAY < stop:
-                    # Corrections come until the day's end, so the caller reads these again.
-                    settled = min(settled, boundary(clock - DAY))
+                if clock - _OPEN < stop:
+                    # Corrections can still come, so the caller reads these again.
+                    settled = min(settled, boundary(clock - _OPEN))
                 if source_time is not None and source_time - _LATE < stop:
                     end = min(end, boundary(source_time - _LATE))
                 if (source_time is None or reply["status"] == "DELAYED") and stop > now - DAY:

@@ -66,7 +66,7 @@ class Month:
     ) -> tuple[bytes, dict[str, object]]:
         """End the month at ``stop``. Bars from ``settled`` on can still change.
 
-        ``settled`` may lie before the month: on its first day, nothing in it has settled.
+        ``settled`` may lie before the month: in its first week, nothing in it has settled.
         """
         self._gap(stop)
         coverage = _coverage(

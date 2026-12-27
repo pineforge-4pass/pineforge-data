@@ -29,6 +29,10 @@ _CALLED = {
     "ticksize": "mintick", "price_step": "mintick", "lot_size": "mincontract",
     "size_step": "mincontract", "step_size": "mincontract",
 }
+_HOW = (
+    "https://pineforge-4pass.github.io/pineforge-data/backtesting/"
+    "#what-the-run-knows-of-your-market"
+)
 # What a run counts with if nobody names the price step.
 DEFAULT_PRICE_STEP = 0.01
 # One for one is right between these, but for a small part of a percent.
@@ -84,18 +88,32 @@ def market_record(
     return {**whole, "syminfo": {name: value for name, value in facts.items() if value is not None}}
 
 
-def read_market_file(path: Path) -> dict[str, JsonValue]:
-    """A market file as the image takes it. Its facts are checked by the run, not here."""
+def read_json_file(option: str, path: Path, holds: str = "options") -> dict[str, JsonValue]:
+    """The JSON object in a file that an option names. Each fault names the option and the file."""
 
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as exc:
-        raise ValueError(f"--syminfo {path}: {exc.strerror or exc}") from None
+        if str(path).lstrip().startswith("{"):
+            raise ValueError(  # without a word of what was typed: it can hold a key
+                f"{option} takes the name of a file. Write what stands between the quotes into "
+                f"one, such as options.json, and say {option} options.json"
+            ) from None
+        raise ValueError(f"{option} {path}: {exc.strerror or exc}") from None
     except (ValueError, RecursionError) as exc:
-        raise ValueError(f"--syminfo {path} isn't a JSON file: {exc}") from None
-    if not isinstance(value, dict) or not isinstance(value.get("syminfo", {}), dict):
-        raise ValueError(f"--syminfo {path}: expected an object with market facts")
+        raise ValueError(f"{option} {path} isn't a JSON file: {exc}") from None
+    if not isinstance(value, dict):
+        raise ValueError(f"{option} {path}: expected an object with {holds}")
     return cast(dict[str, JsonValue], value)
+
+
+def read_market_file(path: Path) -> dict[str, JsonValue]:
+    """A market file as the image takes it. Its facts are checked by the run, not here."""
+
+    value = read_json_file("--syminfo", path, "market facts")
+    if not isinstance(value.get("syminfo", {}), dict):
+        raise ValueError(f"--syminfo {path}: expected an object with market facts")
+    return value
 
 
 def misread_facts(facts: Mapping[str, JsonValue]) -> list[str]:
@@ -165,7 +183,7 @@ def step_warning(record: Mapping[str, JsonValue], bars: Sequence[Bar], symbol: s
             )
         return (
             f"{words}. Your exchange or broker names it: 0.01 for most US shares, 0.00001 for most "
-            "currency pairs. Write it as mintick into a file for --syminfo"
+            f"currency pairs. How to say it with --syminfo: {_HOW}"
         )
     if beside:
         return (
@@ -181,8 +199,9 @@ def currency_warning(record: Mapping[str, JsonValue], script: str) -> str | None
 
     facts = cast(Mapping[str, JsonValue], record["syminfo"])
     market = facts.get("currency")
-    # strategy() takes a constant alone here, so its text says it. A comment doesn't.
-    said = re.search(r"\bcurrency\s*=\s*currency\.([A-Z]{3,})\b", re.sub(r"//.*", "", script))
+    # strategy() takes a constant alone here, so its text says it. A comment or a string doesn't.
+    code = re.sub(r"""("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|//.*""", " ", script)
+    said = re.search(r"\bcurrency\s*=\s*currency\.([A-Z]{3,})\b", code)
     if said is None or not isinstance(market, str) or facts.get("currency_rates"):
         return None
     if said[1] in ("NONE", market) or {said[1], market} <= _DOLLARS:
@@ -215,6 +234,18 @@ def run_warnings(report: Mapping[str, object]) -> list[str]:
         if code == "symbol_facts_by_default" and _named(args.get("facts")):
             taken = _named(args["facts"])
             words = f"nobody named these facts of the market, so the run took {taken}"
+            unnamed = cast(dict[str, object], args["facts"]).keys()
+            if "session" in unnamed:
+                where = "UTC" if "timezone" in unnamed else "in the market's time zone"
+                words += (
+                    f". Its days, weeks and months are cut at midnight {where} then, which is "
+                    "wrong for a share and for a currency pair"
+                )
+            elif "timezone" in unnamed:
+                words += (
+                    ". The trading hours are read as UTC then, so days, weeks and months can begin "
+                    "at a wrong hour"
+                )
         elif code == "quantity_step_missing":
             words = "the smallest order size isn't known, so sizes keep six digits"
         elif code == "request_ended_next_day" and "days" in args and "first_day" in args:

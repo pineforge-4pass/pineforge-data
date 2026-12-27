@@ -479,7 +479,9 @@ fn run<'py>(
                     "The note {output}.fetching.json for the half file {output}.fetching is missing."
                 ),
                 CHANGED_ORIGINAL => format!("{output} has changed since the last start was stopped."),
-                LOST_ORIGINAL => format!("{output} is gone since the last start was stopped."),
+                LOST_ORIGINAL => format!(
+                    "{output} was there when the last start was stopped, and now it is gone."
+                ),
                 _ => "This download can't safely go on.".into(),
             };
             return option(&format!(

@@ -736,7 +736,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
             _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
                  f"of {size} now, {span} (UTC, the last bar's beginning).")
             if start < result["first_ms"] and not logged:
-                details.append("If the market is older than this file, load it anew with "
+                details.append("If the market is older than this file, load the file anew with "
                                "--overwrite: --append adds only at its end.")
             if changed := result["changed"]:
                 if changed == 1:

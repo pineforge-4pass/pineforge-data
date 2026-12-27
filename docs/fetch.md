@@ -137,8 +137,8 @@ schtasks /Create /SC DAILY /ST 08:17 /TN btc-prices /TR "cmd /c C:\prices\.venv\
 
 Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
 once. The computer has to be running at that time, and on Windows such a task starts only while
-you are logged in and the computer isn't on battery. What it missed comes with the next run.
-What the command said stands in `fetch.log`.
+you are logged in and the computer isn't running on battery. What it missed comes with the next
+run. What the command said stands in `fetch.log`.
 
 Binance puts each month into its archive afterwards, and on a few days a year the archive
 [differs](#binance) from what Binance had answered before. A whole download compares the two;

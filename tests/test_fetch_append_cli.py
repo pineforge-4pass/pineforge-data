@@ -131,7 +131,7 @@ def test_summary(core, capsys, monkeypatch, terminal):
     assert "2,880 bars of 1m" in text
     assert "from 2021-01-01 00:00 to 2021-01-02 23:59" in text
     # The first day asked for may lie before the market's own. A log says that every day.
-    assert ("If the market is older than this file, load it anew with --overwrite: "
+    assert ("If the market is older than this file, load the file anew with --overwrite: "
             "--append adds only at its end." in text) == terminal
     assert ("--overwrite" in text) == terminal
     assert "Price step" not in text and "example.org" not in text

@@ -426,6 +426,14 @@ fn run<'py>(
     if let Some(sizes) = listing["sizes"].as_array().filter(|v| !v.iter().any(|k| k == size)) {
         return Err(unavailable(sizes.iter().filter_map(|k| k.as_str().map(String::from)).collect()));
     }
+    // Notes describe this request. A previous run may have used an older
+    // adapter that applied a restriction to every bar size.
+    let notes = if house.hasattr("notes")? {
+        let notes = house.call_method1("notes", (size,))?;
+        json!(notes.cast::<PyList>()?.extract::<Vec<String>>()?)
+    } else {
+        facts["notes"].clone()
+    };
     let identity = json!({"request":req, "id":listing["id"], "kind":listing["kind"],
                           "step":step, "anchor":anchor}).to_string();
     let pending = Store::prepare(Path::new(output), &identity, overwrite).map_err(io)?;
@@ -478,7 +486,7 @@ fn run<'py>(
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
             "doubtful":[], "uncompared_bars":0,
             "first_ms":null,"last_ms":null,"requests":0,"next_ms":first,"stop_ms":last,
-            "end_ms":end,"notes":facts["notes"],"terms":facts["terms"]});
+            "end_ms":end,"terms":facts["terms"]});
         gap(&mut initial, start, first, step, "outside");
         initial
     };
@@ -486,6 +494,7 @@ fn run<'py>(
         return Err(io("invalid checkpoint".into()));
     }
     state["opening_ms"] = json!(opening);
+    state["notes"] = notes;
     // Steps describe the current market, not the units of historical rows.
     state["market"] = listing.clone();
     for field in ["price_step", "size_step", "volume_unit"] {

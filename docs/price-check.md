@@ -20,11 +20,12 @@ The first command prints a summary and examples with line numbers. The second pr
 the same report as JSON (`price-check/1`), with up to 20 places for each finding.
 
 On Linux (x86_64 and ARM, glibc 2.28 or newer), macOS and Windows (x86_64) a compiled part
-reads the file. On one processor of a rented Linux server it took less than a second for a
-million rows and about 5 seconds for ten million, in some 30 megabytes of memory. From some
-130,000 rows on it also writes a temporary file, about 560 megabytes for ten million rows and
-up to 1.9 gigabytes if they are out of order, which is gone when the check ends. Where there
-is no room for that file, the check goes on in memory.
+reads the file. On one processor of a rented Linux server it took about a second for a million
+rows and 5 to 16 seconds for ten million, the longer times while other programs were running,
+in some 30 megabytes of memory. From some 130,000 rows on it also writes a temporary file,
+about 560 megabytes for ten million rows and up to 1.9 gigabytes if they are out of order,
+which is gone when the check ends. Where there is no room for that file, the check goes on in
+memory.
 
 On other systems the check runs in Python and gives the same answers: a hundred thousand rows
 take a few seconds, a million up to a minute, ten million up to ten minutes and half a gigabyte
@@ -158,7 +159,9 @@ With `--json` the report stops at the question.
 
 Milliseconds under the header `timestamp,open,high,low,close,volume` are taken as the
 beginning of each day, unless the weekdays in the file say something else. The command
-tells you so.
+tells you so. `check_file` and `--json` read them in the same way, and their report doesn't
+mention it. If such a file comes from elsewhere and its times mark the end of the day, say so
+yourself: `--day-stamp end`, or `told={"dayStamp": "end"}` in Python.
 
 The bars may stand oldest first or newest first, in a file of any length. Rows
 without a volume may end at the close, if the whole file has none or if Excel left

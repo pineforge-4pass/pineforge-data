@@ -23,6 +23,7 @@ from ..market_facts import (
     currency_warning,
     market_record,
     misread_facts,
+    read_editor_text,
     read_json_file,
     read_market_file,
     run_warnings,
@@ -113,8 +114,11 @@ ccxt_timeframe_to_pine = source_timeframe_to_pine
 
 
 def _provider_config(args: argparse.Namespace) -> dict[str, JsonValue]:
-    path = args.provider_config
-    return {} if path is None else read_json_file("--provider-config", path)
+    # The output guard and the run need the same settings, even if the input is a pipe.
+    if not hasattr(args, "_settings"):
+        path = args.provider_config
+        args._settings = {} if path is None else read_json_file("--provider-config", path)
+    return cast(dict[str, JsonValue], args._settings)
 
 
 def _market_payload(listing: MarketListing) -> dict[str, JsonValue]:
@@ -347,7 +351,10 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     pine_path = args.pine.expanduser().resolve()
     if not pine_path.is_file():
         raise FileNotFoundError(f"PineScript file not found: {pine_path}")
-    pine_source = pine_path.read_text(encoding="utf-8")
+    try:
+        pine_source = read_editor_text(pine_path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"--pine {args.pine}: {exc}") from None
     if words := currency_warning(record, pine_source):
         print(f"warning: {words}", file=sys.stderr)
     server_url = args.server_url or os.environ.get("PINEFORGE_SERVER_URL")

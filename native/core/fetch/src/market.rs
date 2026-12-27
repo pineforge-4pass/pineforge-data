@@ -1,0 +1,234 @@
+use serde_json::Value;
+
+/// Select a listing by chart name, falling back to the native ID only if
+/// no chart name matches. The caller supplies the name without a source prefix.
+pub fn select<'a>(items: &'a [Value], query: &str) -> Result<&'a Value, String> {
+    if query.trim().is_empty() {
+        return Err("market name is blank".into());
+    }
+
+    let mut chart = None;
+    let mut native = None;
+    let mut ambiguous_native = false;
+    for (index, item) in items.iter().enumerate() {
+        let name = |field: &str| {
+            item.get(field)
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "invalid market listing {}: expected nonblank text for '{field}'",
+                        index + 1
+                    )
+                })
+        };
+        let tv = name("tv")?;
+        let id = name("id")?;
+        if tv.eq_ignore_ascii_case(query) && chart.replace(item).is_some() {
+            return Err(format!("ambiguous market '{query}': multiple chart names match"));
+        }
+        // Several instruments can share an ID even when a chart is unique.
+        if id.eq_ignore_ascii_case(query) && native.replace(item).is_some() {
+            ambiguous_native = true;
+        }
+    }
+
+    if chart.is_none() && ambiguous_native {
+        return Err(format!("ambiguous market '{query}': multiple native IDs match"));
+    }
+    let item = chart.or(native).ok_or_else(|| unknown_market(items, query))?;
+    if let Some(fault) = item.get("fault") {
+        let message = fault.as_str().filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| format!("invalid listing fault for '{query}'"))?;
+        return Err(format!("{}: {message}", item["tv"].as_str().unwrap_or(query)));
+    }
+    Ok(item)
+}
+
+fn unknown_market(items: &[Value], query: &str) -> String {
+    let mut nearby = Vec::new();
+    for tv in items.iter().filter(|item| item.get("fault").is_none())
+        .filter_map(|item| item["tv"].as_str()) {
+        if let Some(distance) = edit_distance(query, tv, 2) {
+            nearby.push((distance, tv.to_ascii_uppercase(), tv));
+            nearby.sort_unstable();
+            nearby.dedup_by(|a, b| a.1 == b.1);
+            nearby.truncate(5);
+        }
+    }
+    let mut message = format!("unknown market '{query}'");
+    if !nearby.is_empty() {
+        let names: Vec<_> = nearby.iter().map(|entry| entry.2).collect();
+        message.push_str(". Similar names: ");
+        message.push_str(&names.join(", "));
+    }
+    message
+}
+
+// Follow only insertions, deletions and substitutions within the two-edit
+// budget. Long common prefixes need neither recursion nor a distance matrix.
+fn edit_distance(mut a: &str, mut b: &str, budget: usize) -> Option<usize> {
+    if budget == 0 {
+        return a.eq_ignore_ascii_case(b).then_some(0);
+    }
+    while let (Some(x), Some(y)) = (a.chars().next(), b.chars().next()) {
+        let rest_a = &a[x.len_utf8()..];
+        let rest_b = &b[y.len_utf8()..];
+        if !x.eq_ignore_ascii_case(&y) {
+            return [
+                edit_distance(rest_a, b, budget - 1),
+                edit_distance(a, rest_b, budget - 1),
+                edit_distance(rest_a, rest_b, budget - 1),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|cost| cost + 1);
+        }
+        a = rest_a;
+        b = rest_b;
+    }
+    let remaining = a.chars().chain(b.chars()).take(budget + 1).count();
+    (remaining <= budget).then_some(remaining)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select;
+    use serde_json::{json, Value};
+
+    fn both_orders(mut items: Vec<Value>, check: impl Fn(&[Value])) {
+        check(&items);
+        items.reverse();
+        check(&items);
+    }
+
+    #[test]
+    fn chart_names_take_priority_over_shared_native_ids() {
+        let spot = json!({"id":"ICEUSD", "tv":"ICEUSD", "kind":"spot"});
+        let perpetual = json!({"id":"ICEUSD", "tv":"ICEUSD.P", "kind":"perpetual"});
+        let snow = json!({"id":"SNOW-USD", "tv":"SNOWUSD", "kind":"spot"});
+        let mut listings = vec![spot.clone(), perpetual.clone(), snow.clone()];
+        both_orders(listings.clone(), |items| {
+            assert_eq!(select(items, "iceusd"), Ok(&spot));
+            assert_eq!(select(items, "ICEUSD.P"), Ok(&perpetual));
+            assert_eq!(select(items, "snowusd"), Ok(&snow));
+            assert_eq!(select(items, "SNOW-USD"), Ok(&snow));
+            assert_eq!(select(items, "sNow-usD"), Ok(&snow));
+            assert_eq!(
+                select(items, "SNOWUS").unwrap_err(),
+                "unknown market 'SNOWUS'. Similar names: SNOWUSD"
+            );
+        });
+
+        let extra = json!({"id":"IC-EUSD", "tv":"ICEUSD", "kind":"spot"});
+        listings.push(extra.clone());
+        both_orders(listings, |items| {
+            assert_eq!(
+                select(items, "ICEUSD").unwrap_err(),
+                "ambiguous market 'ICEUSD': multiple chart names match"
+            );
+            assert_eq!(select(items, "IC-EUSD"), Ok(&extra));
+        });
+    }
+
+    #[test]
+    fn a_unique_native_id_cannot_resolve_a_chart_collision() {
+        both_orders(
+            vec![json!({"id":"AX", "tv":"ax"}), json!({"id":"B", "tv":"AX"})],
+            |items| {
+                assert_eq!(
+                    select(items, "AX").unwrap_err(),
+                    "ambiguous market 'AX': multiple chart names match"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn a_native_id_also_has_to_be_unique() {
+        both_orders(
+            vec![json!({"id":"A-X", "tv":"AX"}), json!({"id":"a-x", "tv":"AX.P"})],
+            |items| {
+                assert_eq!(
+                    select(items, "a-X").unwrap_err(),
+                    "ambiguous market 'a-X': multiple native IDs match"
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn named_faults_cannot_be_selected_or_suggested() {
+        let good = json!({"id":"FOG-USD", "tv":"FOGUSD"});
+        let bad = json!({"id":"ICE-USD", "tv":"ICEUSD.P", "fault":"Missing size step."});
+        both_orders(vec![good.clone(), bad], |items| {
+            assert_eq!(select(items, "fog-usd"), Ok(&good));
+            for query in ["iceusd.p", "ICE-USD"] {
+                assert_eq!(select(items, query).unwrap_err(), "ICEUSD.P: Missing size step.");
+            }
+            assert_eq!(select(items, "ICEUSDP").unwrap_err(), "unknown market 'ICEUSDP'");
+        });
+    }
+
+    #[test]
+    fn a_broken_chart_does_not_fall_back_to_a_different_instrument() {
+        let spot = json!({"id":"XY", "tv":"XY", "fault":"Unknown base."});
+        let perpetual = json!({"id":"XY", "tv":"XY.P"});
+        both_orders(vec![spot, perpetual.clone()], |items| {
+            assert_eq!(select(items, "xy").unwrap_err(), "XY: Unknown base.");
+            assert_eq!(select(items, "xy.p"), Ok(&perpetual));
+        });
+    }
+
+    #[test]
+    fn suggestions_never_change_the_spelling_rules() {
+        let items = [json!({"id":"BLUE-USD", "tv":"BLUEUSD.P"})];
+        assert_eq!(
+            select(&items, "blueusdp").unwrap_err(),
+            "unknown market 'blueusdp'. Similar names: BLUEUSD.P"
+        );
+        assert_eq!(
+            select(&items, "BLUE_USD").unwrap_err(),
+            "unknown market 'BLUE_USD'"
+        );
+        assert_eq!(select(&[], "Q").unwrap_err(), "unknown market 'Q'");
+    }
+
+    #[test]
+    fn suggestions_are_distinct_and_sorted_by_distance_then_name() {
+        let listings = ["FOGGY", "FOX", "FOE", "FOG.P", "FON", "FOD", "FOE", "FOL"]
+            .iter()
+            .map(|name| json!({"id":name, "tv":name}))
+            .collect();
+        both_orders(listings, |items| {
+            assert_eq!(
+                select(items, "fog").unwrap_err(),
+                "unknown market 'fog'. Similar names: FOD, FOE, FOL, FON, FOX"
+            );
+        });
+    }
+
+    #[test]
+    fn malformed_listings_are_reported_even_after_an_exact_match() {
+        let good = json!({"id":"A-B", "tv":"AB"});
+        for (bad, field) in [
+            (json!(null), "tv"),
+            (json!({"id":"X"}), "tv"),
+            (json!({"tv":42, "id":"X"}), "tv"),
+            (json!({"tv":"", "id":"X"}), "tv"),
+            (json!({"tv":"X"}), "id"),
+            (json!({"tv":"X", "id":false}), "id"),
+            (json!({"tv":"X", "id":"  "}), "id"),
+        ] {
+            both_orders(vec![good.clone(), bad], |items| {
+                let row = if items[0] == good { 2 } else { 1 };
+                assert_eq!(
+                    select(items, "AB").unwrap_err(),
+                    format!("invalid market listing {row}: expected nonblank text for '{field}'")
+                );
+            });
+        }
+        assert_eq!(select(&[good], " ").unwrap_err(), "market name is blank");
+    }
+}

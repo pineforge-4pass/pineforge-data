@@ -10,3 +10,5 @@ build/
 dist/
 site/
 .release-chain-delivery/
+/src/pineforge_data/_core.abi3.so
+/src/pineforge_data/_core.pyd

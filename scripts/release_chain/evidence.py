@@ -23,13 +23,14 @@ from .main_proofs import (
     validate_main,
 )
 from .main_proofs import validate_inventory as validate_proof_inventory
+from .wheels import CORES, require_files
 
 # SHA256 of both reviewed CI definitions: no continue-on-error, matrix leg names = JOBS.
 # Edits must update the pin in the same PR after re-review: needs.<job>.result == "success" proves
 # every leg succeeded (2026-10-23, VP-145 review P0: a lexical test alone misses escaped YAML keys).
-REVIEWED_CI_WORKFLOW_SHA256 = "44f4ab700748fba6d9aba639a3a9864317ed51e6e3ff01971f15aec9dec399fb"
+REVIEWED_CI_WORKFLOW_SHA256 = "0989c704580248b730b0bd4ff6bda73cd466a38a06d15d635dc61d70bdd87406"
 REVIEWED_CI_POST_WORKFLOW_SHA256 = (
-    "70469b5175fa180c2a8eea68be3ac996167f81494f13984c9122d512d38dd6c1"
+    "afea7d3e214d63b14c1e6103274ad3f5e78da7571abde85e9612d562420bc866"
 )
 
 JOBS = (
@@ -41,7 +42,11 @@ JOBS = (
     "Database E2E",
     "Distribution",
 )
-NEEDS = {"test", "contract", "docker", "database-e2e", "distribution"}
+# The hub compares a receipt's job list with its own policy, so JOBS stays as it is. The jobs for
+# the compiled part stand around "Distribution": five "Core" legs before it, and behind it one
+# leg on each system that installs and uses the finished files.
+WHEEL_JOBS = tuple(f"Wheel {tag}" for tag in CORES)
+NEEDS = {"test", "contract", "docker", "database-e2e", "distribution", "wheels"}
 PENDING_STATUSES = {"queued", "in_progress", "requested", "waiting", "pending"}
 TESTS = {
     "docker": {
@@ -171,14 +176,9 @@ def check_junit(path: Path, suite: str) -> None:
     )
 
 
-def distribution_hashes(directory: Path) -> dict[str, str]:
+def distribution_hashes(directory: Path, *, all_seven: bool = False) -> dict[str, str]:
     files = [path for path in directory.iterdir() if path.is_file()]
-    require(
-        len(files) == 2
-        and sum(p.suffix == ".whl" for p in files) == 1
-        and sum(p.name.endswith(".tar.gz") for p in files) == 1,
-        "expected exactly one wheel and one sdist",
-    )
+    require_files([path.name for path in files], all_seven=all_seven)
     return {path.name: sha256(path.read_bytes()) for path in sorted(files)}
 
 
@@ -198,7 +198,7 @@ def attempt_jobs(repo: str, run_id: int, attempt: int) -> list[dict[str, Any]]:
 # The jobs API supplies names only: it can lag a finished leg by minutes (2026-10-22).
 # No timer by owner rule.
 def validate_inventory(jobs: list[dict[str, Any]], *, main: bool = False) -> None:
-    for name in (*JOBS, NETWORK_JOB) if main else JOBS:
+    for name in (*JOBS, *WHEEL_JOBS, *((NETWORK_JOB,) if main else ())):
         matching = [job for job in jobs if job["name"] == name]
         require(
             len(matching) == 1,
@@ -259,7 +259,7 @@ def create_evidence(
             "opt-in Docker/database cases in the unit matrix only; "
             "both dedicated E2E jobs require zero skips"
         ],
-        "distributions": distribution_hashes(directory),
+        "distributions": distribution_hashes(directory, all_seven=True),
     }
     if main:
         require(network is not None, "main requires the actual live-PyPI report")

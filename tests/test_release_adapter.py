@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 import pytest
 import release_adapter
 import yaml
-from release_chain import automation, contract, evidence, publishing, receipts, reporting
+from release_chain import automation, contract, evidence, publishing, receipts, reporting, wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/release_chain"
@@ -1066,6 +1066,8 @@ def evidence_inputs(tmp_path: Path, monkeypatch):
     directory.mkdir()
     (directory / "pineforge_data-0.0.0-py3-none-any.whl").write_bytes(b"wheel")
     (directory / "pineforge_data-0.0.0.tar.gz").write_bytes(b"sdist")
+    for tag in wheels.CORES:
+        (directory / f"pineforge_data-0.0.0-{tag}.whl").write_bytes(tag.encode())
     event = tmp_path / "event.json"
     event.write_text("{}")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
@@ -1082,7 +1084,7 @@ def evidence_inputs(tmp_path: Path, monkeypatch):
         ["git", "rev-parse", "HEAD"], cwd=root, text=True
     ).strip()
     monkeypatch.setenv("GITHUB_SHA", head)
-    # Authored unit report bytes, outside the exact two-distribution inventory.
+    # Authored unit report bytes, outside the exact inventory of seven distributions.
     network = tmp_path / "network"
     network.mkdir()
     suite = ElementTree.Element(
@@ -1099,7 +1101,9 @@ def evidence_inputs(tmp_path: Path, monkeypatch):
         contract.json_bytes(main_proofs.network_proof(root, network))
     )
     needs = {name: {"result": "success"} for name in evidence.NEEDS | {"network-proof"}}
-    jobs = [{"name": name} for name in (*evidence.JOBS, "Live PyPI hashes")]
+    jobs = [
+        {"name": name} for name in (*evidence.JOBS, *evidence.WHEEL_JOBS, "Live PyPI hashes")
+    ]
 
     def attempt_jobs(repo, run_id, attempt):
         assert (repo, run_id, attempt) == ("pineforge-4pass/pineforge-data", 70, 2)
@@ -1141,6 +1145,14 @@ def test_create_evidence_accepts_api_inventory_without_waiting(
     assert result["distributions"] == {
         "pineforge_data-0.0.0-py3-none-any.whl": contract.sha256(b"wheel"),
         "pineforge_data-0.0.0.tar.gz": contract.sha256(b"sdist"),
+        **{
+            f"pineforge_data-0.0.0-{tag}.whl": contract.sha256(tag.encode())
+            for tag in (
+                "cp311-abi3-macosx_10_12_x86_64", "cp311-abi3-macosx_11_0_arm64",
+                "cp311-abi3-manylinux_2_28_aarch64", "cp311-abi3-manylinux_2_28_x86_64",
+                "cp311-abi3-win_amd64",
+            )
+        },
     }
     assert network.parent == directory.parent and network != directory
     assert not hasattr(evidence, "JOBS_CLOSE_TIMEOUT")
@@ -1164,7 +1176,27 @@ def test_create_evidence_rejects_missing_need(evidence_inputs, job_id) -> None:
         evidence.create_evidence(root, directory, needs, network=network)
 
 
-@pytest.mark.parametrize("job_name", [*evidence.JOBS, "Live PyPI hashes"])
+@pytest.mark.parametrize("missing", ["one", "five"])
+def test_create_evidence_refuses_fewer_than_seven_files(evidence_inputs, missing) -> None:
+    root, directory, network, needs, _jobs = evidence_inputs
+    for tag in list(wheels.CORES)[: 1 if missing == "one" else 5]:
+        (directory / f"pineforge_data-0.0.0-{tag}.whl").unlink()
+    # An older version has two files and is still accepted, but this source can't become one.
+    if missing == "five":
+        assert len(evidence.distribution_hashes(directory)) == 2
+    with pytest.raises(ValueError, match="expected 7 files"):
+        evidence.create_evidence(root, directory, needs, network=network)
+
+
+def test_receipts_name_the_jobs_that_the_hub_expects() -> None:
+    # The hub compares this list with its own policy, so a new job must not enter it.
+    assert receipts.CI_JOBS == [
+        "Python 3.11", "Python 3.12", "Python 3.13", "Release contract", "Docker runtime",
+        "Database E2E", "Distribution", "release/ready",
+    ]
+
+
+@pytest.mark.parametrize("job_name", [*evidence.JOBS, *evidence.WHEEL_JOBS, "Live PyPI hashes"])
 @pytest.mark.parametrize("defect", ["missing", "duplicated"])
 def test_create_evidence_rejects_missing_or_duplicated_api_names(
     evidence_inputs, job_name, defect
@@ -1648,6 +1680,62 @@ def test_distribution_publication_refuses_different_pypi_bytes(tmp_path, monkeyp
     assert report["deployed"] is None
 
 
+@pytest.mark.parametrize("late", ["complete at last", "never complete", "one wrong file"])
+def test_publication_waits_for_all_seven_files(tmp_path, monkeypatch, late) -> None:
+    bundle = tmp_path / "bundle"
+    (bundle / "source").mkdir(parents=True)
+    (bundle / "source/pyproject.toml").write_text('[project]\nversion = "0.4.0"\n')
+    dist = bundle / "dist"
+    dist.mkdir()
+    files = {
+        f"pineforge_data-0.4.0-{tag}.whl": f"tested {tag}".encode()
+        for tag in ("py3-none-any", *wheels.CORES)
+    }
+    files["pineforge_data-0.4.0.tar.gz"] = b"tested sdist"
+    for name, data in files.items():
+        (dist / name).write_bytes(data)
+    hashes = evidence.distribution_hashes(dist)
+    (bundle / "evidence.json").write_bytes(contract.json_bytes({"distributions": hashes}))
+    names = list(files)
+    some = {name: hashes[name] for name in names[:3]}
+    answers = [None, some]
+    if late == "complete at last":
+        answers.append(hashes)
+    elif late == "one wrong file":
+        answers.append({**some, names[3]: "0" * 64})
+    waited, edited = [], []
+
+    def pypi_files(version):
+        assert version == "0.4.0"
+        return answers.pop(0) if len(answers) > 1 else answers[0]
+
+    def fetch(url):
+        if url == "https://pypi.org/pypi/pineforge-data/0.4.0/json":
+            return contract.json_bytes({"urls": [
+                {"filename": name, "url": f"https://files.pythonhosted.org/{name}"}
+                for name in names
+            ]})
+        return files[url.removeprefix("https://files.pythonhosted.org/")]
+
+    monkeypatch.setattr(publishing, "pypi_files", pypi_files)
+    monkeypatch.setattr(publishing, "fetch", fetch)
+    monkeypatch.setattr(publishing, "verify_local", lambda root: None)
+    monkeypatch.setattr(publishing, "current_intent", lambda root, repo: None)
+    monkeypatch.setattr(publishing.time, "sleep", waited.append)
+    monkeypatch.setattr(
+        publishing.subprocess, "run", lambda command, check: edited.append(command)
+    )
+    report = automation.receipt(None, "verify")
+    if late == "complete at last":
+        publishing.verify_publication("owner/data", bundle, report)
+        assert waited == [10, 10] and len(edited) == 1
+        return
+    message = "digests disagree" if late == "one wrong file" else "no verifiable distribution"
+    with pytest.raises(ValueError, match=message):
+        publishing.verify_publication("owner/data", bundle, report)
+    assert len(waited) == (2 if late == "one wrong file" else 12) and not edited
+
+
 def test_public_receipt_cannot_contain_homegrown_or_private_fields(ready) -> None:
     event, _manifest = ready
     report = automation.receipt(event, "test")
@@ -1862,9 +1950,10 @@ def test_completed_receipt_replay_does_not_dispatch_or_publish(
 
 
 @pytest.fixture
-def saved_recovery_transport(ready, baseline, monkeypatch):
+def saved_recovery_transport(ready, baseline, monkeypatch, request):
     """Real saved-package/lock/OCI verification over immutable fixture bytes."""
     event, manifest = ready
+    fault = getattr(request, "param", "two files")
     tagged = baseline / "tagged-source"
     baseline_files = {
         name: (baseline / name).read_bytes()
@@ -1884,6 +1973,16 @@ def saved_recovery_transport(ready, baseline, monkeypatch):
         "pineforge_data-0.4.0-py3-none-any.whl": archive.getvalue(),
         "pineforge_data-0.4.0.tar.gz": b"retained source distribution fixture",
     }
+    if fault != "two files":
+        tags = list(wheels.CORES)
+        for tag in tags[1:] if fault == "one missing" else tags:
+            downloads[f"pineforge_data-0.4.0-{tag}.whl"] = archive.getvalue()
+        if fault == "one from another source":
+            other = io.BytesIO()
+            with zipfile.ZipFile(other, "w") as zipped:
+                for name in (contract.LOCK, contract.MANIFEST, contract.RUNTIME):
+                    zipped.writestr(name.removeprefix("src/"), source_files[name] + b"\n")
+            downloads[f"pineforge_data-0.4.0-{tags[-1]}.whl"] = other.getvalue()
     hashes = {name: contract.sha256(raw) for name, raw in downloads.items()}
     metadata = {"urls": [
         {
@@ -2065,6 +2164,31 @@ def test_tagged_source_in_a_shallow_checkout_without_tags(tmp_path, monkeypatch)
 
     monkeypatch.chdir(checkout)
     assert publishing.tagged_source("v0.4.0") == released
+
+
+@pytest.mark.parametrize(
+    "saved_recovery_transport", ["two files", "seven files"], indirect=True
+)
+def test_a_published_version_is_verified_with_two_or_with_seven_files(saved_recovery_transport):
+    state = saved_recovery_transport
+    deployed = state["saved"]["deployed"]
+    assert publishing.verified_package("owner/data", "0.4.0", state["saved"]) == deployed
+
+
+@pytest.mark.parametrize(
+    "saved_recovery_transport,message",
+    [
+        ("one missing", "expected 7 or 2 files"),
+        ("one from another source", "served wheel source/manifest/facts differs"),
+    ],
+    indirect=["saved_recovery_transport"],
+)
+def test_a_published_version_needs_every_wheel_from_its_own_source(
+    saved_recovery_transport, message
+):
+    state = saved_recovery_transport
+    with pytest.raises(ValueError, match=message):
+        publishing.verified_package("owner/data", "0.4.0", state["saved"])
 
 
 def test_recovery_saved_receipt_refuses_missing_installed_lock(saved_recovery_transport):

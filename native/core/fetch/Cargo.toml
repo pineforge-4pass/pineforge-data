@@ -1,0 +1,27 @@
+[package]
+name = "pineforge-fetch-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+bigdecimal = "0.4"
+csv = "1"
+httpdate = { version = "1", optional = true }
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots", "system-proxy"], optional = true }
+pyo3 = { version = "0.27", features = ["abi3-py311"], optional = true }
+serde = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+tempfile = "3"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[features]
+python = ["dep:pyo3", "dep:reqwest", "dep:httpdate"]
+
+[lints.rust]
+unsafe_code = "forbid"

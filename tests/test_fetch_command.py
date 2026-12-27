@@ -1,0 +1,888 @@
+"""The command for downloads: what a person types, and what the last lines say. No network."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from pineforge_data import fetch
+from pineforge_data.cli import fetch as command
+
+DAY = 86_400_000
+FIRST = 1_609_459_200_000  # 1 January 2021
+FACTS = {
+    "name": "BINANCE", "title": "Binance",
+    "sizes": {"1m": 60_000, "4h": 14_400_000, "1d": DAY, "1w": 7 * DAY},
+    "anchor_ms": {"1w": 4 * DAY}, "terms": "https://example.org/terms", "quiet": False,
+    "notes": [], "hosts": ["example.org"], "per_minute": 60, "concurrency": 1,
+    "volume_unit": "base",
+}
+LISTING = {
+    "id": "BTCUSDT", "tv": "BTCUSDT.P", "base": "BTC", "quote": "USDT", "kind": "perpetual",
+    "price_step": "0.10", "size_step": "0.001",
+}
+
+
+class CoreError(Exception):
+    def __init__(self, code: str, message: str, exit_code: int = 1) -> None:
+        super().__init__(message)
+        self.code, self.message, self.exit_code, self.details = code, message, exit_code, {}
+
+
+class Core:
+    """Stands in for the compiled module: keeps the request and gives what a test wants."""
+
+    FetchError = CoreError
+
+    def __init__(self, **result: object) -> None:
+        self.asked: list[dict[str, Any]] = []
+        self.query: str | None = None
+        self.error: BaseException | None = None
+        self.steps: list[dict[str, object]] = []
+        self.result: dict[str, object] = {
+            "file": "btc.csv", "sha256": "ab" * 32, "bars": 2880, "first_ms": FIRST,
+            "last_ms": FIRST + 2 * DAY - 60_000, "missing_bars": 0, "gaps": [], "requests": 3,
+            "notes": [], "terms": "https://example.org/terms", "price_step": "0.10",
+            "size_step": "0.001", "volume_unit": "base", "market": LISTING,
+            "empty_bars": 0, "empty_runs": [], "mended": [], **result,
+        }
+
+    def fetch(self, request: dict[str, Any], _house: object, progress: Any) -> dict[str, object]:
+        self.asked.append(request)
+        for step in self.steps:
+            progress(step)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+    def markets(self, _house: object, query: str) -> list[dict[str, object]]:
+        self.query = query
+        return [LISTING, {**LISTING, "tv": "BTCUSDT", "kind": "spot", "size_step": "0.00001"}]
+
+
+@pytest.fixture
+def core(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Core:
+    monkeypatch.chdir(tmp_path)
+    fake = Core()
+    monkeypatch.setattr(command, "_compiled", lambda: fake)
+    source = fetch.house("BINANCE")
+    monkeypatch.setattr(source, "describe", lambda: dict(FACTS))
+    monkeypatch.setattr(command, "house", lambda name: source)
+    monkeypatch.setattr(command, "_now", lambda: FIRST + 10 * DAY + 1)
+    return fake
+
+
+def run(line: str) -> int:
+    return command.main(line.split())
+
+
+def test_size_list_marks_the_spot_interval_without_changing_requests(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    assert run("BINANCE:CLOUDUSD.P 1M 2021-01-01") == 2
+    assert core.asked == []
+    assert "Binance has no bars of 1M. It has 1s (spot only), 1m, " in capsys.readouterr().err
+    assert run("BINANCE:CLOUDUSD 1s 2021-01-01") == 0
+    assert core.asked[0]["size"] == "1s"
+
+
+@pytest.mark.parametrize("symbol", ["MISTUSDT.P", "MISTUSDT"])
+def test_archive_help_for_unknown_perpetuals_only(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], symbol: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    message = f"unknown market '{symbol}'. Similar names: FOGUSDT.P"
+    core.error = CoreError("market", message, 2)
+    assert run(f"BINANCE:{symbol} 1m 2021-01-01") == 2
+    if symbol.endswith(".P"):
+        message += (
+            ". Is it a perpetual that isn't traded any more? Those don't stand in Binance's list. "
+            "How to load them: https://github.com/pineforge-4pass/pineforge-data/blob/main/"
+            "docs/fetch.md#binance"
+        )
+    stop = "" if symbol.endswith(".P") else "."
+    assert capsys.readouterr().err == f"error: {message}{stop}\n"
+    core.error = CoreError("market", f"{symbol}: missing LOT_SIZE", 2)
+    assert run(f"BINANCE:{symbol} 1m 2021-01-01") == 2
+    assert capsys.readouterr().err == f"error: {symbol}: missing LOT_SIZE.\n"
+
+
+def test_checksum_failure_names_the_actual_archive(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    name = "MISTUSDT-1s-2021-01-01.zip"
+    core.error = CoreError("format", f"SHA-256 mismatch for {name}")
+    assert run("BINANCE:MISTUSDT 1s 2021-01-01") == 1
+    assert capsys.readouterr().err == (
+        f"error: {name} doesn't match the checksum that Binance publishes for it. "
+        "Try again later.\n"
+    )
+
+
+@pytest.mark.parametrize("kind", ["hardlink", "symlink", "pipe", "directory", "separate"])
+def test_market_destination_changes_while_prices_arrive(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str,
+) -> None:
+    prices, market = Path("btc.csv"), Path("btc.json")
+    data = b"timestamp,open,high,low,close,volume\n1609459200000,3,5,2,4,7\n"
+
+    def download(request: dict[str, Any], house: object, progress: Any) -> dict[str, object]:
+        csv = Path(request["output"])
+        csv.write_bytes(data)
+        if kind == "hardlink":
+            market.hardlink_to(csv)
+        elif kind == "symlink":
+            try:
+                market.symlink_to("other.json")
+            except OSError:
+                pytest.skip("no symbolic links")
+        elif kind == "pipe":
+            if not hasattr(os, "mkfifo"):
+                pytest.skip("no named pipes")
+            os.mkfifo(market)
+        elif kind == "directory":
+            market.mkdir()
+        return {**core.result, "file": str(csv), "bars": 1, "last_ms": FIRST,
+                "sha256": hashlib.sha256(csv.read_bytes()).hexdigest()}
+
+    monkeypatch.setattr(core, "fetch", download)
+    status = run("BINANCE:BTCUSDT 1m 2021-01-01 -o btc.csv --market-file btc.json --overwrite")
+    said = capsys.readouterr()
+    assert prices.read_bytes() == data and hashlib.sha256(data).hexdigest() in said.out
+    if kind == "separate":
+        assert status == 0 and json.loads(market.read_bytes())["mintick"] == 0.1
+        return
+    assert status == 2 and "btc.csv is ready, but btc.json" in said.err
+    assert "The steps stand above." in said.err and "Price step 0.10" in said.out
+    if kind == "hardlink":
+        assert market.samefile(prices) and "another name of the same file" in said.err
+    elif kind == "symlink":
+        assert market.is_symlink()
+    elif kind == "pipe":
+        assert market.is_fifo()
+    else:
+        assert market.is_dir()
+
+
+@pytest.mark.parametrize("length", [250, 300])
+def test_long_price_or_sidecar_name_has_a_named_error(
+    core: Core, capsys: pytest.CaptureFixture[str], length: int,
+) -> None:
+    name = "n" * length
+    core.error = CoreError("io", 'io: File name too long (os error 36) at path "hidden"')
+    assert run(f"BINANCE:BTCUSDT 1m 2021-01-01 -o {name}") in (1, 2)
+    words = capsys.readouterr().err
+    assert name in words and "os error" not in words and "hidden" not in words
+    assert "stays beside" not in words
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses Unix permissions")
+@pytest.mark.parametrize("mode", [0, 0o555])
+def test_folder_without_rights(core: Core, capsys: pytest.CaptureFixture[str], mode: int) -> None:
+    folder = Path("private")
+    folder.mkdir()
+    folder.chmod(mode)
+    try:
+        if os.access(folder, os.W_OK | os.X_OK):
+            pytest.skip("this account bypasses permissions")
+        assert run("BINANCE:BTCUSDT 1m 2021-01-01 -o private/data.csv") == 2
+        assert "private/data.csv" in capsys.readouterr().err and not core.asked
+    finally:
+        folder.chmod(0o700)
+
+
+@pytest.mark.parametrize("bars", [0, 1])
+@pytest.mark.parametrize("encoding", ["cp1252", "utf-8"])
+def test_redirected_report_and_market_names(
+    core: Core, monkeypatch: pytest.MonkeyPatch, encoding: str, bars: int,
+) -> None:
+    name = "café中文"
+    shown = name.encode(encoding, "backslashreplace").decode(encoding)
+    core.result.update(bars=bars, market={**LISTING, "tv": name}, file=name)
+    monkeypatch.setattr(core, "markets", lambda source, query: [core.result["market"]])
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding=encoding, errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", stream)
+    line = f"BINANCE:{name} 1m 2021-01-01 -o {name}"
+    assert run(line) == 0
+    assert run("--markets BINANCE") == 0
+    report = raw.getvalue().decode(encoding)
+    assert report.startswith(shown + ":") and report.count("BINANCE:" + shown) == 2
+    assert f"sha256 {core.result['sha256']}" in report
+    assert run(line + " --json") == 0
+    assert json.loads(raw.getvalue().decode(encoding).splitlines()[-1]) == core.result
+    assert sys.stdout is stream and stream.errors == "strict" and stream.encoding == encoding
+
+
+def test_the_line_that_people_know_from_our_script(
+    core: Core, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    assert core.asked == [{
+        "market": "BINANCE:BTCUSDT.P", "size": "1m", "start_ms": FIRST, "end_ms": FIRST + 2 * DAY,
+        "output": "btc.csv", "overwrite": False,
+    }]
+    said = capsys.readouterr()
+    assert said.err == ""
+    assert said.out == (
+        "btc.csv: 2,880 bars of 1m, BINANCE:BTCUSDT.P, from 2021-01-01 00:00 to 2021-01-02 23:59 "
+        "(UTC, the last bar's beginning).\n"
+        "Nothing is missing.\n"
+        "Price step 0.10, size step 0.001. A backtest of this file has to know both (--syminfo); "
+        "with --market-file NAME.json this command writes them down for it.\n"
+        "Binance's terms say what you may do with these prices: https://example.org/terms\n"
+        f"sha256 {'ab' * 32}\n"
+    )
+
+
+@pytest.mark.parametrize(("typed", "size"), [
+    ("1", "1m"), ("240", "4h"), ("4H", "4h"), ("D", "1d"), ("1D", "1d"), ("W", "1w"),
+])
+def test_sizes_in_the_words_of_the_chart(core: Core, typed: str, size: str) -> None:
+    assert run(f"binance:btcusdt.p {typed} 2021-01-04 2021-01-11") == 0
+    assert core.asked[0]["size"] == size
+    assert core.asked[0]["market"] == "BINANCE:btcusdt.p"
+
+
+def test_without_a_name_and_without_an_end(core: Core) -> None:
+    assert run("BINANCE:BTC/USDT.P 1d 2021-01-01") == 0
+    assert core.asked[0]["end_ms"] is None
+    assert core.asked[0]["output"] == "BINANCE-BTC-USDT.P-1d-2021-01-01.csv"
+
+
+def test_days_inside_a_week_begin_with_the_next_whole_bar(
+    core: Core, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert run("BINANCE:BTCUSDT.P W 2021-01-01 2021-01-11") == 0
+    asked = core.asked[0]
+    assert (asked["start_ms"], asked["end_ms"]) == (FIRST + 3 * DAY, FIRST + 10 * DAY)
+    assert capsys.readouterr().err == (
+        "note: bars of 1w begin on 2021-01-04 00:00 (UTC); the days before belong to a bar that "
+        "began earlier\n"
+    )
+
+
+@pytest.mark.parametrize(("line", "words"), [
+    ("BTCUSDT 1m 2021-01-01", "expected a market such as BINANCE:BTCUSDT.P"),
+    ("BINANCE:BTCUSDT 7m 2021-01-01", "Binance has no bars of 7m. It has 1m, 4h, 1d, 1w"),
+    ("BINANCE:BTCUSDT 1M 2021-01-01", "Binance has no bars of 1M. It has 1m, 4h, 1d, 1w"),
+    ("BINANCE:BTCUSDT 1m 2021-01-03 2021-01-01",
+     "the second day has to come after the first: the file ends before it."),
+    ("BINANCE:BTCUSDT 1w 2021-01-01 2021-01-02", "no whole bar of 1w lies between these days"),
+    ("BINANCE:BTCUSDT 1m", "a market, a size and a first day are needed"),
+])
+def test_used_wrongly_nothing_is_asked(
+    core: Core, capsys: pytest.CaptureFixture[str], line: str, words: str,
+) -> None:
+    assert run(line) == 2
+    assert words in capsys.readouterr().err
+    assert core.asked == []
+
+
+def test_whether_a_day_has_come_is_the_exchanges_clock_to_say(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "_now", lambda: FIRST - DAY)  # This computer is days behind.
+    core.steps = [{"next_ms": FIRST + DAY, "bars": 1440, "requests": 1}]
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv") == 0
+    assert capsys.readouterr().err == "2021-01-02: 1,440 bars\n"
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    assert capsys.readouterr().err == "2021-01-02: 1,440 bars, 50 %\n"
+    assert [asked["end_ms"] for asked in core.asked] == [None, FIRST + 2 * DAY]
+
+
+@pytest.mark.parametrize("day", ["yesterday", "2021-13-01", "2021-01-01T08:00"])
+def test_a_day_that_is_none(core: Core, capsys: pytest.CaptureFixture[str], day: str) -> None:
+    with pytest.raises(SystemExit) as stop:
+        run(f"BINANCE:BTCUSDT 1m {day}")
+    assert stop.value.code == 2
+    assert "2021-01-31" in capsys.readouterr().err
+    assert core.asked == []
+
+
+def test_a_house_that_we_do_not_have(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "_compiled", Core)
+    assert run("KRAKEN:BTCUSD 1m 2021-01-01") == 2
+    assert capsys.readouterr().err == (
+        "error: Unknown venue: KRAKEN. This version has BINANCE.\n"
+    )
+
+
+@pytest.mark.parametrize("end", [FIRST + 2 * DAY, None])
+def test_saved_command_is_readable(core: Core, capsys: pytest.CaptureFixture[str],
+                                   end: int | None) -> None:
+    request = dict(market="BINANCE:ETHUSDT.P", size="15m", start_ms=FIRST, end_ms=end,
+                   overwrite=False, output="btc.csv")
+    owner = json.dumps({"request": request, "step": 900000})
+    core.error = CoreError("lock", f"conflict: download started by {owner}", 2)
+    assert run("BINANCE:BTCUSDT 1m 2021-01-01 -o btc.csv") == 2
+    words = capsys.readouterr().err
+    assert "BINANCE:ETHUSDT.P 15m, 2021-01-01 to " + ("2021-01-03" if end else "now") in words
+    assert "Start that one again, or name another file." in words and "{" not in words
+
+
+@pytest.mark.parametrize("kind", ["thin", "uncompared"])
+def test_distinguish_thin_bars_from_unchecked_hours(
+    core: Core, capsys: pytest.CaptureFixture[str], kind: str,
+) -> None:
+    unit = 60_000 if kind == "thin" else 3_600_000
+    runs = [[FIRST, FIRST + unit, 2, kind], [FIRST + 5 * unit, FIRST + 5 * unit, 1, kind],
+            [FIRST + DAY, FIRST + DAY, 1, kind]]
+    core.result["doubtful"] = runs
+    line = "BINANCE:BTCUSDT 1m 2021-01-01 2021-01-03"
+    assert run(line) == 0
+    said = capsys.readouterr().out
+    assert ("Nothing is missing" in said) == (kind == "uncompared")
+    if kind == "thin":
+        for day, bars in (("2021-01-01", "3 bars there lie"), ("2021-01-02", "1 bar there lies")):
+            assert (
+                f"Even so, trades can be missing on {day}: {bars} in an hour for which "
+                "Binance's own hourly bar has more volume."
+            ) in said
+    else:
+        assert "4 hours couldn't be compared with Binance's hours." in said
+    assert run(line + " --json") == 0
+    assert json.loads(capsys.readouterr().out)["doubtful"] == runs
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_direct_comparison_counts_bars_not_hours(
+    core: Core, capsys: pytest.CaptureFixture[str], count: int,
+) -> None:
+    core.result["uncompared_bars"] = count
+    line = "BINANCE:BTCUSDT 4h 2021-01-01 2021-01-03"
+    assert run(line) == 0
+    said = capsys.readouterr().out
+    unit = "bar" if count == 1 else "bars"
+    assert f"{count} {unit} couldn't be compared" in said and "Nothing is missing." in said
+    assert "archive" in said and "hours" not in said
+    assert run(line + " --json") == 0
+    assert json.loads(capsys.readouterr().out)["uncompared_bars"] == count
+
+
+def test_comparisons_use_the_market_source_spelling(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "house", lambda name: SimpleNamespace(
+        describe=lambda: {**FACTS, "name": name, "title": "TradeX"}
+    ))
+    core.result.update(uncompared_bars=3, doubtful=[[FIRST, FIRST, 1, "uncompared"]])
+    assert run("TRADEX:X 1m 2021-01-01") == 0
+    report = capsys.readouterr().out
+    assert "TradeX's API" in report and "TradeX's hours" in report
+    assert "TradeX's terms" in report
+    assert core.asked[0]["output"] == "TRADEX-X-1m-2021-01-01.csv"
+
+
+@pytest.mark.parametrize(("left", "right"), [
+    ("甲USDT 1m 2021-01-01 2021-01-02", "乙USDT 1m 2021-01-01 2021-01-02"),
+    ("X 1m 2021-01-01T01:00Z 2021-01-01T02:00Z", "X 1m 2021-01-01T03:00Z 2021-01-01T04:00Z"),
+    ("X 1m 2021-01-01T01:00:01Z 2021-01-01T02:00Z",
+     "X 1m 2021-01-01T01:00:02Z 2021-01-01T02:00Z"),
+])
+def test_default_files_keep_both_downloads(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    left: str, right: str,
+) -> None:
+    def download(request: dict[str, Any], house: object, progress: Any) -> dict[str, object]:
+        path = Path(request["output"])
+        body = json.dumps(request, ensure_ascii=False).encode()
+        path.write_bytes(body)
+        return {**core.result, "file": str(path), "sha256": hashlib.sha256(body).hexdigest(),
+                "first_ms": request["start_ms"], "last_ms": request["end_ms"] - 60_000}
+
+    monkeypatch.setattr(core, "fetch", download)
+    results = []
+    for wish in (left, right, left):
+        assert run(f"BINANCE:{wish} --overwrite --json") == 0
+        results.append(json.loads(capsys.readouterr().out))
+    a, b, again = results
+    assert a == again and a["file"] != b["file"]
+    for result, wish in ((a, left), (b, right)):
+        path = Path(result["file"])
+        assert wish.split()[0] in path.name
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == result["sha256"]
+        assert json.loads(path.read_bytes())["start_ms"] == result["first_ms"]
+
+
+@pytest.mark.parametrize("field", ["price_step", "size_step"])
+@pytest.mark.parametrize("value", ["1" + "0" * 310, "0." + "0" * 330 + "1", "-1"])
+def test_unusable_step_preserves_prices_and_old_market(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    field: str, value: str,
+) -> None:
+    data = b"timestamp,open,high,low,close,volume\n1609459200000,3,5,2,4,7\n"
+
+    def download(request: dict[str, Any], house: object, progress: Any) -> dict[str, object]:
+        Path(request["output"]).write_bytes(data)
+        return {**core.result, field: value, "sha256": hashlib.sha256(data).hexdigest()}
+
+    monkeypatch.setattr(core, "fetch", download)
+    Path("steps.json").write_bytes(b"old")
+    assert run("BINANCE:X 1m 2021-01-01 -o x.csv --market-file steps.json --overwrite") == 2
+    said = capsys.readouterr()
+    assert "x.csv is ready" in said.err and "step" in said.err
+    assert Path("x.csv").read_bytes() == data and Path("steps.json").read_bytes() == b"old"
+    assert hashlib.sha256(data).hexdigest() in said.out
+
+
+def test_leading_gap_is_not_counted_as_missing(core: Core, capsys: pytest.CaptureFixture[str]):
+    first = FIRST + 60_000
+    core.result.update(first_ms=first, gaps=[
+        {"a": FIRST, "b": first, "count": 1, "kind": "empty"},
+    ])
+    assert run("BINANCE:BTCUSDT 1m 2021-01-01") == 0
+    said = capsys.readouterr().out
+    assert "Binance's first bar in this span is of 2021-01-01 00:01 (UTC)." in said
+    assert "asked twice" not in said and "missing" not in said
+
+
+@pytest.mark.parametrize("offset", [-1, 0, 1])
+def test_advice_depends_on_end_of_run(
+    core: Core, capsys: pytest.CaptureFixture[str], offset: int,
+) -> None:
+    core.result.update(empty_runs=[[FIRST + 7 * DAY - 60_000 + offset + 1, 2]])
+    assert run("BINANCE:BTCUSDT 1m 2021-01-01") == 0
+    assert ("once more tomorrow" in capsys.readouterr().out) == (offset >= 0)
+
+
+def test_what_is_missing_is_said_by_kind(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
+    hole = FIRST + 4 * 3_600_000
+    core.result.update(
+        bars=2800, missing_bars=80, first_ms=FIRST + 60 * 60_000, gaps=[
+            {"a": FIRST, "b": FIRST + 60 * 60_000, "count": 60, "kind": "outside"},
+            {"a": hole, "b": hole + 60_000, "count": 1, "kind": "empty"},
+            {"a": hole + DAY, "b": hole + DAY + 19 * 60_000, "count": 19, "kind": "empty"},
+        ],
+        empty_bars=36, empty_runs=[[FIRST + DAY + 120_000, 36]],
+        notes=["The exchange's own bars can hold later trades."],
+    )
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    assert capsys.readouterr().out.splitlines()[1:-3] == [
+        "60 bars lie before Binance's first bar of this market: 2021-01-01 00:00 to 00:59. "
+        "An earlier listing under the same name, if there was one, isn't in the file.",
+        "20 bars are missing in 2 places. The exchange was asked twice and has none there:",
+        "  2021-01-01 04:00, 1 bar",
+        "  2021-01-02 04:00 to 04:18, 19 bars",
+        "A market that trades all the time stands still here, by the exchange's own bars:",
+        "  2021-01-02 00:02 to 00:37, 36 bars",
+        "The exchange's own bars can hold later trades.",
+    ]
+
+
+def test_bars_that_differ_between_the_exchanges_two_sources_are_said_by_day(
+    core: Core, capsys: pytest.CaptureFixture[str],
+) -> None:
+    core.result["mended"] = [
+        [FIRST + 60_000, FIRST + 74 * 60_000, 74, "interface"],
+        [FIRST + 75 * 60_000, FIRST + 75 * 60_000, 1, "archive"],
+        [FIRST + 600 * 60_000, FIRST + 600 * 60_000, 1, "interface"],
+        [FIRST + DAY, FIRST + DAY, 1, "interface"],
+    ]
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    assert capsys.readouterr().out.splitlines()[1:-3] == [
+        "Nothing is missing.",
+        "On 2 days Binance's archive and its API differ. Of each bar the one with more volume "
+        "is in the file:",
+        "  2021-01-01: 75 bars from the API, 1 bar from the archive",
+        "  2021-01-02: 1 bar from the API",
+    ]
+
+
+def test_a_long_list_of_such_days_is_cut(
+    core: Core, capsys: pytest.CaptureFixture[str],
+) -> None:
+    core.result["mended"] = [[FIRST + n * DAY] * 2 + [1, "interface"] for n in range(11)]
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[2].startswith("On 11 days ")
+    assert lines[13] == "  and 1 day more; --json lists them all"
+
+
+def test_a_long_list_of_holes_is_cut_and_whole_with_json(
+    core: Core, capsys: pytest.CaptureFixture[str],
+) -> None:
+    gaps = [
+        {"a": FIRST + n * 600_000, "b": FIRST + n * 600_000 + 60_000, "count": 1, "kind": "empty"}
+        for n in range(25)
+    ]
+    core.result.update(missing_bars=25, gaps=gaps)
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1].startswith("25 bars are missing in 25 places.")
+    assert lines[12] == "  and 15 places more; --json lists them all"
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --json") == 0
+    said = capsys.readouterr().out
+    assert said.count("\n") == 1
+    assert json.loads(said)["gaps"] == gaps
+
+
+def test_a_market_that_writes_no_bar_without_a_trade_says_so(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "house", lambda name: SimpleNamespace(
+        describe=lambda: {**FACTS, "name": name, "quiet": True}
+    ))
+    core.result.update(missing_bars=1, gaps=[
+        {"a": FIRST, "b": FIRST + 60_000, "count": 1, "kind": "empty"},
+    ])
+    assert run("BINANCE:BTCUSDT 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
+    assert (
+        "1 bar is missing in 1 place. This exchange writes no bar where nobody has traded:"
+    ) in capsys.readouterr().out
+
+
+def test_the_market_file_for_a_backtest(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line) == 0
+    assert json.loads(Path("btc.json").read_text()) == {
+        "ticker": "BTCUSDT.P", "type": "crypto", "timezone": "UTC", "session": "24x7",
+        "currency": "USDT", "basecurrency": "BTC", "mintick": 0.1, "mincontract": 0.001,
+    }
+    assert "btc.json has the steps of this market for a backtest: --syminfo btc.json\n" in (
+        capsys.readouterr().out
+    )
+    Path("btc.json").write_text("mine")
+    assert run(line) == 2
+    assert "btc.json is there already" in capsys.readouterr().err
+    assert Path("btc.json").read_text() == "mine"
+    assert len(core.asked) == 1
+    assert run(line + " --overwrite") == 0
+    assert json.loads(Path("btc.json").read_text())["mintick"] == 0.1
+
+
+@pytest.mark.parametrize("name", [
+    "btc.csv", "./btc.csv", "sub/../btc.csv", "same/btc.csv", "BTC.CSV", "linked.csv",
+    "btc.csv.fetching", "sub/../btc.csv.fetching.json", "btc.csv.fetching.lock",
+])
+@pytest.mark.parametrize("before", [None, "timestamp,mine"])
+def test_the_market_file_never_takes_the_place_of_the_prices(
+    core: Core, name: str, before: str | None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """However the one name is spelled: through folders, links or other capital letters."""
+    Path("sub").mkdir()
+    if before is not None:
+        Path("btc.csv").write_text(before)
+    try:
+        Path("same").symlink_to(".", target_is_directory=True)
+        if name == "linked.csv":
+            Path("linked.csv").symlink_to("btc.csv")
+    except OSError:
+        pytest.skip("this system makes no links")
+    there = sorted(Path().iterdir())
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --overwrite --market-file "
+    assert run(line + name) == 2
+    assert core.asked == []
+    if name == "linked.csv" and before is None:
+        assert "linked.csv isn't an ordinary file" in capsys.readouterr().err
+        assert Path(name).is_symlink()
+    else:
+        assert capsys.readouterr().err == (
+            "error: the price file and the market file need two names.\n"
+        )
+    assert sorted(Path().iterdir()) == there
+    assert before is None or Path("btc.csv").read_text() == before
+
+
+@pytest.mark.parametrize("name", ["btc.json", "sub/btc.csv", "btc.csv.json"])
+def test_a_market_file_with_a_name_of_its_own(core: Core, name: str) -> None:
+    Path("sub").mkdir()
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file "
+    assert run(line + name) == 0
+    assert json.loads(Path(name).read_text())["mintick"] == 0.1
+
+
+def test_a_market_file_that_has_come_meanwhile_stays(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fetch(_request: object, _house: object, _progress: object) -> dict[str, object]:
+        Path("btc.json").write_text("mine")
+        return core.result
+
+    monkeypatch.setattr(core, "fetch", fetch)
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line) == 2
+    said = capsys.readouterr()
+    assert Path("btc.json").read_text() == "mine"
+    assert said.out.startswith("btc.csv: 2,880 bars of 1m")
+    assert "Price step 0.10, size step 0.001." in said.out
+    assert said.err == (
+        "error: btc.csv is ready, but btc.json can't be written: File exists. The steps stand "
+        "above.\n"
+    )
+
+
+def test_a_market_file_is_not_written_through_a_link(core: Core) -> None:
+    Path("other.json").write_text("mine")
+    try:
+        Path("btc.json").symlink_to("other.json")
+    except OSError:
+        pytest.skip("this system makes no links")
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + " --overwrite") == 2
+    assert Path("other.json").read_text() == "mine"
+    assert Path("btc.json").is_symlink() and not core.asked
+    assert sorted(path.name for path in Path().iterdir()) == ["btc.json", "other.json"]
+
+
+def test_a_market_file_that_cannot_be_put_in_its_place_leaves_nothing_behind(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def replace(_part: object, _path: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    Path("btc.json").write_text("mine")
+    monkeypatch.setattr("os.replace", replace)
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + " --overwrite") == 2
+    assert "btc.json can't be written: Permission denied" in capsys.readouterr().err
+    assert Path("btc.json").read_text() == "mine"
+    assert [path.name for path in Path().iterdir()] == ["btc.json"]
+
+
+def test_contracts_are_no_size_step_in_coins(core: Core) -> None:
+    core.result.update(volume_unit="contracts")
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 --market-file btc.json") == 0
+    assert "mincontract" not in json.loads(Path("btc.json").read_text())
+
+
+@pytest.mark.parametrize(("error", "code", "words"), [
+    (CoreError("exists", "exists: btc.csv already exists", 2), 2,
+     "btc.csv is there already. Name another file, or add --overwrite."),
+    (CoreError("lock", "lock: another download is writing this file", 2), 2,
+     "another download is writing this file"),
+    (CoreError("lock", 'conflict: download started by {"request":{"market":"BINANCE:X"}}', 2), 2,
+     "another command has begun btc.csv: "),
+    (CoreError("market", "unknown market 'BTCUSD'. Similar names: BTCUSDT", 2), 2,
+     "unknown market 'BTCUSD'. Similar names: BTCUSDT"),
+    (CoreError("option", "2021-01-03 00:00 (UTC) hasn't come yet. Leave the second day out for "
+               "everything up to now", 2), 2,
+     "error: 2021-01-03 00:00 (UTC) hasn't come yet. Leave the second day out for everything up "
+     "to now.\n"),
+    (CoreError("retry", "No answer from the exchange"), 1,
+     "No answer from the exchange. What has come stays beside btc.csv. Start the same command "
+     "again, and it goes on there."),
+    (KeyboardInterrupt(), 1,
+     "stopped. What has come stays beside btc.csv. Start the same command again, and it goes on "
+     "there."),
+])
+def test_what_went_wrong_has_a_sentence(
+    core: Core, capsys: pytest.CaptureFixture[str], error: BaseException, code: int, words: str,
+) -> None:
+    core.error = error
+    Path("btc.csv.fetching").write_bytes(b"timestamp,open,high,low,close,volume\n")
+    Path("btc.csv.fetching.json").write_text('{"fetch_v1":{"len":37}}')
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == code
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert words in said.err
+
+
+@pytest.mark.parametrize(("error", "words"), [
+    (CoreError("network", "No answer from the exchange"), "error: No answer from the exchange.\n"),
+    (CoreError("io", "io: File name too long (os error 36)"),
+     "error: btc.csv can't be written: File name too long.\n"),
+    (CoreError("io", 'io: Permission denied (os error 13) at path "folder/.tmp"'),
+     "error: btc.csv can't be written: Permission denied.\n"),
+    (KeyboardInterrupt(), "stopped.\n"),
+])
+def test_nothing_is_promised_where_nothing_has_come(
+    core: Core, capsys: pytest.CaptureFixture[str], error: BaseException, words: str,
+) -> None:
+    core.error = error
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 1
+    assert capsys.readouterr().err == words
+
+
+@pytest.mark.parametrize("names", ["-o data/btc.csv", "-o btc.csv --market-file data/btc.json"])
+def test_a_folder_that_is_not_there_is_named_before_anything_is_asked(
+    core: Core, capsys: pytest.CaptureFixture[str], names: str,
+) -> None:
+    assert run(f"BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 {names}") == 2
+    assert core.asked == []
+    assert capsys.readouterr().err == "error: there is no folder 'data'.\n"
+
+
+@pytest.mark.parametrize("name", ["btc.csv", "btc.json"])
+@pytest.mark.parametrize("kind", ["pipe", "folder"])
+@pytest.mark.parametrize("more", ["", " --overwrite"])
+def test_what_is_no_file_is_never_replaced(
+    core: Core, capsys: pytest.CaptureFixture[str], name: str, kind: str, more: str,
+) -> None:
+    if kind == "folder":
+        Path(name).mkdir()
+    elif hasattr(os, "mkfifo"):
+        os.mkfifo(name)
+    else:
+        pytest.skip("this system has no named pipes")
+    before = Path(name).stat().st_mode
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + more) == 2
+    assert core.asked == []
+    said = f"error: {name} isn't an ordinary file. Name another one.\n"
+    assert capsys.readouterr().err == said
+    assert Path(name).stat().st_mode == before
+    assert [path.name for path in Path().iterdir()] == [name]
+
+
+@pytest.mark.parametrize("fails", ["write", "close"])
+@pytest.mark.parametrize("more", ["", " --overwrite"])
+def test_a_full_disk_leaves_no_half_market_file(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    fails: str, more: str,
+) -> None:
+    class Full:
+        def __init__(self, file: Any) -> None:
+            self.file = file
+
+        def write(self, text: str) -> None:
+            self.file.write(text[:5])
+            if fails == "write":
+                raise OSError(28, "No space left on device")
+
+        def __enter__(self) -> Full:
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            self.file.close()
+            if fails == "close":
+                raise OSError(28, "No space left on device")
+
+    def opened(path: Path, mode: str = "r", *words: Any, **named: Any) -> Any:
+        file = real(path, mode, *words, **named)
+        return Full(file) if mode == "x" else file
+
+    if more:
+        Path("btc.json").write_text("mine")
+    real = Path.open
+    monkeypatch.setattr(Path, "open", opened)
+    line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
+    assert run(line + more) == 2
+    assert capsys.readouterr().err == (
+        "error: btc.csv is ready, but btc.json can't be written: No space left on device. "
+        "The steps stand above.\n"
+    )
+    assert [path.name for path in Path().iterdir()] == (["btc.json"] if more else [])
+    assert not more or Path("btc.json").read_text() == "mine"
+
+
+def test_a_system_without_the_compiled_part(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def missing() -> object:
+        raise ImportError("the compiled part is there for five systems")
+
+    monkeypatch.setattr(command, "_compiled", missing)
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01") == 2
+    assert "the compiled part is there for five systems" in capsys.readouterr().err
+
+
+def test_a_line_for_each_month_and_how_long_it_still_takes(
+    core: Core, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = iter([0.0, 10.0, 20.0, 30.0, 40.0])
+    monkeypatch.setattr(command, "monotonic", lambda: next(clock))
+    core.steps = [
+        {"next_ms": FIRST + day * DAY, "bars": day * 1440, "requests": day}
+        for day in (1, 2, 5, 10)
+    ]
+    assert run("BINANCE:BTCUSDT.P 1m 2020-12-30 2021-01-11 -o btc.csv") == 0
+    said = capsys.readouterr().err.splitlines()
+    assert said[0] == "2021-01-02: 1,440 bars, 25 %"
+    assert all("bars" in line for line in said) and len(said) <= 4
+
+
+def test_the_time_that_is_left_counts_what_this_run_has_loaded(
+    core: Core, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A download that goes on at half the way has not loaded that half in its first seconds."""
+    clock = iter([0.0, 1.0, 61.0, 121.0])
+    monkeypatch.setattr(command, "monotonic", lambda: next(clock))
+    core.steps = [
+        {"next_ms": FIRST + day * DAY, "bars": day * 1440, "requests": day}
+        for day in (50, 55, 60)
+    ]
+    assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-04-11 -o btc.csv") == 0
+    assert capsys.readouterr().err.splitlines() == [
+        "2021-02-20: 72,000 bars, 50 %",
+        "2021-02-25: 79,200 bars, 55 %, about 9 minutes left",
+        "2021-03-02: 86,400 bars, 60 %, about 8 minutes left",
+    ]
+
+
+def test_names_that_fit(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run("--markets BINANCE:btc") == 0
+    assert core.query == "btc"
+    assert capsys.readouterr().out == (
+        "BINANCE:BTCUSDT.P  perpetual, price step 0.10, size step 0.001\n"
+        "BINANCE:BTCUSDT  spot, price step 0.10, size step 0.00001\n"
+    )
+    assert run("--markets BINANCE") == 0
+    assert core.query == ""
+
+
+def test_empty_search_uses_the_exchange_title(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(core, "markets", lambda source, query: [])
+    assert run("--markets BINANCE:mist") == 1
+    assert capsys.readouterr().err == "Binance has no market with mist in its name\n"
+
+
+def test_a_market_that_cannot_be_read_is_named_in_the_list(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    broken = {"id": "BTCUSDT", "tv": "BTCUSDT", "fault": "Missing Binance LOT_SIZE."}
+    monkeypatch.setattr(core, "markets", lambda _house, _query: [broken, LISTING])
+    assert run("--markets BINANCE:btc") == 0
+    assert capsys.readouterr().out == (
+        "BINANCE:BTCUSDT  can't be downloaded: Missing Binance LOT_SIZE\n"
+        "BINANCE:BTCUSDT.P  perpetual, price step 0.10, size step 0.001\n"
+    )
+
+
+@pytest.mark.parametrize(("error", "code", "words"), [
+    (CoreError("retry", "No answer from the exchange."), 1,
+     "error: No answer from the exchange.\n"),
+    (CoreError("format", "Does this network want you to sign in first?"), 1,
+     "error: Does this network want you to sign in first?\n"),
+    (CoreError("region", "BINANCE isn't open to your country", 2), 2,
+     "error: BINANCE isn't open to your country.\n"),
+    (KeyboardInterrupt(), 1, "stopped.\n"),
+])
+def test_a_list_that_does_not_come_has_a_sentence(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    error: BaseException, code: int, words: str,
+) -> None:
+    def refuse(_house: object, _query: str) -> list[dict[str, object]]:
+        raise error
+
+    monkeypatch.setattr(core, "markets", refuse)
+    assert run("--markets BINANCE:btc") == code
+    assert capsys.readouterr().err == words
+
+
+def test_the_command_is_installed_with_the_package() -> None:
+    text = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    assert 'pineforge-fetch = "pineforge_data.cli.fetch:main"' in text
+
+
+def test_the_exchanges_are_those_whose_module_is_in_the_package() -> None:
+    assert fetch.houses() == ["BINANCE"]
+    assert fetch.house("BINANCE").describe()["title"] == "Binance"
+    for name in fetch.houses():
+        assert fetch.house(name.lower()).describe()["name"] == name
+    with pytest.raises(fetch.FetchError, match="Unknown venue: _house"):
+        fetch.house("_house")

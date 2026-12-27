@@ -415,7 +415,7 @@ fn run<'py>(
         return Err(option("Expected whole closed bars, in increasing UTC order"));
     }
     let mut queue = Queue::new(&description)?;
-    let catalogue = catalogue(house, &mut queue, "")?;
+    let catalogue = catalogue(house, &mut queue, "", Some(name.1))?;
     let clock = queue.first_clock.ok_or_else(|| option("Missing catalogue clock"))?;
     let now = clock.now();
     let end = clock.end(start, requested, step, anchor, size).map_err(|s| option(&s))?;

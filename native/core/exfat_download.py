@@ -120,6 +120,15 @@ def trial():
         overwritten = run(whole)
         assert overwritten == fresh
 
+        # Where the exchange refuses only the perpetuals' list, spot markets still load.
+        refused = 451, {"code": 0, "msg": "Service unavailable from a restricted location."}
+        with patch.dict(replies, {PERP: refused}):
+            assert run(whole) == fresh
+        files = PRICES.read_bytes(), FACTS.read_bytes()
+        with patch.dict(replies, {SPOT: refused}):
+            run([SPOT, PERP], 2, "restricted location")
+        assert files == (PRICES.read_bytes(), FACTS.read_bytes())
+
         # Interrupt an overwrite after the first page is durable.
         PRICES.write_bytes(b"old prices")
         FACTS.write_bytes(b"old facts")

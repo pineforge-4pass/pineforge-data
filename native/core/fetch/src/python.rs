@@ -82,8 +82,10 @@ fn catalogue<'py>(
     house: &Bound<'py, PyAny>,
     queue: &mut net::Queue,
     query: &str,
+    wanted: Option<&str>,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = house.py();
+    let mut region = None;
     let mut seen = HashSet::new();
     let mut rows = Vec::new();
     let mut charts = HashMap::<String, usize>::new();
@@ -97,7 +99,13 @@ fn catalogue<'py>(
             if seen.len() >= 10000 || !seen.insert(url) {
                 return Err(failure(py, "format", "Repeated or unbounded market pagination", None));
             }
-            let reply = queue.ask(house, &question)?;
+            let reply = match queue.ask(house, &question) {
+                Err(e) if e.is_instance_of::<FetchError>(py) && e.value(py).getattr("code")?.eq("region")? => {
+                    region.get_or_insert(e);
+                    break;
+                }
+                other => other?,
+            };
             let bytes = PyBytes::new(py, &reply.body);
             let page = house.call_method1("read_markets", (&question, &reply.headers, &bytes))?;
             let (items, next) = if page.is_instance_of::<PyList>() {
@@ -158,6 +166,15 @@ fn catalogue<'py>(
             result.append(row)?;
         }
     }
+    if let Some(error) = region {
+        // An unseen chart may share a native ID with a different instrument.
+        if result.is_empty() || wanted.is_some_and(|s| !charts.contains_key(&s.to_ascii_uppercase())) {
+            return Err(error);
+        }
+        if wanted.is_none() {
+            result.get_item(result.len()-1)?.set_item("region", error.value(py).getattr("message")?)?;
+        }
+    }
     if !usable {
         return Err(failure(py, "format", "No usable market listings", None));
     }
@@ -170,7 +187,7 @@ fn markets<'py>(house: &Bound<'py, PyAny>, query: &str) -> PyResult<Bound<'py, P
     let run = || -> PyResult<_> {
         let mut queue = net::Queue::new(&house.call_method0("describe")?)?;
         // A named fault explains why a known instrument cannot be fetched.
-        catalogue(house, &mut queue, query)
+        catalogue(house, &mut queue, query, None)
     };
     run().map_err(|e| {
         if e.is_instance_of::<FetchError>(py) || !e.is_instance_of::<PyException>(py) {

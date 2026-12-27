@@ -440,6 +440,9 @@ def _list_markets(core: Any, text: str) -> int:
         )
     if len(found) > _NAMES:
         print(f"and {len(found) - _NAMES:,} more; name more of it")
+    if found and (region := found[-1].get("region")):
+        sys.stdout.flush()
+        _say(region, error=True)
     if not found:
         title = source.describe().get("title", venue)
         _say(f"{title} has no market with {query} in its name", error=True)

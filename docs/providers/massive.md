@@ -97,7 +97,7 @@ long that is at five a minute. Let all your downloads wait in one queue.
 
 The newest bar may still be going on. A header `date` in the answer tells the time at Massive, and then only bars that
 are over count. In a browser that header can't be seen, and the prices of some plans come with a delay. Then the last
-bar is left out until a later one has come.
+bar is left out until a later one has come or a day has passed.
 
 To see over many months whether something is missing, hand their facts, in order and with those of the empty months, to
 `pineforge_data.coverage.month_coverage(parts, timeframe_ms=60_000, closes=True)`. For coins say `closes=False`.

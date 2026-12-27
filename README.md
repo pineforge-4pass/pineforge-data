@@ -9,10 +9,6 @@
 >
 > **Up to version 0.6.3 every run of `pineforge-backtest` counted in whole cents and didn't say so.** Coins and currency pairs with a smaller step, such as DOGE, SHIB and PEPE, got no trades or trades at wrong prices. Where the step is larger, such as 0.1 for Bitcoin's perpetual, stops and targets that a script gives in steps lay too close. Run such backtests again. The result of others can change a little as well, because sizes now follow the exchange's own step.
 
-<!-- two separate notes -->
-
-> **Coinbase's own bars:** outside the busiest markets a bar can hold trades that were made after its end, some of them many minutes later. Its close is then a later price, and in the quietest markets such a trade counts again in the one-minute bar to which it belongs. We compared the one-minute bars of 14 October and 9 December 2026 with the single trades. The close was another one in fewer than 1 of 100 bars of BTC-USD, 8 of LTC-USD, 23 of LINK-USD, 34 of BAT-USD, and 38 to 43 of FARM-USD, SNX-USD and CHZ-USD. The largest difference was 0.1 to 0.3 percent in the first three markets and 1.3 to 4.6 percent in the others. In the last five markets hourly bars differ even more often, and at least half of the daily bars do (compared over longer stretches of October and December). Bars made of Coinbase's single trades are right; this package doesn't make them yet.
-
 Fetch normalized market data and run raw PineScript strategies through
 PineForge.
 
@@ -152,7 +148,7 @@ local versus remote execution.
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
 ```
 
-One command writes the candles of one market at Binance, Bybit or OKX into one price file,
+One command writes the candles of one market at Binance, Bybit, Coinbase or OKX into one price file,
 as the exchange has them. If it stops, the same command goes on where it was. At the end it says
 what is missing. No account, no key. It runs on Linux, macOS and Windows; the
 [guide](https://pineforge-4pass.github.io/pineforge-data/fetch/) has the rest.

@@ -276,15 +276,17 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
                 f"{subject} before {venue}'s first bar of this market: {where}. "
                 "An earlier listing under the same name, if there was one, isn't in the file."
             )
-    if holes:
+    if facts["quiet"]:
+        count = result["missing_bars"] - sum(gap["count"] for gap in outside)
+        unit = "minute" if step == 60_000 else "interval"
+        if count:
+            lines.append(f"{count:,} {unit}{' has' if count == 1 else 's have'} no bar.")
+    elif holes:
         count = sum(gap["count"] for gap in holes)
-        why = (
-            "This exchange writes no bar where nobody has traded:" if facts["quiet"]
-            else "The exchange was asked twice and has none there:"
-        )
         lines.append(
             f"{_bars(count)} {'is' if count == 1 else 'are'} missing in {len(holes):,} "
-            f"place{'' if len(holes) == 1 else 's'}. {why}"
+            f"place{'' if len(holes) == 1 else 's'}. "
+            "The exchange was asked twice and has none there:"
         )
         lines += [
             f"  {_span(gap['a'], gap['count'], step)}, {_bars(gap['count'])}"

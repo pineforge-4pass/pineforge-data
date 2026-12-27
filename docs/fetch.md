@@ -3,7 +3,8 @@
 [Check a price file](price-check.md) · [Backtest](backtesting.md)
 
 One command writes the candles of one market into one price file, straight from the
-exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit) or [OKX](#okx).
+exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit),
+[Coinbase](#coinbase) or [OKX](#okx).
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -174,6 +175,18 @@ and whether you may pass them on.**
   `BYBIT:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
   [Longer bars](#bars-longer-than-a-day) are made of days.
+- **The volume** counts coins.
+
+## Coinbase
+
+**Before you download, read Coinbase's own terms: they say what you may use the data for,
+and whether you may pass them on.**
+[Coinbase's terms](https://www.coinbase.com/legal/market_data)
+
+- **Markets:** spot, such as `COINBASE:BTCUSD`.
+- **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
+- The command reports how many intervals have no bar. `--json` gives this count in
+  `missing_bars` without listing the individual intervals.
 - **The volume** counts coins.
 
 ## OKX

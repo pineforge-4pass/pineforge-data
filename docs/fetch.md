@@ -4,7 +4,8 @@
 
 One command writes the candles of one market into one price file, straight from the
 exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit),
-[Coinbase](#coinbase) or [OKX](#okx).
+[Coinbase](#coinbase) or [OKX](#okx). Each has terms of its own for its prices, linked in
+its part of this page: read them first.
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -48,8 +49,8 @@ command says that it isn't there.
 | | |
 |---|---|
 | the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well; where the spot market and the perpetual share it, as at Binance and Bybit, you get the spot market |
-| the size of a bar | `1m` to `1d`, depending on the exchange; `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
-| the first day | such as `2021-01-01`, in UTC |
+| the size of a bar | `1m` to `1d`, depending on the exchange; `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Other lengths](#bars-of-other-lengths) are made of these |
+| the first day | such as `2021-01-01`, in UTC; with a time of day `2021-01-01T08:00Z` or `2021-01-01T16:00+08:00` |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
 `-o FILE` names the price file. Without it the name is made of the market, the size and the
@@ -76,8 +77,10 @@ It distinguishes two kinds of gaps:
 
 - The market didn't exist yet, or no longer: those days lie before its first bar or after its
   last one.
-- The exchange has no bar there. It was asked twice. Some exchanges write none for a minute
-  in which nobody traded; the command says so.
+- The exchange has no bar there. It was asked twice.
+
+For a minute in which nobody traded, Binance, Bybit and OKX write a bar with the volume 0.
+Coinbase mostly writes none.
 
 For [Binance](#binance), the command also tells you if it could not compare some bars or
 hours. A file can have every bar and still lack trades.
@@ -86,8 +89,8 @@ If the exchange doesn't answer, there is no finished file, so an incomplete one 
 like a whole one.
 
 Now and then an exchange shows minutes without a trade that it fills hours later. If a
-market that otherwise trades all the time stands still in your file, the command names the
-place. Download such recent days once more the next day.
+market that otherwise trades all the time stands still in your file for ten bars or more,
+the command names the place. Download such recent days once more the next day.
 
 ## If it stops
 
@@ -122,12 +125,24 @@ echo '{"path": "btc.csv"}' > btc-bars.json
 pineforge-backtest --pine strategy.pine --provider csv --provider-config btc-bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
 ```
 
-### Bars longer than a day
+At the end it says how many trades there were and what they brought. Everything else stands
+in `report.json`; an older report of that name is replaced.
 
-For bars of two or three days, or of a week, load `1d` and give the backtest `--timeframe 1d`
-together with `--script-timeframe 3D` (or `2D`, `1W`). It joins the days as a TradingView chart
-does: two- and three-day bars begin anew each 1 January, weeks on Monday. Let the file begin on
-a 1 January (for weeks on a Monday), so that the first bar is whole.
+### Bars of other lengths
+
+No exchange has bars of every length. Load the longest ones that fit into yours, and let the
+backtest join them:
+
+| Your bars | Load | Say to the backtest |
+|---|---|---|
+| 4 hours, at Coinbase | `1h` | `--timeframe 1h --script-timeframe 4h` |
+| 8 hours, at Bybit or OKX | `4h` | `--timeframe 4h --script-timeframe 8h` |
+| 45 minutes | `15m` | `--timeframe 15m --script-timeframe 45m` |
+| 3 days, 2 days, a week | `1d` | `--timeframe 1d --script-timeframe 3D`, `2D` or `1W` |
+
+It joins days as a TradingView chart does: two- and three-day bars begin anew each 1 January,
+weeks on Monday. Let the file begin on a 1 January (for weeks on a Monday), so that the first
+bar is whole.
 
 ## Binance
 
@@ -150,7 +165,7 @@ and whether you may pass them on.**
   what the public archive has. Some of those files lack trades on a few days
   ([the days that we know of](https://github.com/pineforge-4pass/pineforge-engine/issues/1812)).
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h` and `1d`; for
-  spot `1s` as well. [Longer bars](#bars-longer-than-a-day) are made of days.
+  spot `1s` as well. [Other lengths](#bars-of-other-lengths) are made of these.
 - **Where they come from:** bars come out of the month files in Binance's public archive, also
   for a part of a month, and each file is held against its published checksum; `1s` comes out
   of the day files. Where a file isn't there, the command asks Binance's public API.
@@ -175,10 +190,14 @@ and whether you may pass them on.**
 and whether you may pass them on.**
 [Bybit's terms](https://www.bybit.com/en/help-center/article/Terms-of-Service)
 
+```bash
+pineforge-fetch BYBIT:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc-bybit.csv --market-file btc-bybit.json
+```
+
 - **Markets:** spot, such as `BYBIT:BTCUSDT`, and the perpetuals against USDT and USDC, such as
   `BYBIT:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`.
-  [Longer bars](#bars-longer-than-a-day) are made of days.
+  [Other lengths](#bars-of-other-lengths) are made of these.
 - **The volume** counts coins.
 
 ## Coinbase
@@ -187,11 +206,13 @@ and whether you may pass them on.**
 and whether you may pass them on.**
 [Coinbase's terms](https://www.coinbase.com/legal/market_data)
 
+```bash
+pineforge-fetch COINBASE:BTCUSD 1h 2025-01-01 2026-01-01 -o btc-coinbase.csv --market-file btc-coinbase.json
+```
+
 - **Markets:** spot, such as `COINBASE:BTCUSD`.
 - **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
-  [Longer bars](#bars-longer-than-a-day) are made of days.
-- **For bars of four hours** load `1h` and run the strategy with
-  `--timeframe 1h --script-timeframe 240`.
+  [Other lengths](#bars-of-other-lengths) are made of these.
 - **Minutes without a trade** mostly have no bar at Coinbase. The command counts the missing
   ones and doesn't list them, even where a busy market stood still; `--json` has the number
   in `missing_bars`.
@@ -203,11 +224,15 @@ and whether you may pass them on.**
 and whether you may pass them on.**
 [OKX's terms](https://www.okx.com/help/terms-of-service)
 
+```bash
+pineforge-fetch OKX:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc-okx.csv --market-file btc-okx.json
+```
+
 - **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT, such as
   `OKX:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`; for `1s`,
   OKX advertises three months of history. Older bars may also be available.
-  [Longer bars](#bars-longer-than-a-day) are made of days.
+  [Other lengths](#bars-of-other-lengths) are made of these.
 - **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
   clock of Hong Kong; then the numbers differ.
 - **The volume** counts coins, for the perpetuals too.

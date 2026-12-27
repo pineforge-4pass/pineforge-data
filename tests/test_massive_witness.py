@@ -11,6 +11,7 @@ from pineforge_data.page import Refusal, provider
 
 MINUTE = 60000
 DAY = 1440 * MINUTE
+WEEK = 7 * DAY
 START = 1736121600000  # Monday
 
 
@@ -40,9 +41,9 @@ def test_thin_pair_empty_continuation(monkeypatch, status):
              reply(status=status)]
     data, facts = read(monkeypatch, pages, end, end)
     assert data.splitlines()[1:] == [f"{START},7,9,4,8,5".encode()]
-    # Late trades change a bar for a quarter of an hour, and its day until the end.
+    # Late trades change a bar for a quarter of an hour, and corrections for days.
     assert facts["covered_through_ms"] == last - 15 * MINUTE
-    assert facts["settled_through_ms"] == end - DAY
+    assert facts["settled_through_ms"] == end - WEEK
     assert facts["gaps"] == [[START + MINUTE, last - 15 * MINUTE]]
 
 
@@ -51,7 +52,8 @@ def test_old_trade_does_not_prove_a_quiet_tail(monkeypatch, times):
     end = START + 3 * DAY
     for now, cutoff in [(end, end - DAY), (end + 700 * DAY, end)]:
         data, facts = read(monkeypatch, [reply(*times)], end, now)
-        assert facts["covered_through_ms"] == facts["settled_through_ms"] == cutoff
+        assert facts["covered_through_ms"] == cutoff
+        assert facts["settled_through_ms"] == min(cutoff, now - WEEK)
         assert facts["gaps"] == [[START + len(times) * MINUTE, cutoff]]
         assert len(data.splitlines()) == 1 + len(times)
 

@@ -84,7 +84,8 @@ def test_any_delayed_page_cuts_coverage_at_the_last_safe_minute(
     assert data.splitlines()[1:] == [f"{START},5,8,4,6,12".encode()]
     assert facts["last_ms"] == START and facts["rows"] == 1
     assert facts["gaps"] == [[START + MINUTE, STOP - MINUTE]]
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == STOP - MINUTE
+    assert facts["covered_through_ms"] == STOP - MINUTE
+    assert facts["settled_through_ms"] == STOP - MINUTE - 6 * DAY
 
 
 @pytest.mark.parametrize("kind,symbol,frame,width", [
@@ -102,7 +103,8 @@ def test_delayed_resume_stops_at_a_complete_bar(monkeypatch, kind, symbol, frame
     data, facts = asyncio.run(source.month(kind, symbol, frame, start, end))
     assert data.splitlines()[1:] == [f"{start},5,8,4,6,12".encode()]
     assert facts["to_ms"] == end and facts["gaps"] == []
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == start + width
+    assert facts["covered_through_ms"] == start + width
+    assert facts["settled_through_ms"] == start + (now - 7 * DAY - start) // width * width
     assert facts["rows"] == 1 and facts["last_ms"] == start
     if frame == "1w":
         assert facts["last_trade_day_ms"] == start
@@ -153,5 +155,5 @@ def test_a_delayed_window_exactly_one_day_old_can_precede_a_quiet_window(
     source = provider("massive", request=request)
     _, facts = asyncio.run(source.month(*STOCK, START, end))
     assert facts["covered_through_ms"] == end - 15 * MINUTE
-    assert facts["settled_through_ms"] == split
+    assert facts["settled_through_ms"] == end - 7 * DAY
     assert facts["gaps"] == [[START, split - MINUTE], [split, end - 15 * MINUTE]]

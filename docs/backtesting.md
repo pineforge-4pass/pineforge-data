@@ -60,7 +60,7 @@ the disk is full.
 
 `--start` and `--end` accept Unix milliseconds or timezone-aware ISO-8601. The
 end is exclusive. For a run up to now, name an end that lies ahead, such as
-tomorrow: the run goes up to the last finished bar.
+midnight tomorrow: the run goes up to the last finished bar.
 
 `--engine-timeframe` defaults to a Pine-compatible conversion of the provider
 timeframe, and `--script-timeframe` defaults to the engine timeframe. Both read

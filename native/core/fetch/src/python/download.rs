@@ -545,7 +545,13 @@ fn run<'py>(
         Some(saved) => {
             let prior = saved.as_i64().filter(|&ms| ms >= 0 && aligned(ms))
                 .ok_or_else(|| io("invalid checkpoint opening".into()))?;
-            if found.unwrap_or(start) < prior {
+            if found.is_none() && start < prior {
+                return Err(option(&format!(
+                    "{title} can't confirm the first bar with which this download began. \
+                     Try again in a minute. What has come stays where it is."
+                )));
+            }
+            if found.is_some_and(|ms| ms < prior) {
                 return Err(option(&format!(
                     "{title} now names another first bar for this market than when this download began. \
                      Start again with another file name; what has come stays where it is"

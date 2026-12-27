@@ -12,12 +12,14 @@ test = false
 doctest = false
 
 [features]
-default = ["fetch"]
+default = ["check", "fetch"]
 fetch = ["dep:pineforge-fetch-core"]
+check = ["dep:pineforge-price-python"]
 
 [dependencies]
 pyo3 = { version = "=0.27.2", features = ["abi3-py311", "extension-module"] }
 pineforge-fetch-core = { path = "../../fetch", features = ["python"], optional = true }
+pineforge-price-python = { path = "..", optional = true }
 
 [build-dependencies]
 pyo3-build-config = "=0.27.2"

@@ -62,7 +62,8 @@ def test_no_evidence_no_coverage(monkeypatch):
         read(monkeypatch, [reply(START)], end, end)
     assert error.value.code == "delayed"
     assert str(error.value) == (
-        "The newest bars can still change. Ask for a longer range, or again later."
+        "The bars you asked for are too new: late trades can still change them. "
+        "Ask for a longer range, or again later."
     )
 
 

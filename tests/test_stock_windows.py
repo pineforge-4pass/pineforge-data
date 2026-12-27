@@ -124,7 +124,8 @@ def test_no_period_old_enough_has_its_own_reason(monkeypatch, frame, days):
     assert request.await_count == len(pages)
     assert error.value.code == "delayed"
     assert str(error.value) == (
-        "The newest bars can still change. Ask for a longer range, or again later."
+        "The bars you asked for are too new: late trades can still change them. "
+        "Ask for a longer range, or again later."
     )
 
 

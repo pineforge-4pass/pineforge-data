@@ -23,19 +23,28 @@ QUIET = False
 WARNING = ""
 _DAY = 86_400_000
 SIZES = {
-    # No 3d: Binance counts those bars from each market's own first day, on no common grid.
-    "1s": 1000,  # Spot only. Calendar months (1M) have no fixed duration.
+    "1s": 1000,  # Spot only.
     **{f"{m}m": m * 60_000 for m in (1, 3, 5, 15, 30)},
     **{f"{h}h": h * 3_600_000 for h in (1, 2, 4, 6, 8, 12)},
-    "1d": _DAY, "1w": 7 * _DAY,
+    # Nothing longer. Binance counts 3d from each market's own first day, on no common grid, and
+    # in quiet markets a week of its own can open at another price than its first day.
+    "1d": _DAY,
 }
 HOSTS = ["data-api.binance.vision", "fapi.binance.com", "data.binance.vision"]
 _SPOT = f"https://{HOSTS[0]}/api/v3/"
 _PERP = f"https://{HOSTS[1]}/fapi/v1/"
+_FILES = f"https://{HOSTS[2]}/data/"
 _KLINES = {"spot": _SPOT + "klines", "perpetual": _PERP + "klines"}
 _ARCHIVE = {"spot": "spot", "perpetual": "futures/um"}
 _EPOCH = date(1970, 1, 1)
-ANCHOR_MS = {"1w": 4 * _DAY}  # UTC weeks start on Monday.
+# Binance restarted its candles in the middle of bars: on 24 September 2019 (BTCUSDT.P), 11 December
+# 2019 (ETHUSDT.P), 16 and 17 January 2020 (XRPUSDT.P) bars of every size lack trades. In all
+# perpetuals of that time, compared up to 2021, nothing later does.
+_PERPETUALS_FROM = 1_580_515_200_000
+_LEFT_OUT = (
+    "Binance's bars of perpetuals before 1 February 2020 aren't used: some lack most of their "
+    "trades"
+)
 _LIMIT = 1000
 _CANDLE_WIDTH = 12  # Both endpoints include six fields after base volume.
 # Binance REST: exchangeInfo (minute REQUEST_WEIGHT and call weight), klines
@@ -109,7 +118,7 @@ def _bound(row: dict[str, object], key: str) -> int | None:
 
 def _listing(row: dict[str, object], spot: bool) -> Market | None:
     status = _field(row, "status")
-    first = stop = None
+    begins = stop = left_out = None
     if spot:
         if "contractType" in row or "marginAsset" in row or "contractSize" in row:
             raise FetchError("form", "Binance returned a contract in the spot catalogue.")
@@ -127,6 +136,8 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
         if _field(row, "marginAsset") != _field(row, "quoteAsset"):
             return None
         first = _bound(row, "onboardDate")
+        if first is not None and first < _PERPETUALS_FROM:
+            begins, left_out = _PERPETUALS_FROM, _LEFT_OUT
         # A live perpetual's deliveryDate is a placeholder, not its last bar.
         if status in ("DELIVERED", "SETTLED", "CLOSE", "DELISTED"):
             stop = _bound(row, "deliveryDate")
@@ -144,7 +155,7 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
     return Market(
         symbol, symbol if spot else symbol + ".P", base, quote,
         "spot" if spot else "perpetual",
-        price_step, size_step, None, stop,
+        price_step, size_step, begins, stop, left_out=left_out,
     )
 
 
@@ -180,11 +191,10 @@ def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:
         choices = " ".join(allowed)
         raise FetchError("form", f"Binance {market.kind} supports these fixed sizes: {choices}.")
     step = SIZES[size]
-    origin = ANCHOR_MS.get(size, 0)
     if (
         type(start_ms) is not int or type(stop_ms) is not int
         or not 0 <= start_ms < stop_ms < 2**63
-        or (start_ms - origin) % step or (stop_ms - origin) % step
+        or start_ms % step or stop_ms % step
     ):
         raise FetchError("form", "Expected whole Binance bars in increasing UTC milliseconds.")
     return step
@@ -215,7 +225,7 @@ def oldest(
     opening = rows[0][0] if len(rows[0]) == _CANDLE_WIDTH else None
     if (
         type(opening) is not int or not 0 <= opening < 253402300800000
-        or (opening - ANCHOR_MS.get(size, 0)) % SIZES[size]
+        or opening % SIZES[size]
     ):
         raise bad
     return opening
@@ -253,17 +263,14 @@ def _file(kind: str, symbol: str, size: str, day: date) -> str:
     period, date_text = ("daily", day.isoformat()) if size == "1s" else (
         "monthly", day.isoformat()[:7]
     )
-    base = f"https://data.binance.vision/data/{_ARCHIVE[kind]}/{period}/klines"
+    base = f"{_FILES}{_ARCHIVE[kind]}/{period}/klines"
     product = quote(symbol, safe="")
     return f"{base}/{product}/{size}/{product}-{size}-{date_text}.zip"
 
 
 def archive_pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
     """Read each overlapping archive, keeping only the requested bars."""
-    step = _step(market, size, start_ms, stop_ms)
-    if step > _DAY:
-        yield from pages(market, size, start_ms, stop_ms)
-        return
+    _step(market, size, start_ms, stop_ms)
     cursor = start_ms
     while cursor < stop_ms:
         day, _, limit = _period(size, cursor)
@@ -306,7 +313,7 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
         step = SIZES.get(size)
         day, first, limit = _period(size, start)
         if (
-            step is None or step > _DAY or start % step or stop % step
+            step is None or start % step or stop % step
             or not first <= start < stop <= limit
             or url != _file(product, symbol, size, day)
             or question.get("checksum_url") != url + ".CHECKSUM"
@@ -413,7 +420,7 @@ def check_archive(
 ) -> None:
     """Only an absent ZIP allows fallback. The native reader verifies the SHA and ZIP."""
     url = question.get("url")
-    if not isinstance(url, str) or not url.startswith("https://data.binance.vision/data/"):
+    if not isinstance(url, str) or not url.startswith(_FILES):
         raise FetchError("form", "Unknown Binance archive address.")
     checksum = url == question.get("checksum_url")
     _reject_page(status, body)

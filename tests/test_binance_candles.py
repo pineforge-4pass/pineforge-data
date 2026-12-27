@@ -34,6 +34,26 @@ def test_first_bar_uses_the_market_and_interval(market, endpoint):
         assert err.value.code == ("market" if not bad else "form")
 
 
+@pytest.mark.parametrize(("listed", "begins"), [
+    (1_569_398_400_000, True), (1_580_515_199_999, True), (1_580_515_200_000, False),
+    (START, False), (None, False),
+])
+def test_no_perpetual_begins_before_february_2020(listed: int | None, begins: bool) -> None:
+    # Until 17 January 2020 bars of every size lack trades where Binance restarted its candles.
+    contract = _listing(contractType="PERPETUAL", marginAsset="USD", onboardDate=listed)
+    del contract["isSpotTradingAllowed"]
+    source = house("BINANCE")
+    (perpetual,), (spot,) = (
+        source.read_markets({"url": url}, {}, _info(row))["items"]
+        for url, row in ((PERP_URL, contract), (SPOT_URL, _listing()))
+    )
+    assert ("1 February 2020" in perpetual.get("left_out", "")) == begins
+    for size in binance.sizes_for(PERP):
+        opening = source.oldest(perpetual, size, [])
+        assert opening == 1_580_515_200_000 if begins else opening["tag"] == "first"
+    assert spot["first_ms"] is None and "left_out" not in spot
+
+
 def test_spot_seam_is_one_millisecond_past_the_first_end_time() -> None:
     pages = list(binance.pages(SPOT, "1m", START, 1_704_127_260_000))
     assert [(p.start_ms, p.stop_ms) for p in pages] == [
@@ -214,19 +234,15 @@ def test_a_page_cannot_be_relabelled_as_another_market() -> None:
         binance.tag(PERP, replace(page, url=page.url.replace("RAINUSD", "SUNUSD")))
 
 
-def test_week_starts_on_monday_and_seconds_are_spot_only() -> None:
-    assert binance.ANCHOR_MS["1w"] == 345_600_000
+def test_seconds_are_spot_only() -> None:
     assert set(binance.sizes_for(SPOT)) - set(binance.sizes_for(PERP)) == {"1s"}
-    assert "1M" not in binance.sizes_for(SPOT)
-    (week,) = binance.pages(PERP, "1w", START, START + 604_800_000)
-    assert parse_qs(urlsplit(week.url).query)["limit"] == ["1"]
     (second,) = binance.pages(SPOT, "1s", START, START + 1000)
     assert parse_qs(urlsplit(second.url).query)["endTime"] == ["1704067200999"]
 
 
 @pytest.mark.parametrize(("market", "size", "a", "b"), [
     (PERP, "1s", 0, 1000), (SPOT, "1M", 0, 2_592_000_000),
-    (PERP, "1w", 0, 604_800_000), (SPOT, "1m", -MINUTE, 0),
+    (PERP, "1w", START, START + 604_800_000), (SPOT, "1m", -MINUTE, 0),
     (SPOT, "1m", False, MINUTE), (SPOT, "1m", START, START),
     (SPOT, "1m", START, START - MINUTE), (PERP, "1m", START + 1, START + MINUTE),
     (SPOT, "1m", START, START + MINUTE - 1), (replace(PERP, kind="spot"), "1m", 0, MINUTE),

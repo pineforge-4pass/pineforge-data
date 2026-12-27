@@ -6,7 +6,6 @@ import json
 import os
 import tempfile
 from contextlib import chdir, redirect_stderr, redirect_stdout
-from datetime import date, timedelta
 from decimal import Decimal
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
@@ -18,9 +17,14 @@ from pineforge_data import _core
 from pineforge_data.cli import fetch
 from pineforge_data.fetch import binance
 
-# Weekly bars use Binance REST directly. 1,001 bars need two pages.
-STEP, MONDAY = 7 * 86_400_000, 4 * 86_400_000  # Weeks begin on Monday, the first on 1970-01-05.
-END = date(1970, 1, 5) + timedelta(weeks=1003)
+# The last 1,000 minutes of January and the first of February 1970. Neither month's file is there,
+# so Binance REST is asked for each. The market is two minutes older than the request.
+STEP = 60_000
+BORN = 31 * 86_400_000 - 1002 * STEP
+START, END = "1970-01-31T07:20Z", "1970-02-01T00:01Z"
+JANUARY, FEBRUARY = (
+    f"/data/spot/monthly/klines/MISTUSD/1m/MISTUSD-1m-1970-{month}.zip" for month in ("01", "02")
+)
 SPOT, PERP = "/api/v3/exchangeInfo", "/fapi/v1/exchangeInfo"
 PRICES, FACTS = Path("bars.csv"), Path("market.json")
 PREFIX, JOURNAL = Path("bars.csv.fetching"), Path("bars.csv.fetching.json")
@@ -45,11 +49,11 @@ def values(i):
 
 
 def at(i):
-    return MONDAY + i * STEP
+    return BORN + i * STEP
 
 
 def page(start, stop):
-    path = (f"/api/v3/klines?symbol=MISTUSD&interval=1w&startTime={at(start)}"
+    path = (f"/api/v3/klines?symbol=MISTUSD&interval=1m&startTime={at(start)}"
             f"&endTime={at(stop) - 1}&limit={stop - start}")
     rows = []
     for i in range(start, stop):
@@ -61,7 +65,7 @@ def page(start, stop):
 
 
 def trial():
-    probe = "/api/v3/klines?symbol=MISTUSD&interval=1w&startTime=0&limit=1"
+    probe = "/api/v3/klines?symbol=MISTUSD&interval=1m&startTime=0&limit=1"
     first, rows = page(2, 1002)
     last, tail = page(1002, 1003)
     replies = {SPOT: (200, catalogue()), PERP: (200, catalogue(spot=False)),
@@ -69,7 +73,7 @@ def trial():
     expected_rows = [f"{at(i)},{','.join(values(i))}\n".encode() for i in range(2, 1003)]
     prefix = b"timestamp,open,high,low,close,volume\n" + b"".join(expected_rows[:-1])
     complete = prefix + expected_rows[-1]
-    args = ["BINANCE:MISTUSD", "1w", "1970-01-19", END.isoformat(), "-o", str(PRICES), "--json"]
+    args = ["BINANCE:MISTUSD", "1m", START, END, "-o", str(PRICES), "--json"]
 
     def run(expected, status=0, message="", *, overwrite=True, market=True):
         calls.clear()
@@ -91,14 +95,14 @@ def trial():
         report = json.loads(output)
         requests = report.pop("requests")
         digest = hashlib.sha256(complete).hexdigest()
-        assert requests == (8 if first not in calls else 5)
+        assert requests == (10 if first not in calls else 7)
         assert "opening_ms" not in report
         assert report["bars"] == 1001 and report["sha256"] == digest
         return prices, report, FACTS.read_bytes()
 
     with server(replies) as calls:
         head = [SPOT, PERP, probe]
-        whole = [*head, first, last]
+        whole = [*head, JANUARY, first, FEBRUARY, last]
         fresh = run(whole, overwrite=False)
         assert (fresh[1]["price_step"], fresh[1]["size_step"]) == ("0.02", "0.005")
         market = fresh[1]["market"]
@@ -134,7 +138,7 @@ def trial():
         FACTS.write_bytes(b"old facts")
         replies[SPOT] = 200, catalogue(tick="0.01", lot="0.001")
         with patch.object(fetch._Progress, "__call__", side_effect=KeyboardInterrupt):
-            run([*head, first], 1, "stopped")
+            run([*head, JANUARY, first], 1, "stopped")
         saved = JOURNAL.read_bytes()
         journal = json.loads(saved)
         (version,) = journal.keys() & {"fetch_v1", "fetch_v2"}
@@ -153,7 +157,7 @@ def trial():
         replies[SPOT] = 200, catalogue()
         missing = catalogue()
         del missing["symbols"][0]["filters"][0]["tickSize"]
-        suffix = [*head, last]
+        suffix = [*head, FEBRUARY, last]
         # Both openings precede the requested start. Clipping would hide this change.
         with patch.dict(replies, {probe: (200, page(1, 2)[1])}):
             run(head, 2, "names another first bar")
@@ -182,6 +186,7 @@ if __name__ == "__main__":
         tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory,
         chdir(directory),
         patch.multiple(binance, HOSTS=["localhost"], _SPOT=spot, _PERP=perp,
+                       _FILES="https://localhost/data/",
                        _KLINES={"spot": spot + "klines", "perpetual": perp + "klines"}),
     ):
         trial()

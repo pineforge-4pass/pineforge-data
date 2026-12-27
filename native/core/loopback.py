@@ -1,7 +1,9 @@
-"""Two pages of invented prices for the installed downloader's disk trial."""
+"""Serve invented JSON replies to the installed downloader over local HTTPS."""
 
+import json
 import os
 import select
+import shutil
 import socket
 import ssl
 import subprocess
@@ -25,15 +27,12 @@ class Handler(BaseHTTPRequestHandler):
 class Origin(Handler):
     def do_GET(self):
         self.server.calls.append(self.path)
-        body = {
-            "/list": b'[{"tv":"LEAF","id":"LEAF","kind":"spot"}]',
-            "/first": b"[[0,5,8,4,6,13]]",
-            "/second": b"[[60000,6,9,5,7,14]]",
-        }.get(self.path)
-        if self.headers.get("Host") != "localhost" or body is None:
+        if self.headers.get("Host") != "localhost" or self.path not in self.server.replies:
             self.send_error(404)
             return
-        self.send_response(200)
+        status, data = self.server.replies[self.path]
+        body = json.dumps(data).encode()
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Connection", "close")
@@ -64,9 +63,19 @@ class Proxy(Handler):
 
 
 def certificates(folder):
+    binary = shutil.which("openssl")
+    if not binary and os.name == "nt" and (git := shutil.which("git")):
+        # Git for Windows can put only its cmd directory on PATH.
+        root = Path(git).resolve().parent.parent
+        for tree in ("mingw64", "usr"):
+            if binary := shutil.which("openssl", path=str(root / tree / "bin")):
+                break
+    if not binary:
+        raise RuntimeError("The local HTTPS trial requires OpenSSL on PATH or Git for Windows.")
+
     def openssl(*args):
         subprocess.run(
-            ["openssl", *args], cwd=folder, timeout=10, check=True,
+            [binary, *args], cwd=folder, timeout=10, check=True,
             env={**os.environ, "RANDFILE": str(folder / ".rnd")},
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
         )
@@ -103,7 +112,7 @@ def running(listener):
 
 
 @contextmanager
-def server():
+def server(replies):
     """Capture GET paths while routing the installed client's requests over loopback."""
     bind = ("127.0.0.1", 0)
     with (
@@ -118,6 +127,7 @@ def server():
             origin.socket, server_side=True, do_handshake_on_connect=False
         )
         origin.calls = []
+        origin.replies = replies
         proxy.origin = origin.server_address
         certs = {"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE"}
         env = {

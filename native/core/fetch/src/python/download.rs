@@ -427,8 +427,19 @@ fn run<'py>(
         return Err(unavailable(sizes.iter().filter_map(|k| k.as_str().map(String::from)).collect()));
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let first = first_opening(house, &item, size, &mut queue)?.unwrap_or(start).max(start);
+    let opening = first_opening(house, &item, size, &mut queue)?;
+    let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+    if first >= end || start >= last {
+        let title = facts["title"].as_str().unwrap_or(name.0);
+        let ticker = listing["tv"].as_str().unwrap_or(name.1);
+        let why = if start >= last {
+            format!("The market ended on {}", crate::clock::opening_utc(last))
+        } else {
+            format!("Its first one is of {}", crate::clock::opening_utc(first))
+        };
+        return Err(option(&format!("{title} has no bars of {ticker} on these days. {why}")));
+    }
     if first >= last || !aligned(first) || !aligned(last) {
         return Err(option("No complete bars within the known listing range"));
     }
@@ -439,6 +450,10 @@ fn run<'py>(
                           "step":step, "anchor":anchor}).to_string();
     let mut store = Store::open(Path::new(output), &identity, overwrite).map_err(io)?;
     let mut state = if let Some(prior) = store.checkpoint() {
+        // Before this field existed only the clipped prefix can be checked below.
+        if prior.get("opening_ms").is_some_and(|v| *v != json!(opening)) {
+            return Err(option("The market's first bar has changed. Start again with another file name"));
+        }
         prior.clone()
     } else {
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
@@ -451,6 +466,7 @@ fn run<'py>(
     if !state.is_object() {
         return Err(io("invalid checkpoint".into()));
     }
+    state["opening_ms"] = json!(opening);
     state["market"] = listing.clone();
     for field in ["price_step", "size_step", "volume_unit"] {
         state[field] = listing[field].clone();
@@ -538,6 +554,7 @@ fn run<'py>(
         state["notes"].as_array_mut().ok_or_else(|| io("invalid checkpoint notes".into()))?
             .push(json!(note));
     }
+    state.as_object_mut().unwrap().remove("opening_ms");
     state["sha256"] = json!(py.detach(|| store.finish()).map_err(io)?);
     py.import("json")?.call_method1("loads", (state.to_string(),))
 }

@@ -17,6 +17,21 @@ SPOT_URL = "https://data-api.binance.vision/api/v3/exchangeInfo"
 PERP_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
 
 
+@pytest.mark.parametrize("market, endpoint", [(SPOT, SPOT_URL), (PERP, PERP_URL)])
+def test_first_bar_uses_the_market_and_interval(market, endpoint):
+    q = binance.oldest(market, "1m", [])
+    assert q["url"] == endpoint.replace("exchangeInfo", "klines") + (
+        "?symbol=RAINUSD&interval=1m&startTime=0&limit=1"
+    )
+    row = [START, "3", "5", "2", "4", "7", START + MINUTE - 1, "28", 1, "1", "4", "0"]
+    assert binance.oldest(market, "1m", [(q, {}, json.dumps([row]).encode())]) == START
+    for bad in ([], [row, row], [row[:-1]], [[START+1, *row[1:]]],
+                [[START, "6", *row[2:]]], [[*row[:6], START + MINUTE, *row[7:]]]):
+        with pytest.raises(FetchError) as err:
+            binance.oldest(market, "1m", [(q, {}, json.dumps(bad).encode())])
+        assert err.value.code == ("market" if not bad else "form")
+
+
 def test_spot_seam_is_one_millisecond_past_the_first_end_time() -> None:
     pages = list(binance.pages(SPOT, "1m", START, 1_704_127_260_000))
     assert [(p.start_ms, p.stop_ms) for p in pages] == [
@@ -139,9 +154,9 @@ def test_only_quote_margined_perpetuals_and_never_precision_as_steps(kind: str) 
         binance.markets(PERP_URL, _info(_listing(), contract))
     assert cursor is None
     assert markets == [
-        replace(PERP, price_step="0.00003125", size_step="25.000", first_ms=1_651_234_567_890),
+        replace(PERP, price_step="0.00003125", size_step="25.000"),
         Market("SUNUSD", "SUNUSD.P", "SUN", "USD", "perpetual", "0.00003125", "25.000",
-               1_651_234_567_890, 1_698_765_432_100, "base"),
+               None, 1_698_765_432_100, "base"),
     ]
 
 

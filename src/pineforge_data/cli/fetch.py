@@ -264,13 +264,17 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
             f"{venue}'s first bar in this span is of {_clock(first)} (UTC). "
             "There is nothing before it."
         )
-    if outside:
-        count = sum(gap["count"] for gap in outside)
-        where = " and ".join(_span(gap["a"], gap["count"], step) for gap in outside)
-        lines.append(
-            f"{_bars(count)} lie{'s' if count == 1 else ''} outside of what the exchange has of "
-            f"this market: {where}."
-        )
+    for gap in outside:
+        count = gap["count"]
+        where = _span(gap["a"], count, step)
+        subject = f"{_bars(count)} lie{'s' if count == 1 else ''}"
+        if gap["a"] == result.get("stop_ms"):
+            lines.append(f"{subject} after {venue}'s last bar of this market: {where}.")
+        else:
+            lines.append(
+                f"{subject} before {venue}'s first bar of this market: {where}. "
+                "An earlier listing under the same name, if there was one, isn't in the file."
+            )
     if holes:
         count = sum(gap["count"] for gap in holes)
         why = (

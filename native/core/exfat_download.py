@@ -1,8 +1,13 @@
-"""Exercise the installed pineforge-fetch command on the disk mounted at TMPDIR."""
+"""Run the installed Binance command on the default disk or the one at TMPDIR."""
 
+import hashlib
+import io
 import json
 import os
 import tempfile
+from contextlib import chdir, redirect_stderr, redirect_stdout
+from datetime import date, timedelta
+from decimal import Decimal
 from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from unittest.mock import patch
@@ -11,72 +16,159 @@ from loopback import server
 
 from pineforge_data import _core
 from pineforge_data.cli import fetch
+from pineforge_data.fetch import binance
 
-FIRST = b"timestamp,open,high,low,close,volume\n0,5,8,4,6,13\n"
-COMPLETE = FIRST + b"60000,6,9,5,7,14\n"
-
-
-class Fable:
-    def describe(self):
-        return dict(name="FABLE", sizes={"1m": 60_000}, hosts=["localhost"],
-                    concurrency=1, per_minute=6000, notes=[], quiet=False)
-
-    def markets(self):
-        return [{"url": "https://localhost/list"}]
-
-    def read_markets(self, question, headers, body):
-        return json.loads(body)
-
-    def classify(self, question, status, headers, body):
-        return {"kind": "ok"}
-
-    def oldest(self, item, size, replies):
-        return None
-
-    def questions(self, item, size, a, b, retry):
-        for start in range(a, b, 60_000):
-            page = "first" if start == 0 else "second"
-            yield {"url": f"https://localhost/{page}", "a": start, "b": start + 60_000}
-
-    def layout(self, question):
-        return dict(format="json", path=[], columns=[0, 1, 2, 3, 4, 5], unit="ms")
+# Three-day bars use Binance REST directly. 1,001 bars need two pages.
+STEP = 3 * 86_400_000
+END = date(1970, 1, 1) + timedelta(days=3 * 1003)
+SPOT, PERP = "/api/v3/exchangeInfo", "/fapi/v1/exchangeInfo"
+PRICES, FACTS = Path("bars.csv"), Path("market.json")
+PREFIX, JOURNAL = Path("bars.csv.fetching"), Path("bars.csv.fetching.json")
 
 
-def trial(folder, calls):
-    def run(path, pages, *options, expected=0):
+def catalogue(*, spot=True, base="MIST", quote="USD", tick="0.02", lot="0.005"):
+    item = dict(symbol="MISTUSD", baseAsset=base, quoteAsset=quote, status="TRADING",
+                filters=[dict(filterType="PRICE_FILTER", tickSize=tick),
+                         dict(filterType="LOT_SIZE", stepSize=lot)])
+    if spot:
+        item.update(isSpotTradingAllowed=True)
+    else:
+        item.update(contractType="PERPETUAL", marginAsset=quote)
+    return {"symbols": [item]}
+
+
+def values(i):
+    # Distinct OHLCV on every opening, with significant spelling (including trailing zeros).
+    zeros = "0" * (i % 3)
+    return (f"{2 * i + 6}.1{zeros}", f"{5 * i + 9}.20{zeros}", f"{i + 5}.32{zeros}",
+            f"{3 * i + 7}.400{zeros}", f"{4 * i + 14}.005{zeros}")
+
+
+def page(start, stop):
+    path = (f"/api/v3/klines?symbol=MISTUSD&interval=3d&startTime={start * STEP}"
+            f"&endTime={stop * STEP - 1}&limit={stop - start}")
+    rows = []
+    for i in range(start, stop):
+        fields = values(i)
+        close, volume = fields[3:]
+        quote = str(Decimal(close) * Decimal(volume))
+        rows.append([i * STEP, *fields, (i + 1) * STEP - 1, quote, 1, "1", close, "0"])
+    return path, rows
+
+
+def trial():
+    probe = "/api/v3/klines?symbol=MISTUSD&interval=3d&startTime=0&limit=1"
+    first, rows = page(2, 1002)
+    last, tail = page(1002, 1003)
+    replies = {SPOT: (200, catalogue()), PERP: (200, catalogue(spot=False)),
+               probe: (200, page(0, 1)[1]), first: (200, rows), last: (200, tail)}
+    expected_rows = [f"{i * STEP},{','.join(values(i))}\n".encode() for i in range(2, 1003)]
+    prefix = b"timestamp,open,high,low,close,volume\n" + b"".join(expected_rows[:-1])
+    complete = prefix + expected_rows[-1]
+    args = ["BINANCE:MISTUSD", "3d", "1970-01-07", END.isoformat(), "-o", str(PRICES), "--json"]
+
+    def run(expected, status=0, message="", *, overwrite=True, market=True):
         calls.clear()
-        status = fetch.main(["FABLE:LEAF", "1m", "1970-01-01", "1970-01-01T00:02Z",
-                             "-o", str(path), *options])
-        assert status == expected, (path, status, calls)
-        assert calls == ["/list", *pages], calls
-        if status == 0:
-            assert path.read_bytes() == COMPLETE, path
-            assert not list(folder.glob(path.name + ".fetching*")), path
+        out, err = io.StringIO(), io.StringIO()
+        options = ["--market-file", str(FACTS)] if market else []
+        if overwrite:
+            options.append("--overwrite")
+        with redirect_stdout(out), redirect_stderr(err):
+            code = fetch.main([*args, *options])
+        output, errors = out.getvalue(), err.getvalue()
+        assert code == status and calls == expected, (code, calls, errors)
+        if status:
+            assert not output and message in errors, (message, errors)
+            return None
+        leftovers = list(Path(".").glob("*.fetching*"))
+        assert not leftovers, leftovers
+        prices = PRICES.read_bytes()
+        assert prices == complete, "CSV bytes differ from the expected candles"
+        report = json.loads(output)
+        requests = report.pop("requests")
+        digest = hashlib.sha256(complete).hexdigest()
+        assert requests == (8 if first not in calls else 5)
+        assert "opening_ms" not in report
+        assert report["bars"] == 1001 and report["sha256"] == digest
+        return prices, report, FACTS.read_bytes()
 
-    whole = folder / "whole.csv"
-    run(whole, ["/first", "/second"])
-    whole.write_bytes(b"old contents\n")
-    run(whole, ["/first", "/second"], "--overwrite")
+    with server(replies) as calls:
+        head = [SPOT, PERP, probe]
+        whole = [*head, first, last]
+        fresh = run(whole, overwrite=False)
+        assert (fresh[1]["price_step"], fresh[1]["size_step"]) == ("0.02", "0.005")
+        market = fresh[1]["market"]
+        assert (market["price_step"], market["size_step"]) == ("0.02", "0.005")
+        assert (market["base"], market["quote"]) == ("MIST", "USD")
+        facts = json.loads(fresh[2], parse_float=Decimal)
+        steps = Decimal("0.02"), Decimal("0.005")
+        assert (facts["mintick"], facts["mincontract"]) == steps
+        assert (facts["basecurrency"], facts["currency"]) == ("MIST", "USD")
+        run([], 2, "--overwrite", overwrite=False)
+        files = PRICES.read_bytes(), FACTS.read_bytes()
+        assert files == (complete, fresh[2])
+        # Exercise the native price-file check even when no market file was requested.
+        run(head, 2, "--overwrite", overwrite=False, market=False)
+        files = PRICES.read_bytes(), FACTS.read_bytes()
+        assert files == (complete, fresh[2])
+        PRICES.write_bytes(b"old prices")
+        FACTS.write_bytes(b"old facts")
+        overwritten = run(whole)
+        assert overwritten == fresh
 
-    resumed = folder / "resumed.csv"
-    # The core reports progress only after it has committed the page and its cursor.
-    with patch.object(fetch._Progress, "__call__", side_effect=KeyboardInterrupt) as stop:
-        run(resumed, ["/first"], expected=1)
-    stop.assert_called_once()
-    assert stop.call_args.args[0]["next_ms"] == 60_000
-    assert not resumed.exists()
-    assert (folder / "resumed.csv.fetching").read_bytes() == FIRST
-    assert (folder / "resumed.csv.fetching.json").is_file()
-    run(resumed, ["/second"])
-    assert resumed.read_bytes() == whole.read_bytes()
+        # Interrupt an overwrite after the first page is durable.
+        PRICES.write_bytes(b"old prices")
+        FACTS.write_bytes(b"old facts")
+        replies[SPOT] = 200, catalogue(tick="0.01", lot="0.001")
+        with patch.object(fetch._Progress, "__call__", side_effect=KeyboardInterrupt):
+            run([*head, first], 1, "stopped")
+        saved = JOURNAL.read_bytes()
+        journal = json.loads(saved)
+        (version,) = journal.keys() & {"fetch_v1", "fetch_v2"}
+        state = journal[version]["checkpoint"]
+        assert state["bars"] == 1000 and state["next_ms"] == 1002 * STEP
+        assert state["opening_ms"] == 0
+        assert (state["price_step"], state["size_step"]) == ("0.01", "0.001")
+
+        def unchanged():
+            files = PRICES.read_bytes(), FACTS.read_bytes()
+            pending = PREFIX.read_bytes(), JOURNAL.read_bytes()
+            assert files == (b"old prices", b"old facts")
+            assert pending == (prefix, saved)
+
+        unchanged()
+        replies[SPOT] = 200, catalogue()
+        missing = catalogue()
+        del missing["symbols"][0]["filters"][0]["tickSize"]
+        suffix = [*head, last]
+        # Both openings precede the requested start. Clipping would hide this change.
+        with patch.dict(replies, {probe: (200, page(1, 2)[1])}):
+            run(head, 2, "first bar has changed")
+        unchanged()
+        for path, reply, status, reason in (
+            (SPOT, (200, missing), 2, "tickSize"),
+            (last, (409, tail), 1, "HTTP 409"),
+            (last, (200, {"code": -1121, "msg": "unknown MISTUSD"}), 2, "unknown MISTUSD"),
+        ):
+            with patch.dict(replies, {path: reply}):
+                run([SPOT, PERP] if path == SPOT else suffix, status, reason)
+            unchanged()
+            print(f"Refused ({status}): {reason}; both old files and checkpoint intact")
+        resumed = run(suffix)
+        assert resumed == fresh, "resumed prices, report or market file differ"
 
 
 if __name__ == "__main__":
-    assert _core.__file__.endswith(tuple(EXTENSION_SUFFIXES)), _core.__file__
+    if not __debug__:
+        raise SystemExit("Run this trial without -O: it requires assertions.")
+    compiled = _core.__file__.endswith(tuple(EXTENSION_SUFFIXES))
+    assert compiled, _core.__file__
+    spot, perp = "https://localhost/api/v3/", "https://localhost/fapi/v1/"
     with (
-        tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory,
-        server() as calls,
-        patch.object(fetch, "house", return_value=Fable()),
+        tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as directory,
+        chdir(directory),
+        patch.multiple(binance, HOSTS=["localhost"], _SPOT=spot, _PERP=perp,
+                       _KLINES={"spot": spot + "klines", "perpetual": perp + "klines"}),
     ):
-        trial(Path(directory), calls)
-    print("PASS: installed pineforge-fetch download, overwrite and byte-identical resume")
+        trial()
+    print("PASS: installed Binance CLI download, overwrite, refusals and resume with new steps")

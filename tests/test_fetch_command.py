@@ -471,7 +471,8 @@ def test_what_is_missing_is_said_by_kind(core: Core, capsys: pytest.CaptureFixtu
     )
     assert run("BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv") == 0
     assert capsys.readouterr().out.splitlines()[1:-3] == [
-        "60 bars lie outside of what the exchange has of this market: 2021-01-01 00:00 to 00:59.",
+        "60 bars lie before Binance's first bar of this market: 2021-01-01 00:00 to 00:59. "
+        "An earlier listing under the same name, if there was one, isn't in the file.",
         "20 bars are missing in 2 places. The exchange was asked twice and has none there:",
         "  2021-01-01 04:00, 1 bar",
         "  2021-01-02 04:00 to 04:18, 19 bars",

@@ -140,6 +140,17 @@ fn utc(ms: i64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} (UTC)")
 }
 
+#[cfg(feature = "python")]
+pub(super) fn opening_utc(ms: i64) -> String {
+    let minute = utc(ms);
+    let second = ms / 1000 % 60;
+    if second == 0 {
+        minute
+    } else {
+        format!("{}:{second:02} (UTC)", minute.trim_end_matches(" (UTC)"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

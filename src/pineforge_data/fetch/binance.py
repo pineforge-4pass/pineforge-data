@@ -9,7 +9,8 @@ import re
 from calendar import monthrange
 from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
-from typing import NoReturn
+from decimal import Decimal
+from typing import Any, NoReturn
 from urllib.parse import parse_qs, quote, urlencode
 
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
@@ -143,7 +144,7 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
     return Market(
         symbol, symbol if spot else symbol + ".P", base, quote,
         "spot" if spot else "perpetual",
-        price_step, size_step, first, stop,
+        price_step, size_step, None, stop,
     )
 
 
@@ -187,6 +188,46 @@ def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:
     ):
         raise FetchError("form", "Expected whole Binance bars in increasing UTC milliseconds.")
     return step
+
+
+def oldest(
+    market: Market, size: str, replies: list[tuple[dict[str, Any], dict[str, str], bytes]],
+) -> int | dict[str, Any]:
+    """Archives can contain an earlier instrument with the same symbol."""
+    if size not in sizes_for(market):
+        raise FetchError("form", f"Binance has no bars of {size}.")
+    query = urlencode({"symbol": market.symbol, "interval": size, "startTime": 0, "limit": 1})
+    question = {"url": f"{_KLINES[market.kind]}?{query}", "tag": "first", "tv": market.ticker}
+    if not replies:
+        return question
+    if len(replies) != 1 or replies[0][0] != question:
+        raise FetchError("form", "Binance's first bar belongs to another request.")
+    bad = FetchError("form", "Binance sent an answer that this command can't read (first bar).")
+    try:
+        rows = json.loads(replies[0][2], parse_constant=_invalid)
+    except (ValueError, RecursionError) as exc:
+        raise bad from exc
+    if rows == []:
+        raise FetchError("market", f"Binance has no bar of {market.ticker} yet.")
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], list):
+        raise bad
+    row = rows[0]
+    if len(row) != _CANDLE_WIDTH:
+        raise bad
+    opening, close = row[0], row[6]
+    step = SIZES[size]
+    if (
+        type(opening) is not int or not 0 <= opening < 253402300800000
+        or (opening - ANCHOR_MS.get(size, 0)) % step
+        or type(close) is not int or close != opening + step - 1
+        or any(not isinstance(x, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", x)
+               for x in row[1:6])
+    ):
+        raise bad
+    o, high, low, c = map(Decimal, row[1:5])
+    if not (0 < low <= o <= high and low <= c <= high):
+        raise bad
+    return opening
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
@@ -372,6 +413,8 @@ def check_question(
     question: Mapping[str, object], status: int, headers: dict[str, str], body: bytes
 ) -> None:
     check(status, headers, body, catalogue=question.get("tag") == "markets")
+    if question.get("tag") == "first" and re.fullmatch(rb"\s*\[\s*\]\s*", body):
+        raise FetchError("market", f"Binance has no bar of {question['tv']} yet.")
 
 
 def check_archive(

@@ -100,14 +100,15 @@ def klines(coin, market, frame, first, last, sure=True):
 
 def better(path, first, last, coin, market, frame, taken, short, missed):
     """The bars of one file. Where from first to last they don't add up to the API's hours, the API's bars are asked, too, and of two the one with more volume counts."""
-    bars, step, until = {bar[0]: bar for bar in bars_of(load(path))}, MINUTES[frame] * 60_000, 0
+    file, step, until = {bar[0]: bar for bar in bars_of(load(path))}, MINUTES[frame] * 60_000, 0
+    bars = {t: bar for t, bar in file.items() if (t - 345_600_000 * (frame == "1w")) % step == 0}  # after an outage in February 2018 the archive's clock was late
     wide = max(step, 3_600_000)  # from one hour on the bars themselves are compared
     lack = lambda t: Decimal(hours[t][5]) - sum(Decimal(bars[s][5]) for s in range(t, t + wide, step) if s in bars)
     fuller = lambda bar, old: Decimal(bar[5]) >= Decimal(old[5]) and any(Decimal(a) != Decimal(b) for a, b in zip(bar, old))
     try:
         if missed:
             raise Stop(missed[0])  # no answer once: it isn't asked again
-        hours = klines(coin, market, frame if wide == step else "1h", first, last, any(first <= t < last for t in bars))
+        hours = klines(coin, market, frame if wide == step else "1h", first, last, any(first <= t < last for t in file))
         found = hours if wide == step else {}
         for t in hours:
             if wide > step and t >= until and lack(t):
@@ -115,7 +116,7 @@ def better(path, first, last, coin, market, frame, taken, short, missed):
                 found.update(klines(coin, market, frame, t, min(until, last)))
     except Stop as e:
         missed.append(str(e))
-        return sorted(bars.values())
+        return sorted(file.values())
     new = {t: bar for t, bar in found.items() if fuller(bar, bars.get(t, (*bar[:5], "0")))}
     bars.update(new)
     taken.extend(new)

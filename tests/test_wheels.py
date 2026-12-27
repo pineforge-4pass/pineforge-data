@@ -236,6 +236,20 @@ def test_a_wheel_that_has_a_compiled_file_already_is_refused(tag: str, name: str
         wheels.with_core(once, tag, built(tag), b"licenses")
 
 
+def test_another_file_goes_where_its_name_says(tmp_path: Path) -> None:
+    added = {"_core.abi3.so": b"library", "pineforge_data/_other.abi3.so": b"another library"}
+    wheel = tmp_path / "made.whl"
+    wheel.write_bytes(wheels.with_core(plain_wheel(), LINUX, added, b"licenses"))
+    made = members(wheel)
+    assert made["pineforge_data/_core.abi3.so"][0] == b"library"
+    assert made["pineforge_data/_other.abi3.so"][0] == b"another library"
+    assert hashed("pineforge_data/_other.abi3.so", b"another library") in (
+        made[f"{ABOUT}/RECORD"][0].decode()
+    )
+    with pytest.raises(ValueError, match="a compiled file already"):
+        wheels.with_core(plain_wheel(), LINUX, {"pineforge_data/__init__.py": b""}, b"licenses")
+
+
 @pytest.mark.parametrize("changed", [b"Our own license, changed\n", None], ids=["sum", "lost"])
 def test_a_wheel_whose_own_list_is_wrong_is_refused(changed: bytes | None) -> None:
     broken = io.BytesIO()

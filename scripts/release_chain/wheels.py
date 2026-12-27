@@ -85,7 +85,10 @@ def replace_line(data: bytes, old: str, new: str) -> bytes:
 
 
 def with_core(plain: bytes, tag: str, built: dict[str, bytes], licenses: bytes) -> bytes:
-    """Copy the plain wheel, add the files for one system, and describe them as a wheel does."""
+    """Copy the plain wheel, add the files for one system, and describe them as a wheel does.
+
+    A built file goes to its place in CORES; any other one is named by its place in the wheel.
+    """
     with zipfile.ZipFile(io.BytesIO(plain)) as source:
         infos = {info.filename: info for info in source.infolist()}
         files = {name: source.read(name) for name in infos}
@@ -96,10 +99,15 @@ def with_core(plain: bytes, tag: str, built: dict[str, bytes], licenses: bytes) 
         files.get(record) == listing(files, record), "the plain wheel's list of files is wrong"
     )
     data = f"{about.removesuffix('.dist-info')}.data"
+    added = {
+        CORES[tag].get(name, name).format(data=data): content for name, content in built.items()
+    }
     compiled = {
         place.format(data=data) for places in CORES.values() for place in places.values()
     }
-    require(not files.keys() & compiled, "the plain wheel has a compiled file already")
+    require(
+        not files.keys() & (compiled | added.keys()), "the plain wheel has a compiled file already"
+    )
     files[wheel] = replace_line(files[wheel], "Root-Is-Purelib: true", "Root-Is-Purelib: false")
     files[wheel] = replace_line(files[wheel], f"Tag: {PLAIN}", f"Tag: {tag}")
     one = "License-File: LICENSE"
@@ -107,8 +115,7 @@ def with_core(plain: bytes, tag: str, built: dict[str, bytes], licenses: bytes) 
     del files[record]
     # The description of a wheel stands at its end, behind the files that it installs.
     described = {name: files.pop(name) for name in list(files) if name.startswith(f"{about}/")}
-    files |= {CORES[tag][name].format(data=data): content for name, content in built.items()}
-    files |= {**described, f"{about}/licenses/{LICENSES}": licenses}
+    files |= {**added, **described, f"{about}/licenses/{LICENSES}": licenses}
     files[record] = listing(files, record)
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as target:

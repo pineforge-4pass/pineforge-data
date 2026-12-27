@@ -185,8 +185,9 @@ and whether you may pass them on.**
 
 - **Markets:** spot, such as `COINBASE:BTCUSD`.
 - **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
-- The command reports how many intervals have no bar. `--json` gives this count in
-  `missing_bars` without listing the individual intervals.
+  [Longer bars](#bars-longer-than-a-day) are made of days.
+- **Minutes without a trade** have no bar at Coinbase. The command counts them and doesn't
+  list them; `--json` has the number in `missing_bars`.
 - **The volume** counts coins.
 
 ## OKX

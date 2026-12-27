@@ -5,6 +5,8 @@ repo_url: https://github.com/pineforge-4pass/pineforge-data
 repo_name: pineforge-4pass/pineforge-data
 edit_uri: edit/main/docs/
 copyright: Copyright &copy; PineForge contributors
+exclude_docs: |
+  providers/massive.md
 
 theme:
   name: material

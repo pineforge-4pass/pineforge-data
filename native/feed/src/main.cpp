@@ -66,7 +66,7 @@ void gate(pineforge::feed::Config& config, bool warmup, bool rest_given, bool ws
             throw Error(23, "Binance USD-M raw trades have no public REST history; use --mode agg-ticks for aggregate prints");
         if (!warmup && mode != "bars" && mode != "agg-ticks") throw Error(23, "Binance USD-M modes are bars and agg-ticks");
     } else if (venue == "okx" && (market == "spot" || market == "swap")) {
-        rest = "https://www.okx.com", ws = "wss://ws.okx.com:8443";
+        rest = "https://www.okx.com", ws = "wss://ws.okx.com:443";
         grammar += '-';
         if (!warmup && mode != "bars" && mode != "ticks") throw Error(23, "OKX modes are bars and ticks (trades-all raw prints)");
     } else if (venue == "bybit" && (market == "spot" || market == "linear")) {

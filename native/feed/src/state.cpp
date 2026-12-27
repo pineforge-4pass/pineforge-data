@@ -231,8 +231,14 @@ void State::recover() {
         if (document.at("schema").text() != "pineforge-feed-cursor/v2" || document.at("partition").text() != "one-event-per-message")
             throw Error(23, "unsupported cursor schema or message partition");
         for (const auto& item : {std::make_pair("venue", config_.venue), {"market", config_.market}, {"symbol", config_.symbol},
-                                {"mode", config_.mode}, {"rest_origin", config_.rest_url}, {"ws_origin", config_.ws_url}})
+                                {"mode", config_.mode}})
             if (document.at(item.first).text() != item.second) throw Error(21, "resume source identity changed");
+        // Another address or port of the venue is no other source, such as OKX's port 443 in place of 8443. The
+        // overlap decides: a source whose prices differ from the journal's stops with 21 on the first connection.
+        for (const auto& item : {std::make_pair("rest_origin", config_.rest_url), {"ws_origin", config_.ws_url}})
+            if (document.at(item.first).text() != item.second)
+                log("warn", "source_address_changed", Json::object({{"which", Json::string(item.first)},
+                    {"from", Json::string(document.at(item.first).text())}, {"to", Json::string(item.second)}}));
         const auto& units = document.at("units");
         if (units.at("price").text() != "quote/base" || units.at("qty").text() != "base" || units.at("ts").text() != "unix-ms")
             throw Error(21, "resume units changed");

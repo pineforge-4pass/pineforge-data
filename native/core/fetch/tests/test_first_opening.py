@@ -150,6 +150,8 @@ def test_inconclusive_opening_downloads_every_minute(monkeypatch, tmp_path, faul
         ("old-null", FEB - DAY, END, "null"),
     ]
 ] + [
+    pytest.param("COINBASE", 299, FEB - 601 * DAY + 3 * MINUTE, FEB - DAY, None, False,
+                 id="two-full-day-pages-COINBASE"),
     pytest.param("OKX", 300, FEB - DAY, END, "late", False, id="old-late-listing-OKX"),
     pytest.param("OKX", 300, FEB - DAY, END, None, True, id="contradiction-OKX"),
     pytest.param("BYBIT", 1000, FEB - DAY, END, None, True, id="contradiction-BYBIT"),
@@ -193,8 +195,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
             if interval == "60":
                 stamps = (t for t in minutes if t >= opening)
             else:
-                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB]}[interval]
-            data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1])] for t in stamps if a <= t < b]
+                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB - DAY, FEB]}[interval]
+            data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1]) if interval == "60" else 7]
+                    for t in stamps if a <= t < b]
             within_budget = len(trace) <= 32 + len(pages)
             replies[handler.path] = (200, data[::-1]) if within_budget else (400, {})
         elif url.path == "/bars":
@@ -242,7 +245,12 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
     def check_probes(probes):
         assert 1 <= len(probes) <= 32
         if venue == "COINBASE":
-            assert probes == [("trade", opening)]
+            trade_day = opening - opening % DAY
+            daily = [
+                (day, a, min(a + 300 * DAY, trade_day))
+                for a in range(start - start % DAY, trade_day, 300 * DAY)
+            ]
+            assert probes == [("trade", opening), *daily]
             return
         assert probes[0] == (minute, None, start, 1)
         if start > opening:

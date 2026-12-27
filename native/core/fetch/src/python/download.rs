@@ -36,7 +36,7 @@ fn first_opening<'py>(
     let replies = PyList::empty(py);
     let mut seen = HashSet::new();
     let mut bytes = 0;
-    let mut first_trade = None;
+    let mut first_trade: Option<i64> = None;
     loop {
         let answer = house.call_method1("oldest", (item, size, &replies, start, end, exchange_ms))
             .map_err(|error| {
@@ -54,7 +54,12 @@ fn first_opening<'py>(
             return Ok((Some(integer(&answer, "first opening")?), first_trade));
         }
         let url: String = answer.get_item("url")?.extract()?;
-        if seen.len() >= 48 || !seen.insert(url) {
+        // One trade probe plus at most one question for each 300 UTC days.
+        let limit = first_trade.map_or(48, |ms| {
+            let days = (ms / 86_400_000 - start / 86_400_000).max(0) as usize;
+            1 + days.div_ceil(300)
+        });
+        if seen.len() >= limit || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));
         }
         let tag = answer.get_item("tag").and_then(|tag| tag.extract::<String>()).ok();

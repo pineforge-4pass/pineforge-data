@@ -13,6 +13,8 @@ URL = "https://api.exchange.coinbase.com/products/MIST-FOG/trades?limit=1&after=
 TIMESTAMP = "2013-06-30T17:49:59.999999Z"
 TRADE = {"trade_id": 1, "time": TIMESTAMP}
 EXACT = int(datetime(2013, 6, 30, 17, 49, 59, tzinfo=UTC).timestamp()) * 1000 + 999
+DAY = 86_400_000
+TRADE_DAY = EXACT // DAY * DAY
 
 
 def body(*rows):
@@ -20,16 +22,86 @@ def body(*rows):
 
 
 @pytest.mark.parametrize("size", coinbase.SIZES)
-def test_only_trade_one_sets_the_floor_even_weeks_before_first_candle(size):
+def test_trade_one_anchors_the_opening_on_its_own_day(size):
     first_candle = EXACT - EXACT % 60_000 + 45 * 86_400_000
     q = coinbase.oldest(PAIR, size, [])
     assert q["url"] == URL
     data = body(TRADE)
     assert house("COINBASE").classify(q, 200, {}, data) == {"kind": "ok"}
     assert coinbase.first_trade_ms(data) == EXACT
-    opening = coinbase.oldest(PAIR, size, [(q, {}, data)], start=0, end=first_candle)
+    opening = coinbase.oldest(PAIR, size, [(q, {}, data)], start=TRADE_DAY, end=first_candle)
     assert opening == EXACT - EXACT % coinbase.SIZES[size]
     assert opening < first_candle
+
+
+def day_row(day):
+    return [day // 1000, 1, 1, 1, 1, 0]
+
+
+def witness(start, *pages, end=TRADE_DAY + DAY):
+    replies = []
+    probe = coinbase.oldest(PAIR, "1m", replies, start, end)
+    replies.append((probe, {}, body(TRADE)))
+    cursor = start // DAY * DAY
+    for page in pages:
+        q = coinbase.oldest(PAIR, "1m", replies, start, end)
+        stop = min(cursor + 300 * DAY, TRADE_DAY)
+        assert isinstance(q, dict) and (q["a"], q["b"]) == (cursor, stop)
+        assert q["url"] == coinbase._url(PAIR.symbol, DAY, cursor, stop)
+        assert house("COINBASE").classify(q, 200, {}, page)["kind"] in ("ok", "missing")
+        replies.append((q, {}, page))
+        cursor = stop
+    return coinbase.oldest(PAIR, "1m", replies, start, end)
+
+
+@pytest.mark.parametrize("days", [1, 299, 300, 301, 600, 601, 15_000])
+def test_exact_daily_coverage_before_trade_one(days):
+    assert witness(TRADE_DAY - days * DAY, *([b"[]"] * ((days + 299) // 300))) == (
+        EXACT // 60_000 * 60_000
+    )
+
+
+def test_daily_opening_respects_partial_day_and_does_not_refuse_earlier_requests():
+    a = TRADE_DAY - 602 * DAY
+    partial = a + 14 * 3_600_000
+    assert witness(partial, body(day_row(a))) == partial
+    observed = a + 302 * DAY
+    rows = body(day_row(observed + DAY), day_row(observed))
+    assert witness(partial, b"[]", rows) == observed
+    assert witness(partial, b"[]", rows, end=observed) is None
+
+
+@pytest.mark.parametrize("bad", [
+    b"{}", b"[", b"[null]", body(day_row(TRADE_DAY)), body(day_row(TRADE_DAY - 2 * DAY)),
+    body(day_row(TRADE_DAY - DAY), day_row(TRADE_DAY - DAY)),
+    body(day_row(TRADE_DAY - DAY + 1000)), body([True, 1, 1, 1, 1, 0]),
+    body([0, 1]), body([*day_row(TRADE_DAY - DAY)[:-1], False]),
+])
+def test_unusable_day_reverts_to_untrimmed_download(bad):
+    assert witness(TRADE_DAY - DAY, bad) is None
+
+
+def test_only_matching_daily_questions_may_fall_back():
+    venue = house("COINBASE")
+    start = TRADE_DAY - DAY
+    q = witness(start)
+    assert isinstance(q, dict)
+    assert venue.classify(q, 200, {}, b"{")["kind"] == "missing"
+    assert venue.classify(q, 404, {}, b"{}")["kind"] == "missing"
+    assert venue.classify(q, 503, {}, b"{}")["kind"] == "retry"
+    assert venue.classify(q, 429, {}, b"{}")["kind"] == "wait"
+    assert venue.classify(q, 451, {}, b"{}")["kind"] == "region"
+    wrong = dict(q, a=start - DAY)
+    assert venue.classify(wrong, 200, {}, b"[]")["kind"] == "format"
+    first = coinbase.oldest(PAIR, "1m", [])
+    with pytest.raises(FetchError, match="another request"):
+        coinbase.oldest(PAIR, "1m", [(first, {}, body(TRADE)), (wrong, {}, b"[]")], start)
+
+
+def test_another_products_trade_cannot_set_the_bound():
+    probe = coinbase.oldest(PAIR, "1m", [])
+    other = body(dict(TRADE, product_id="FOG-MIST"))
+    assert coinbase.oldest(PAIR, "1m", [(probe, {}, other)], TRADE_DAY) is None
 
 
 @pytest.mark.parametrize("bad", [

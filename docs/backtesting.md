@@ -50,7 +50,8 @@ pineforge-backtest \
 `--output` replaces an older report. Any other file that is there already stays,
 and nothing runs, unless you add `--overwrite`. A file that the command reads,
 such as your prices, is never replaced. If another file takes the name while
-the strategy runs, it stays, and the report is printed instead.
+the strategy runs, it stays. Then the report is printed instead, as it is if
+the disk is full.
 
 `--start` and `--end` accept Unix milliseconds or timezone-aware ISO-8601. The
 end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion

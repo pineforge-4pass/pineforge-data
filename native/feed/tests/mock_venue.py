@@ -12,7 +12,6 @@ import http.server
 import json
 import os
 import pathlib
-import resource
 import shutil
 import signal
 import socket
@@ -2995,10 +2994,11 @@ class FeedMockTests(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 2)
         self.stop(process)
 
-    def warmup(self, server, before=None):
+    def warmup(self, server, *before):
         port = server.server_address[1]
         output = self.directory / "warmup.csv"
         command = [
+            *before,
             BINARY,
             "warmup",
             "--venue",
@@ -3019,27 +3019,27 @@ class FeedMockTests(unittest.TestCase):
             f"ws://127.0.0.1:{port}",
             "--allow-insecure-http",
         ]
-        return output, subprocess.run(
-            command, capture_output=True, text=True, timeout=8, preexec_fn=before
-        )
+        return output, subprocess.run(command, capture_output=True, text=True, timeout=8)
 
     def test_a_write_that_fails_or_is_killed_stands_in_nobodys_way(self):
         """In a container every run has the same process number: a leftover must block none."""
 
-        def forty_bytes(what):
-            def before():
-                signal.signal(signal.SIGXFSZ, what)
-                resource.setrlimit(resource.RLIMIT_FSIZE, (40, 40))
-
-            return before
+        def forty_bytes(what):  # no file can grow beyond them: the write fails, or it kills
+            program = (
+                "import os, resource, signal, sys\n"
+                f"signal.signal(signal.SIGXFSZ, signal.{what})\n"
+                "resource.setrlimit(resource.RLIMIT_FSIZE, (40, 40))\n"
+                "os.execv(sys.argv[1], sys.argv[1:])\n"
+            )
+            return sys.executable, "-c", program
 
         def there():
             return sorted(name.name for name in self.directory.iterdir() if "warmup" in name.name)
 
-        _, result = self.warmup(self.server([[candle(180000)]]), forty_bytes(signal.SIG_IGN))
+        _, result = self.warmup(self.server([[candle(180000)]]), *forty_bytes("SIG_IGN"))
         self.assertEqual(result.returncode, 22, result.stderr)
         self.assertEqual(there(), [])
-        _, result = self.warmup(self.server([[candle(180000)]]), forty_bytes(signal.SIG_DFL))
+        _, result = self.warmup(self.server([[candle(180000)]]), *forty_bytes("SIG_DFL"))
         self.assertEqual(result.returncode, -signal.SIGXFSZ, result.stderr)
         self.assertEqual(len(there()), 1)
         output, result = self.warmup(self.server([[candle(180000)]]))

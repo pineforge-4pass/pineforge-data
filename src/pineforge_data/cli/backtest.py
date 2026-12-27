@@ -400,14 +400,11 @@ def main(argv: list[str] | None = None) -> int:
             look()  # a run takes its time, and somebody's file may have come since
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
         return 0
-    except OutputRefused as exc:
-        if rendered is not None:
+    except Exception as exc:
+        if rendered is not None and args.output is not None:
             print(rendered)  # the run is done: its report isn't lost
         print(f"error: {exc}", file=sys.stderr)
-        return 2
-    except Exception as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
+        return 2 if isinstance(exc, OutputRefused) else 1
 
 
 if __name__ == "__main__":

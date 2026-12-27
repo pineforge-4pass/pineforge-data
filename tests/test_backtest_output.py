@@ -135,3 +135,13 @@ def test_a_file_that_comes_during_the_run_stays_and_the_report_is_printed(
     assert mine.read_text() == "my notes\n"
     assert json.loads(said.out) == REPORT
     assert said.err.startswith("error: report.json is there already and isn't a report")
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="Linux alone has a full disk to try")
+def test_a_report_that_a_full_disk_refuses_is_printed(
+    folder: Folder, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert folder.write("/dev/full") == 1
+    said = capsys.readouterr()
+    assert json.loads(said.out) == REPORT
+    assert said.err.startswith("error: ")

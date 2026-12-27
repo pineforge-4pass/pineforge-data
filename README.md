@@ -161,6 +161,12 @@ after the last one. `pineforge-backtest` reads the file with `--provider csv`.
 python3 scripts/fetch_bars.py BINANCE:ETHUSDT.P 15m 2025-01-01 2026-01-01 -o bars.csv
 ```
 
+On a few days the archive's files lack trades that Binance's public API has.
+The script compares every file with the API. Of two versions of a bar it takes
+the one with more volume, and it names the days on which it took bars from the
+API. If the API gives no answer, the bars stay as the archive has them, and the
+script says so.
+
 `fetch_prices.py` builds the eight price files that PineForge's checks,
 benchmarks, and tutorial read, the same to the byte everywhere. It loads about
 274 MB.

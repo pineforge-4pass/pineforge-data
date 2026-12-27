@@ -13,6 +13,9 @@ pub type VolumeSummary = (i64, Vec<(i64, i64)>);
 
 const HEADER: &[u8] = b"timestamp,open,high,low,close,volume\n";
 const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
+const MISMATCH: &str = "io: CSV prefix does not match the checkpoint";
+pub(crate) const CHANGED_PART: &str = "io: partial CSV prefix does not match the checkpoint";
+pub(crate) const NO_JOURNAL: &str = "io: partial CSV has no checkpoint";
 
 pub struct Store {
     output: PathBuf,
@@ -346,7 +349,7 @@ fn read_journal(file: &mut File) -> Result<Value, String> {
     Ok(record)
 }
 
-fn verify(csv: &mut File, len: u64, expected: &str) -> Result<Sha256, String> {
+fn verify(csv: &mut File, len: u64, expected: &str, mismatch: &str) -> Result<Sha256, String> {
     csv.rewind().map_err(io_error)?;
     let mut hash = Sha256::new();
     let mut buf = [0; 64 * 1024];
@@ -358,7 +361,7 @@ fn verify(csv: &mut File, len: u64, expected: &str) -> Result<Sha256, String> {
         left -= n as u64;
     }
     if format!("{:x}", hash.clone().finalize()) != expected {
-        return Err("io: CSV prefix does not match the checkpoint".into());
+        return Err(mismatch.into());
     }
     Ok(hash)
 }
@@ -428,7 +431,7 @@ impl Store {
                 return Err(exists());
             }
             if regular(&part)? {
-                return Err(format!("io: {} has no checkpoint", part.display()));
+                return Err(NO_JOURNAL.into());
             }
             // Claim the name before creating the CSV. A restart can safely
             // complete a missing or partially written header at this stage.
@@ -472,9 +475,9 @@ impl Store {
         } else {
             let digest = record["csv_sha256"].as_str().ok_or("io: missing CSV digest")?;
             if csv.metadata().map_err(io_error)?.len() < len {
-                return Err("io: incomplete CSV prefix".into());
+                return Err(if published { "io: incomplete CSV prefix" } else { CHANGED_PART }.into());
             }
-            let hash = verify(&mut csv, len, digest)?;
+            let hash = verify(&mut csv, len, digest, if published { MISMATCH } else { CHANGED_PART })?;
             if csv.metadata().map_err(io_error)?.len() != len {
                 if published {
                     return Err("io: published CSV length changed".into());
@@ -665,7 +668,7 @@ impl Store {
             if file.metadata().map_err(io_error)?.len() != self.len {
                 return Err("io: CSV length changed before publication".into());
             }
-            verify(&mut file, self.len, &digest)?;
+            verify(&mut file, self.len, &digest, MISMATCH)?;
             Ok(())
         };
         if self.published {

@@ -85,6 +85,27 @@ def run(line: str) -> int:
     return command.main(line.split())
 
 
+@pytest.mark.parametrize("extra", ["", " --json"])
+@pytest.mark.parametrize(("bars", "words"), [(262_080, "262,080 bars are"), (1, "1 bar is")])
+def test_resume_notice(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    extra: str, bars: int, words: str,
+) -> None:
+    def fetch_saved(request: object, source: object, progress: Any) -> dict[str, object]:
+        progress.resumed(bars, FIRST + DAY - 60_000)
+        return core.result
+
+    monkeypatch.setattr(core, "fetch", fetch_saved)
+    assert run("BINANCE:BTCUSDT.P 1m 2020-01-01 2021-01-03 -o btc.csv" + extra) == 0
+    said = capsys.readouterr()
+    if extra:
+        assert not said.err and json.loads(said.out) == core.result
+    else:
+        assert said.err == (
+            f"{words} here already, up to 2021-01-01 23:59 (UTC). Going on from there.\n"
+        )
+
+
 def test_size_list_marks_the_spot_interval_without_changing_requests(
     core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

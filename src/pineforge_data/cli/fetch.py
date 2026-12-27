@@ -184,11 +184,21 @@ def _whole_bars(
 class _Progress:
     """How far it is: one line that renews itself, or a line now and then for a log."""
 
-    def __init__(self, start: int, end: int) -> None:
+    def __init__(self, start: int, end: int, *, show_resume: bool) -> None:
         self.start, self.whole, self.begun = start, end - start, monotonic()
+        self.show_resume = show_resume
         self.said = self.begun - 10
         self.found: tuple[float, float] | None = None  # When it first spoke, and how far it was.
         self.live = sys.stderr.isatty()
+
+    def resumed(self, bars: int, last_ms: int) -> None:
+        if self.show_resume:
+            verb = "is" if bars == 1 else "are"
+            _say(
+                f"{_bars(bars)} {verb} here already, up to {_clock(last_ms)} (UTC). "
+                "Going on from there.",
+                error=True,
+            )
 
     def __call__(self, step: Mapping[str, Any]) -> None:
         now = monotonic()
@@ -572,7 +582,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         "market": f"{venue}:{market}", "size": size, "start_ms": start, "end_ms": end,
         "output": output, "overwrite": args.overwrite,
     }
-    progress = _Progress(start, _now() if end is None else end)
+    progress = _Progress(start, _now() if end is None else end, show_resume=not args.json)
     try:
         if facts_only:
             before = args.output.lstat()

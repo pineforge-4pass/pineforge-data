@@ -43,7 +43,7 @@ command says that it isn't there.
 
 | | |
 |---|---|
-| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
+| the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well; where it calls both by one name, as Binance and Bybit do, that is the spot market |
 | the size of a bar | `1m` to `1d`, depending on the exchange; `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
@@ -184,7 +184,8 @@ and whether you may pass them on.**
 [Coinbase's terms](https://www.coinbase.com/legal/market_data)
 
 - **Markets:** spot, such as `COINBASE:BTCUSD`.
-- **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`.
+- **Sizes:** `1m`, `5m`, `15m`, `1h`, `6h` and `1d`. For bars of four hours load `1h` and
+  run the strategy with `--timeframe 1h --script-timeframe 240`.
   [Longer bars](#bars-longer-than-a-day) are made of days.
 - **Minutes without a trade** mostly have no bar at Coinbase. The command counts the missing
   ones and doesn't list them, even where a busy market stood still; `--json` has the number

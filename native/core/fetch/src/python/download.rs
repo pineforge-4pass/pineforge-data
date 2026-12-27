@@ -361,7 +361,7 @@ fn run<'py>(
             || s.starts_with("missing ") || s.starts_with("io: missing ")
             || s.starts_with("unverified final") {
             return option(&format!(
-                "Cannot resume this download safely; move aside {output}.fetching and {output}.fetching.json before starting again"
+                "This download can't safely go on. Move {output}.fetching and {output}.fetching.json away, then start again."
             ));
         }
         file_error(py, s)

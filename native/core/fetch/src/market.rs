@@ -59,7 +59,7 @@ fn unknown_market(items: &[Value], query: &str) -> String {
     let mut message = format!("unknown market '{query}'");
     if !nearby.is_empty() {
         let names: Vec<_> = nearby.iter().map(|entry| entry.2).collect();
-        message.push_str("; nearby chart names: ");
+        message.push_str(". Similar names: ");
         message.push_str(&names.join(", "));
     }
     message
@@ -117,7 +117,7 @@ mod tests {
             assert_eq!(select(items, "sNow-usD"), Ok(&snow));
             assert_eq!(
                 select(items, "SNOWUS").unwrap_err(),
-                "unknown market 'SNOWUS'; nearby chart names: SNOWUSD"
+                "unknown market 'SNOWUS'. Similar names: SNOWUSD"
             );
         });
 
@@ -186,7 +186,7 @@ mod tests {
         let items = [json!({"id":"BLUE-USD", "tv":"BLUEUSD.P"})];
         assert_eq!(
             select(&items, "blueusdp").unwrap_err(),
-            "unknown market 'blueusdp'; nearby chart names: BLUEUSD.P"
+            "unknown market 'blueusdp'. Similar names: BLUEUSD.P"
         );
         assert_eq!(
             select(&items, "BLUE_USD").unwrap_err(),
@@ -204,7 +204,7 @@ mod tests {
         both_orders(listings, |items| {
             assert_eq!(
                 select(items, "fog").unwrap_err(),
-                "unknown market 'fog'; nearby chart names: FOD, FOE, FOL, FON, FOX"
+                "unknown market 'fog'. Similar names: FOD, FOE, FOL, FON, FOX"
             );
         });
     }

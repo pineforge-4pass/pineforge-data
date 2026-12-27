@@ -299,11 +299,14 @@ impl Queue {
                     .ok_or_else(|| retry_error("Retry time is outside the calendar".into()))?;
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(deadline);
                 let utc = httpdate::fmt_http_date(at).replace("GMT", "UTC");
-                let error = retry_error(format!("{why}: wait until {utc}."));
+                let wait = if why.ends_with(" to wait") { "" } else { ": wait" };
+                let error = retry_error(format!("{why}{wait} until {utc}."));
                 error.value(py).getattr("details")?.set_item("retry_at_ms", deadline * 1000)?;
                 return Err(error);
             }
-            let wait = retry_ms(attempt, instructed).map_err(|e| retry_error(format!("{why}: {e}")))?;
+            // Longer waits already returned their UTC deadline above.
+            let wait = retry_ms(attempt, instructed)
+                .map_err(|_| retry_error(format!("{why}, on three more tries as well.")))?;
             if instructed.is_some() {
                 let seconds = wait.div_ceil(1000);
                 let unit = if seconds == 1 { "second" } else { "seconds" };

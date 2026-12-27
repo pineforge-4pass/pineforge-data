@@ -53,7 +53,8 @@ def test_empty_second_range_names_the_actual_second(monkeypatch, tmp_path):
     assert exc.value.code == "option" and exc.value.exit_code == 2
     assert "Its first one is of 2025-01-31 08:08:24 (UTC)" in str(exc.value)
     assert trace[:2] == [(req["start_ms"], 1), (FIRST, 1)]
-    assert len(trace) <= 25 and trace[-1][1] == 300 and not list(tmp_path.iterdir())
+    assert trace[-2:] == [(FIRST + 25000, 300), (FIRST + 24000, 1)]
+    assert len(trace) <= 25 and not list(tmp_path.iterdir())
 
 
 def local_market(monkeypatch, source, listed):
@@ -80,6 +81,61 @@ def local_market(monkeypatch, source, listed):
     item = dict(instId="MIST-USD", instType="SPOT", state="live", baseCcy="MIST",
                 quoteCcy="USD", tickSz="0.01", lotSz="0.001", listTime=str(listed))
     return {"/spot": (200, dict(code="0", data=[item])), "/swap": (200, dict(code="0", data=[]))}
+
+
+@pytest.mark.parametrize("fault", ["capped", "off-grid"])
+def test_inconclusive_opening_downloads_every_minute(monkeypatch, tmp_path, fault):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    import loopback
+
+    spec = importlib.util.spec_from_file_location("pineforge_data._core", os.environ["FETCH_LIB"])
+    core = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(core)
+    adapter = house("OKX")
+    replies = local_market(monkeypatch, adapter.source, FIRST)
+    expected_calls = list(replies)
+    stop = FIRST + 200 * MINUTE
+    middle = FIRST + 100 * MINUTE
+    minutes = [[str(t), "3.00", "5.10", "1", "4.03", f"{i}.007"]
+               for i, t in enumerate(range(FIRST, stop, MINUTE), 1)]
+
+    def answer(end, limit, rows, start=None):
+        path = f"/bars?instId=MIST-USD&bar=1m&after={end}"
+        if start is not None:
+            path += f"&before={start - 1}"
+        path += f"&limit={limit}"
+        data = [[*row, "7", "8", "1"] for row in reversed(rows)]
+        replies[path] = (200, dict(code="0", data=data))
+        return path
+
+    if fault == "capped":
+        # Every page, including the ordinary data page, returns at most 100 rows.
+        expected_calls.extend([
+            answer(FIRST, 1, []),
+            answer(stop, 1, minutes[-1:]),
+            answer(stop, 300, minutes[100:]),
+            answer(middle, 1, minutes[99:100]),
+            answer(stop, 200, minutes[100:], FIRST),
+            answer(middle, 100, minutes[:100], FIRST),
+        ])
+        # Let the buggy trim finish too: it writes only the newest 100.
+        answer(stop, 100, minutes[100:], middle)
+    else:
+        odd = [str(FIRST - 1), *minutes[0][1:]]
+        expected_calls.extend([answer(FIRST, 1, [odd]), answer(stop, 200, minutes, FIRST)])
+
+    path = tmp_path / "bars.csv"
+    req = dict(market="OKX:MISTUSD", size="1m", start_ms=FIRST, end_ms=stop, output=str(path))
+    with loopback.server(replies) as calls:
+        result = core.fetch(req, adapter)
+    assert result["bars"] == 200
+    assert result["missing_bars"] == 0 and result["gaps"] == []
+    raw = b"timestamp,open,high,low,close,volume\n" + b"".join(
+        (",".join(row) + "\n").encode() for row in minutes
+    )
+    assert path.read_bytes() == raw
+    assert result["sha256"] == sha256(raw).hexdigest()
+    assert calls == expected_calls
 
 
 @pytest.mark.parametrize("venue,limit,start,stop,legacy", [
@@ -194,7 +250,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             lo, hi = start, stop
         # Minutes are continuous from opening to END, so a successful
         # predecessor query here returns the minute just before the bound.
-        for key, left, mid, count in probes[2:-1]:
+        page = next(i for i, probe in enumerate(probes) if probe[3] == limit)
+        for key, left, mid, count in probes[2:page]:
             assert (key, left, count) == (minute, None, 1)
             assert hi - lo > width and lo < mid < hi and mid % MINUTE == 0
             assert abs((mid - lo) - (hi - mid)) <= MINUTE
@@ -203,7 +260,10 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             else:
                 lo = mid
         assert lo <= opening < hi and hi - lo <= width
-        assert probes[-1] == (minute, None, hi, limit)
+        proof = [(minute, None, hi, limit)]
+        if lo < opening:
+            proof.append((minute, None, opening, 1))
+        assert probes[page:] == proof
 
     def expected(stop):
         return b"timestamp,open,high,low,close,volume\n" + b"".join(

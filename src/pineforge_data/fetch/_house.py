@@ -166,7 +166,13 @@ class House:
             elif hasattr(self.source, "check_question"):
                 self.source.check_question(question, status, headers, body)
             else:
-                self.source.check(status, headers, body)
+                try:
+                    self.source.check(status, headers, body)
+                except FetchError as error:
+                    if (question.get("tag") == "first-before" and status == 200
+                            and error.code in ("form", "market")):
+                        return {"kind": "missing", "message": str(error)}
+                    raise
                 if hasattr(self.source, "check_identity"):
                     self.source.check_identity(question, body)
         except FetchError as error:

@@ -73,7 +73,8 @@ def test_two_year_late_listing_and_two_empty_months(venue, offset):
                         listed=early + 730 * DAY + offset)
     assert opening == early
     assert [q["b"] for q in plan[:2]] == [MONTH - DAY, MONTH + 92 * DAY]
-    assert all(q["limit"] == 1 for q in plan[:-1]) and plan[-1]["limit"] > 1
+    assert [q["limit"] for q in plan].count(1) == len(plan) - 1
+    assert plan[-2]["limit"] > 1 and plan[-1]["b"] == early and plan[-1]["limit"] == 1
 
 
 @pytest.mark.parametrize("venue,size", [
@@ -85,7 +86,10 @@ def test_every_grid_with_quiet_days_and_no_coarse_series(venue, size):
     opening, plan = run(venue, size, [first, first + 6 * DAY], MONTH - 4000 * DAY,
                         MONTH + 30 * DAY, listed=first + 6000)
     assert opening == first and len(plan) <= 25
-    assert plan[-1]["b"] == first + step or plan[-1]["b"] == first + 6 * DAY + step
+    page, = [q for q in plan if q["limit"] > 1]
+    assert page["b"] in (first + step, first + 6 * DAY + step)
+    if plan[-1] != page:
+        assert plan[-1]["b"] == first and plan[-1]["limit"] == 1
 
 
 @pytest.mark.parametrize("venue", VENUES)
@@ -164,16 +168,52 @@ def test_seconds_across_years_stay_logarithmic():
 
 
 @pytest.mark.parametrize("venue", VENUES)
+def test_capped_page_never_drops_older_rows(venue):
+    # The newest 100 satisfy the upper witness, but omit 100 earlier bars.
+    end = MONTH + 220 * MINUTE
+    fine = range(MONTH + 20 * MINUTE, end, MINUTE)
+    opening, plan = run(venue, "1m", fine, MONTH, end,
+                        fault=lambda stop, limit, times: times[:100])
+    assert opening is None
+    assert plan[-2]["limit"] > 100
+    assert (plan[-1]["limit"], plan[-1]["b"]) == (1, end - 100 * MINUTE)
+
+
+@pytest.mark.parametrize("venue", VENUES)
+def test_invalid_closing_probe_is_not_an_empty_answer(venue):
+    first = MONTH + 20 * MINUTE
+
+    def corrupt(stop, limit, times):
+        return [first - 1] if stop == first and limit == 1 else times
+
+    opening, _ = run(venue, "1m", [first], MONTH, MONTH + 30 * MINUTE, fault=corrupt)
+    assert opening is None
+
+
+@pytest.mark.parametrize("venue", VENUES)
 def test_bad_openings_and_swapped_questions(venue):
     adapter, item = house(venue), listing(venue)
     q = adapter.oldest(item, "1m", [], MONTH, MONTH + DAY)
     for bad in ([MONTH - 1000], [-MINUTE], [MONTH], [MONTH - MINUTE] * 2):
-        with pytest.raises(FetchError) as caught:
-            adapter.oldest(item, "1m", [(q, {}, reply(venue, bad))], MONTH, MONTH + DAY)
-        assert caught.value.code == "form"
+        assert adapter.oldest(item, "1m", [(q, {}, reply(venue, bad))], MONTH, MONTH + DAY) is None
+    for bad in ([MONTH + 1], [MONTH, MONTH], [MONTH + MINUTE] * 2):
+        opening, _ = run(venue, "1m", [MONTH], MONTH, MONTH + MINUTE,
+                         fault=lambda stop, limit, times, bad=bad: bad if limit > 1 else times)
+        assert opening is None
     with pytest.raises(FetchError, match="another request"):
         adapter.oldest(item, "1m", [(dict(q, tag="wrong"), {}, reply(venue, []))],
                        MONTH, MONTH + DAY)
+
+
+@pytest.mark.parametrize("venue", VENUES)
+def test_unusable_search_envelope_does_not_weaken_data_or_network_checks(venue):
+    adapter, item = house(venue), listing(venue)
+    q = adapter.oldest(item, "1m", [], MONTH, MONTH + DAY)
+    ordinary = next(adapter.questions(item, "1m", MONTH, MONTH + DAY, True))
+    assert adapter.classify(q, 200, {}, b"{}")["kind"] == "missing"
+    assert adapter.classify(ordinary, 200, {}, b"{}")["kind"] == "format"
+    for status, kind in [(429, "wait"), (503, "retry"), (451, "region")]:
+        assert adapter.classify(q, status, {}, b"{}")["kind"] == kind
 
 
 def test_bybit_throttle_on_second_question_and_wrong_identity():

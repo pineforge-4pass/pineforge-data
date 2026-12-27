@@ -57,11 +57,11 @@ fn first_opening<'py>(
         if seen.len() >= 48 || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));
         }
-        let trade = answer.get_item("tag").and_then(|tag| tag.extract::<String>())
-            .is_ok_and(|tag| tag == "first-trade");
+        let tag = answer.get_item("tag").and_then(|tag| tag.extract::<String>()).ok();
         let reply = match queue.ask(house, &answer) {
             Ok(reply) => reply,
-            Err(error) if trade && error.value(py).getattr("code")
+            Err(error) if matches!(tag.as_deref(), Some("first-trade" | "first-before"))
+                && error.value(py).getattr("code")
                 .and_then(|code| code.extract::<String>()).is_ok_and(|code| code == "missing")
                 => return Ok((None, None)),
             Err(error) => return Err(error),
@@ -71,7 +71,7 @@ fn first_opening<'py>(
             return Err(failure(py, "format", "Listing history exceeds 64 MiB", None));
         }
         let body = PyBytes::new(py, &reply.body);
-        if trade {
+        if tag.as_deref() == Some("first-trade") {
             first_trade = house.call_method1("first_trade_ms", (&body,))?.extract()?;
         }
         replies.append((answer, reply.headers, body))?;

@@ -515,7 +515,7 @@ def _say_result(path: Path, payload: dict[str, JsonValue]) -> None:
     trades = "trade" if count == 1 else "trades"
     span = ""
     match payload.get("data"):
-        case {"bars": bars, "last_bar_ms": last} if (
+        case {"requested_bars": bars, "last_bar_ms": last} if (
             type(bars) is int and bars > 0 and type(last) is int and 0 <= last < 253_402_300_800_000
         ):
             span = f" {_bars(bars)}, to {_clock(last)} (UTC, the last bar's beginning)."

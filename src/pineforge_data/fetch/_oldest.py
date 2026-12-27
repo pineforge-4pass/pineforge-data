@@ -9,21 +9,24 @@ Question = dict[str, Any]
 Replies = list[tuple[Question, dict[str, str], bytes]]
 
 
+class _UnusableCandle(Exception):
+    """An invalid predecessor cannot prove that an interval is empty."""
+
+
 def _stamps(rows: list[Any], width: int, step: int, question: Question) -> set[int]:
-    bad = FetchError("form", "Invalid candle in the first bar search.")
     if len(rows) > question["limit"]:
-        raise bad
+        raise _UnusableCandle
     seen: set[int] = set()
     for row in rows:
         if not isinstance(row, list) or len(row) != width:
-            raise bad
+            raise _UnusableCandle
         value = row[0]
         if (not isinstance(value, str) or len(value) > 15
                 or not value.isascii() or not value.isdigit()):
-            raise bad
+            raise _UnusableCandle
         ms = int(value)
         if ms in seen or ms >= question["b"] or ms % step:
-            raise bad
+            raise _UnusableCandle
         seen.add(ms)
     return seen
 
@@ -97,9 +100,20 @@ def discover(
         # A changed answer invalidates the proof, including the known upper row.
         if hi - step not in page or min(page) < lo:
             return None
-        return min(page)
+        first = min(page)
+        if first > lo:
+            # A venue can silently cap the page and return only its newest rows.
+            earlier = ask(first)
+            if isinstance(earlier, dict):
+                return earlier
+            if earlier:
+                return None
+        return first
 
-    result = search()
+    try:
+        result = search()
+    except _UnusableCandle:
+        result = None
     if index != len(replies):
         raise FetchError("form", "Unexpected reply after the first bar.")
     return result

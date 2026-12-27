@@ -66,28 +66,28 @@ def test_saved_report_and_bare_json(result, capsys, pretty, name, count, net, ca
         assert said.out == prefix + line + ONE_BAR
 
 
-@pytest.mark.parametrize(("size", "step", "opening"), [
-    ("1m", 60_000, "2024-02-29 18:14"),
-    ("1s", 1_000, "2024-02-29 00:18:14"),
+@pytest.mark.parametrize(("size", "step", "warmup", "span"), [
+    ("1m", 60_000, 2, "1,093 bars, to 2024-02-29 18:14"),
+    ("1s", 1_000, 241, "1,093 bars, to 2024-02-29 00:18:14"),
 ])
-def test_saved_line_uses_all_loaded_bars_and_the_actual_last_opening(
-    result, capsys, size, step, opening,
+def test_saved_line_counts_only_requested_bars_through_the_actual_last_opening(
+    result, capsys, size, step, warmup, span,
 ):
-    # Two warmup bars are loaded. The requested end is later than the last bar.
+    # Only two warmup bars exist. The requested end is later than the last bar.
     start = 1_709_164_800_000
     rows = "".join(f"{start + n * step},1,3,1,2,10\n" for n in range(1095))
     Path("prices.csv").write_text("timestamp,open,high,low,close,volume\n" + rows)
     result["summary"] = {"total_trades": 8, "net_pnl": 123.45}
     assert invoke(
-        "--timeframe", size, "--warmup-bars", "2", "--start", str(start + 2 * step),
+        "--timeframe", size, "--warmup-bars", str(warmup), "--start", str(start + 2 * step),
         "--end", str(start + 1100 * step), "--output", "report.json",
     ) == 0
     data = json.loads(Path("report.json").read_text())["data"]
-    assert (data["bars"], data["requested_bars"]) == (1095, 1093)
+    assert (data["bars"], data["warmup_bars_loaded"], data["requested_bars"]) == (1095, 2, 1093)
     assert data["last_bar_ms"] == start + 1094 * step
     assert capsys.readouterr().out == (
         "report.json: 8 trades, net profit 123.45 (1.2 %). "
-        f"1,095 bars, to {opening} (UTC, the last bar's beginning).\n"
+        f"{span} (UTC, the last bar's beginning).\n"
     )
 
 

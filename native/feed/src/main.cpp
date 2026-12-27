@@ -10,6 +10,7 @@
 #include <chrono>
 #include <csignal>
 #include <fcntl.h>
+#include <iomanip>
 #include <iostream>
 #include <set>
 #include <unistd.h>
@@ -26,6 +27,16 @@ std::uint64_t unsigned_value(const std::string& token) {
 struct StdoutFlags {
     int saved = -1;
     ~StdoutFlags() { if (saved >= 0) ::fcntl(STDOUT_FILENO, F_SETFL, saved); }
+};
+// Where each market is asked unless --rest-url or --ws-url names another address. --help prints these rows.
+struct Addresses { const char *venue, *market, *rest, *ws; };
+constexpr Addresses built_in[] = {
+    {"binance", "spot", "https://api.binance.com", "wss://stream.binance.com:443"},
+    {"binance", "usdm", "https://fapi.binance.com", "wss://fstream.binance.com"},
+    {"okx", "spot", "https://www.okx.com", "wss://ws.okx.com:443"},
+    {"okx", "swap", "https://www.okx.com", "wss://ws.okx.com:443"},
+    {"bybit", "spot", "https://api.bybit.com", "wss://stream.bybit.com"},
+    {"bybit", "linear", "https://api.bybit.com", "wss://stream.bybit.com"},
 };
 void help() {
     std::cout << "pineforge-feed warmup --venue VENUE --market MARKET --symbol SYMBOL --start UTC|MS --end UTC|MS --output FILE\n"
@@ -45,7 +56,9 @@ void help() {
                  "  bybit spot|linear BTCUSDT   bars\n"
                  "Journal: --segment-bytes N --replay-bytes N --replay-age-seconds N\n"
                  "Limits: --max-messages N --max-replay-seconds N --max-queue-bytes N --reconnect-seconds N --keepalive-seconds N --silence-seconds N\n"
-                 "Testing/public origins: --rest-url ORIGIN --ws-url ORIGIN [--allow-insecure-http (loopback only)]\n";
+                 "Addresses. --rest-url ORIGIN and --ws-url ORIGIN name others; --allow-insecure-http is for loopback addresses only:\n";
+    for (const auto& row : built_in)
+        std::cout << "  " << std::left << std::setw(15) << std::string(row.venue) + ' ' + row.market << std::setw(26) << row.rest << row.ws << '\n';
 }
 // Venue, market and mode gates are checked before any network access.
 void gate(pineforge::feed::Config& config, bool warmup, bool rest_given, bool ws_given) {
@@ -53,24 +66,20 @@ void gate(pineforge::feed::Config& config, bool warmup, bool rest_given, bool ws
     const auto& venue = config.venue;
     const auto& market = config.market;
     const auto& mode = config.mode;
-    std::string rest, ws, grammar = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    std::string grammar = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
     if (venue == "coinbase")
         throw Error(23, "Coinbase is deferred: it has no confirmed one-minute candle stream, and its REST and WebSocket trade "
                         "timestamps disagree, so no lossless tick paging exists");
     if (venue == "binance" && market == "spot") {
-        rest = "https://api.binance.com", ws = "wss://stream.binance.com:443";
         if (!warmup && mode != "bars" && mode != "ticks") throw Error(23, "Binance spot modes are bars and ticks");
     } else if (venue == "binance" && market == "usdm") {
-        rest = "https://fapi.binance.com", ws = "wss://fstream.binance.com";
         if (!warmup && mode == "ticks")
             throw Error(23, "Binance USD-M raw trades have no public REST history; use --mode agg-ticks for aggregate prints");
         if (!warmup && mode != "bars" && mode != "agg-ticks") throw Error(23, "Binance USD-M modes are bars and agg-ticks");
     } else if (venue == "okx" && (market == "spot" || market == "swap")) {
-        rest = "https://www.okx.com", ws = "wss://ws.okx.com:443";
         grammar += '-';
         if (!warmup && mode != "bars" && mode != "ticks") throw Error(23, "OKX modes are bars and ticks (trades-all raw prints)");
     } else if (venue == "bybit" && (market == "spot" || market == "linear")) {
-        rest = "https://api.bybit.com", ws = "wss://stream.bybit.com";
         if (!warmup && (mode == "ticks" || mode == "agg-ticks"))
             throw Error(23, "Bybit tick mode is refused: Bybit trade IDs are not a contiguous cursor and its REST cannot page back "
                             "through trades; use --mode bars (confirmed kline.1 candles)");
@@ -84,8 +93,11 @@ void gate(pineforge::feed::Config& config, bool warmup, bool rest_given, bool ws
         if (market == "spot" ? dashes != 1 || swap : dashes != 2 || !swap || config.symbol.front() == '-')
             throw Error(23, market == "spot" ? "OKX spot instruments look like BTC-USDT" : "OKX perpetual swaps look like BTC-USDT-SWAP");
     }
-    if (!rest_given) config.rest_url = rest;
-    if (!ws_given) config.ws_url = ws;
+    for (const auto& row : built_in) {
+        if (venue != row.venue || market != row.market) continue;
+        if (!rest_given) config.rest_url = row.rest;
+        if (!ws_given) config.ws_url = row.ws;
+    }
 }
 }
 int run(int argc, char** argv) {

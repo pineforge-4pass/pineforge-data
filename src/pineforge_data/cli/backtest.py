@@ -23,6 +23,7 @@ from ..market_facts import (
     currency_warning,
     market_record,
     misread_facts,
+    read_json_file,
     read_market_file,
     run_warnings,
     step_warning,
@@ -111,13 +112,9 @@ def warmup_request_start_ms(start_ms: int, timeframe: str, warmup_bars: int) -> 
 ccxt_timeframe_to_pine = source_timeframe_to_pine
 
 
-def _load_json_object(path: Path | None) -> dict[str, JsonValue]:
-    if path is None:
-        return {}
-    value = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
-        raise ValueError(f"JSON file must contain an object: {path}")
-    return cast(dict[str, JsonValue], value)
+def _provider_config(args: argparse.Namespace) -> dict[str, JsonValue]:
+    path = args.provider_config
+    return {} if path is None else read_json_file("--provider-config", path)
 
 
 def _market_payload(listing: MarketListing) -> dict[str, JsonValue]:
@@ -274,9 +271,14 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     if args.limit is not None and args.limit <= 0:
         raise ValueError("--limit must be positive")
 
-    provider_config = _load_json_object(args.provider_config)
-    strategy_params = _load_json_object(args.strategy_params)
-    strategy_overrides = _load_json_object(args.strategy_overrides)
+    provider_config = _provider_config(args)
+    strategy_params, strategy_overrides = (
+        {} if path is None else read_json_file(option, path)
+        for option, path in (
+            ("--strategy-params", args.strategy_params),
+            ("--strategy-overrides", args.strategy_overrides),
+        )
+    )
     provider = create_provider(args.provider, args.venue, config=provider_config)
     try:
         listing = await provider.resolve_market(args.symbol)
@@ -440,7 +442,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.output,
                 program=parser.prog,
                 begins=_REPORT,
-                reads=[*filter(None, named), *files_named(_load_json_object(args.provider_config))],
+                reads=[*filter(None, named), *files_named(_provider_config(args))],
                 overwrite=args.overwrite,
             )
             look()

@@ -27,6 +27,7 @@ from pineforge_data import (
 from pineforge_data.backtest import BacktestOptions
 from pineforge_data.cli.backtest import main
 from pineforge_data.coverage import bar_coverage
+from pineforge_data.market_facts import read_json_file, run_warnings
 from pineforge_data.release_contract import write_release_inputs
 from pineforge_data.server_client import BacktestServerError, FastApiBacktestClient
 
@@ -229,7 +230,8 @@ def test_a_file_whose_market_nobody_knows_says_so(
         "warning: the price step of X isn't known, so the run counts in steps of 0.01. 4 of 6 "
         "opening and closing prices don't lie on such a step: trades there are at other prices "
         "than yours, or missing. Your exchange or broker names it: 0.01 for most US shares, "
-        "0.00001 for most currency pairs. Write it as mintick into a file for --syminfo\n"
+        "0.00001 for most currency pairs. How to say it with --syminfo: https://pineforge-4pass."
+        "github.io/pineforge-data/backtesting/#what-the-run-knows-of-your-market\n"
     )
     # Neither hours nor zone were named, so the run is left to say that it took its own.
     assert desk.told == {"ticker": "X"}
@@ -237,7 +239,8 @@ def test_a_file_whose_market_nobody_knows_says_so(
     assert capsys.readouterr().err == (
         "warning: the price step of X isn't known, so the run counts in steps of 0.01. Your "
         "exchange or broker names it: 0.01 for most US shares, 0.00001 for most currency pairs. "
-        "Write it as mintick into a file for --syminfo\n"
+        "How to say it with --syminfo: https://pineforge-4pass.github.io/pineforge-data/"
+        "backtesting/#what-the-run-knows-of-your-market\n"
     )
 
 
@@ -337,6 +340,8 @@ def test_hours_that_nobody_can_read_are_named_before_the_run(
 @pytest.mark.parametrize(("market", "script", "words"), [
     ({"currency": "EUR"}, "currency = currency.USD", "in USD and the prices are in EUR"),
     ({"currency": "EUR"}, "default_qty_value=5,\n    currency=currency.TWD", "in TWD and the"),
+    ({"currency": "EUR"}, "title='see https://x', currency=currency.USD", "in USD and the"),
+    ({"currency": "EUR"}, "comment_='a // b', overlay=true) // currency=currency.USD", None),
     ({"currency": "EUR"}, "currency=currency.EUR", None),
     ({"currency": "EUR"}, "currency=currency.NONE", None),
     ({"currency": "EUR"}, "overlay=true)  // currency=currency.USD", None),
@@ -387,6 +392,8 @@ def test_what_the_run_says_stands_on_the_screen(
         {"code": "quantity_step_missing", "args": {"default_qty_type": "cash"}},
         {"code": "symbol_facts_by_default", "args": {
             "facts": {"pointvalue": 1, "currency": "USD"}, "hint": "give them"}},
+        {"code": "symbol_facts_by_default", "args": {
+            "facts": {"session": "24x7", "timezone": "UTC"}, "hint": "give them"}},
         {"code": "entries_not_paid_for", "args": {"entries": 3, "hint": "Use a smaller size."}},
         {"code": "request_ended_next_day", "args": {
             "days": 2, "first_day": "2025-11-28", "requested_tf": "D", "sec_id": 0}},
@@ -400,6 +407,9 @@ def test_what_the_run_says_stands_on_the_screen(
         "(quantity_step_missing)",
         "warning: nobody named these facts of the market, so the run took pointvalue 1, currency "
         "USD (symbol_facts_by_default)",
+        "warning: nobody named these facts of the market, so the run took session 24x7, timezone "
+        "UTC. Its days, weeks and months are cut at midnight UTC then, which is wrong for a share "
+        "and for a currency pair (symbol_facts_by_default)",
         "warning: Use a smaller size. (entries_not_paid_for)",
         "warning: where the market closed early, a requested day shows its value only with the "
         "next trading day's first bar (days: 2, the first one 2025-11-28). Name the market's kind "
@@ -407,6 +417,36 @@ def test_what_the_run_says_stands_on_the_screen(
         "(request_ended_next_day)",
         'warning: {"bars": 7} (something_new)',
         "warning: {} (bare)",
+    ]
+
+
+def test_a_file_whose_name_begins_with_a_brace_is_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("{mine}.json").write_text('{"Length": 14}')
+    assert read_json_file("--strategy-params", Path("{mine}.json")) == {"Length": 14}
+
+
+@pytest.mark.parametrize(("facts", "words"), [
+    ({"session": "24x7", "timezone": "UTC"},
+     "session 24x7, timezone UTC. Its days, weeks and months are cut at midnight UTC then, which "
+     "is wrong for a share and for a currency pair"),
+    ({"session": "24x7"},
+     "session 24x7. Its days, weeks and months are cut at midnight in the market's time zone then, "
+     "which is wrong for a share and for a currency pair"),
+    ({"timezone": "UTC", "currency": "USD"},
+     "timezone UTC, currency USD. The trading hours are read as UTC then, so days, weeks and "
+     "months can begin at a wrong hour"),
+    ({"pointvalue": 1}, "pointvalue 1"),
+])
+def test_what_follows_when_hours_or_time_zone_are_not_named(
+    facts: dict[str, object], words: str,
+) -> None:
+    said = {"code": "symbol_facts_by_default", "args": {"facts": facts, "hint": "give them"}}
+    assert run_warnings({"diagnostics": {"warnings": [said]}}) == [
+        f"nobody named these facts of the market, so the run took {words} "
+        "(symbol_facts_by_default)"
     ]
 
 

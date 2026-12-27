@@ -2,7 +2,7 @@
 
 import asyncio
 import signal
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -133,6 +133,16 @@ def test_an_end_further_back_waits_for_nothing(started: Any) -> None:
     assert (slept, "Waiting" in said) == (0, False)
 
 
+@pytest.fixture
+def heard() -> Iterator[None]:
+    """What a shell starts with & ignores Ctrl-C, and so does everything that it starts itself."""
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+@pytest.mark.usefixtures("heard")
 @pytest.mark.parametrize("moment", ["it waits for the newest bar", "the strategy runs"])
 def test_ctrl_c_ends_a_run_with_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], moment: str

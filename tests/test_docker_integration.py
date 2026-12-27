@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import subprocess
+import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, cast
@@ -345,3 +347,54 @@ def test_server_handles_concurrent_requests_and_reuses_compile_cache() -> None:
             stderr=subprocess.DEVNULL,
             check=False,
         )
+
+
+@pytest.fixture
+def heard() -> Iterator[None]:
+    """What a shell starts with & ignores Ctrl-C, and so does everything that it starts itself."""
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
+@pytest.mark.usefixtures("heard")
+def test_ctrl_c_ends_a_real_run_with_its_container(tmp_path: Path) -> None:
+    """While the strategy runs, the image doesn't heed the Ctrl-C that Docker hands on to it."""
+
+    loop = "float s = 0\nfor i = 1 to 3000000\n    s := s + math.sin(i + close) * math.cos(s)\n"
+    entry = 'if s > 0\n    strategy.entry("L", strategy.long)\n'
+    (tmp_path / "slow.pine").write_text(f'//@version=6\nstrategy("Slow")\n{loop}{entry}')
+    rows = [f"{1735689600000 + n * 3600000},1,3,1,{1 + n % 2},5" for n in range(8000)]
+    (tmp_path / "bars.csv").write_text("timestamp,open,high,low,close,volume\n" + "\n".join(rows))
+    (tmp_path / "bars.json").write_text(json.dumps({"path": "bars.csv"}))
+    words = "--provider csv --provider-config bars.json --venue OWN --symbol OWN --timeframe 1h"
+    times = ["--start", "2025-01-01T00:00:00Z", "--end", "2026-01-01T00:00:00Z"]
+    command = [sys.executable, "-m", "pineforge_data.cli.backtest", "--pine", "slow.pine"]
+    where = {"PYTHONPATH": str(ROOT / "src"), "TMPDIR": str(tmp_path), "PINEFORGE_SERVER_URL": ""}
+    run = subprocess.Popen(
+        [*command, *words.split(), *times], cwd=tmp_path, env={**os.environ, **where},
+        start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+
+    def inside() -> str:
+        look = ["docker", "top", container]
+        return subprocess.run(look, capture_output=True, text=True).stdout if container else ""
+
+    container = ""
+    until = time.monotonic() + 120
+    while "pineforge-run" not in inside() and run.poll() is None and time.monotonic() < until:
+        time.sleep(0.2)
+        container = "".join(path.read_text() for path in tmp_path.glob("*/container.cid"))
+    assert run.poll() is None and "pineforge-run" in inside(), run.communicate()
+
+    pressed = time.monotonic()
+    os.killpg(run.pid, signal.SIGINT)
+    try:
+        printed, said = run.communicate(timeout=30)
+    finally:
+        left = inside()
+        subprocess.run(["docker", "rm", "--force", "--volumes", container], capture_output=True)
+    assert time.monotonic() - pressed < 20 and not left
+    assert said.splitlines()[-1] == "stopped. No report was written." and "Traceback" not in said
+    assert (run.returncode, printed) == (1, "")

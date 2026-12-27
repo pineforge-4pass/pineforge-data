@@ -82,7 +82,7 @@ def test_a_file_of_somebody_elses_stays_and_nothing_runs(
     ("--strategy-overrides", "strategy.pine",
      "--strategy-overrides strategy.pine isn't a JSON file: Expecting value: line 1 column 1 "
      "(char 0)"),
-    ("--strategy-params", "list.json", "--strategy-params list.json: expected a JSON object"),
+    ("--strategy-params", "list.json", "--strategy-params list.json: expected an object with options"),
     ("--syminfo", '{"mintick": 0.01}',
      '--syminfo takes the name of a file. Write {"mintick": 0.01} into one, such as options.json, '
      "and say --syminfo options.json"),

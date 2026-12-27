@@ -88,7 +88,7 @@ def market_record(
     return {**whole, "syminfo": {name: value for name, value in facts.items() if value is not None}}
 
 
-def read_json_file(option: str, path: Path) -> dict[str, JsonValue]:
+def read_json_file(option: str, path: Path, holds: str = "options") -> dict[str, JsonValue]:
     """The JSON object in a file that an option names. Each fault names the option and the file."""
 
     if str(path).lstrip().startswith("{"):
@@ -103,14 +103,14 @@ def read_json_file(option: str, path: Path) -> dict[str, JsonValue]:
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"{option} {path} isn't a JSON file: {exc}") from None
     if not isinstance(value, dict):
-        raise ValueError(f"{option} {path}: expected a JSON object")
+        raise ValueError(f"{option} {path}: expected an object with {holds}")
     return cast(dict[str, JsonValue], value)
 
 
 def read_market_file(path: Path) -> dict[str, JsonValue]:
     """A market file as the image takes it. Its facts are checked by the run, not here."""
 
-    value = read_json_file("--syminfo", path)
+    value = read_json_file("--syminfo", path, "market facts")
     if not isinstance(value.get("syminfo", {}), dict):
         raise ValueError(f"--syminfo {path}: expected an object with market facts")
     return value

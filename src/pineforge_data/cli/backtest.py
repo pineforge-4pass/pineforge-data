@@ -473,6 +473,30 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     }
 
 
+def _older_report(path: Path) -> bool:
+    """An explicit --overwrite can replace a file that isn't a report."""
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as stream:
+            return stream.read(max(map(len, _REPORT))).startswith(_REPORT)
+    except OSError:
+        # A write-only destination has no recognizable report.
+        return False
+
+
+def _say_result(path: Path, backtest: JsonValue) -> None:
+    """Only the release's own statistics, with the percentage already in percent."""
+    match backtest:
+        case {
+            "summary": {"total_trades": count, "net_pnl": net},
+            "metrics": {"all": {"net_profit_pct": pct}},
+        }:
+            if type(count) is int and type(net) in (int, float) and type(pct) in (int, float):
+                trades = "trade" if count == 1 else "trades"
+                print(f"{path}: {count:,} {trades}, net profit {net:,.2f} ({pct:.1f} %).")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -507,7 +531,11 @@ def main(argv: list[str] | None = None) -> int:
             print(rendered)
         else:
             look()  # a run takes its time, and somebody's file may have come since
+            replaced = _older_report(args.output)
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
+            if replaced:
+                print("Your older report of this name was replaced.")
+            _say_result(args.output, payload.get("backtest"))
         return 0
     except Exception as exc:
         if rendered is not None and args.output is not None:

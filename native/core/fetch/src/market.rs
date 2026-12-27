@@ -46,19 +46,36 @@ pub fn select<'a>(items: &'a [Value], query: &str) -> Result<&'a Value, String> 
 }
 
 fn unknown_market(items: &[Value], query: &str) -> String {
+    let typed = query.to_ascii_uppercase();
+    let stem = typed.strip_suffix(".P").unwrap_or(&typed);
     let mut nearby = Vec::new();
-    for tv in items.iter().filter(|item| item.get("fault").is_none())
-        .filter_map(|item| item["tv"].as_str()) {
-        if let Some(distance) = edit_distance(query, tv, 2) {
-            nearby.push((distance, tv.to_ascii_uppercase(), tv));
-            nearby.sort_unstable();
-            nearby.dedup_by(|a, b| a.1 == b.1);
-            nearby.truncate(5);
-        }
+    for item in items.iter().filter(|item| item.get("fault").is_none()) {
+        let Some(tv) = item["tv"].as_str() else { continue };
+        let upper = tv.to_ascii_uppercase();
+        let name = upper.strip_suffix(".P").unwrap_or(&upper);
+        // An exact chart match would already have been selected. An equal
+        // stem here is the other market, behind longer names like 1000XYZ.
+        let rank = if !stem.is_empty() && name.contains(stem) {
+            usize::from(name == stem)
+        } else if let Some(distance) = edit_distance(query, tv, 2) {
+            2 + distance
+        } else {
+            continue;
+        };
+        nearby.push((rank, upper, tv, item["kind"].as_str()));
+        nearby.sort_unstable();
+        nearby.dedup_by(|a, b| a.1 == b.1);
+        nearby.truncate(5);
     }
     let mut message = format!("unknown market '{query}'");
     if !nearby.is_empty() {
-        let names: Vec<_> = nearby.iter().map(|entry| entry.2).collect();
+        let names: Vec<_> = nearby
+            .into_iter()
+            .map(|(rank, _, tv, kind)| match (rank, kind) {
+                (1, Some(kind)) => format!("{tv} ({kind})"),
+                _ => tv.to_owned(),
+            })
+            .collect();
         message.push_str(". Similar names: ");
         message.push_str(&names.join(", "));
     }
@@ -195,16 +212,35 @@ mod tests {
         assert_eq!(select(&[], "Q").unwrap_err(), "unknown market 'Q'");
     }
 
+    fn charts(names: &[&str]) -> Vec<Value> {
+        names.iter().map(|name| {
+            let kind = if name.ends_with(".P") { "perpetual" } else { "spot" };
+            json!({"id":name, "tv":name, "kind":kind})
+        }).collect()
+    }
+
+    #[test]
+    fn suggestions_put_the_typed_name_then_its_other_kind_before_near_misses() {
+        let listings = charts(&[
+            "RIMEUSDT", "RIMXUSDT.P", "RIMYUSDT.P", "RIMZUSDT.P", "RIMAUSDT.P",
+            "10000RIMEUSDT.P", "10000RIMEUSDT.P", "RIMBUSDT.P",
+        ]);
+        both_orders(listings, |items| {
+            assert_eq!(
+                select(items, "rimeusdt.p").unwrap_err(),
+                "unknown market 'rimeusdt.p'. Similar names: 10000RIMEUSDT.P, \
+                 RIMEUSDT (spot), RIMAUSDT.P, RIMBUSDT.P, RIMXUSDT.P"
+            );
+        });
+    }
+
     #[test]
     fn suggestions_are_distinct_and_sorted_by_distance_then_name() {
-        let listings = ["FOGGY", "FOX", "FOE", "FOG.P", "FON", "FOD", "FOE", "FOL"]
-            .iter()
-            .map(|name| json!({"id":name, "tv":name}))
-            .collect();
+        let listings = charts(&["FOGGY", "FOX", "FOE", "FOG.P", "FON", "FOD", "FOE", "FOL"]);
         both_orders(listings, |items| {
             assert_eq!(
                 select(items, "fog").unwrap_err(),
-                "unknown market 'fog'. Similar names: FOD, FOE, FOL, FON, FOX"
+                "unknown market 'fog'. Similar names: FOGGY, FOG.P (perpetual), FOD, FOE, FOL"
             );
         });
     }

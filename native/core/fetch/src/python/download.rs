@@ -1,7 +1,8 @@
 use super::net::{Queue, Reply};
 use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
-use crate::{archive, market, ordered, store::Store, Row};
+use crate::store::{Store, CHANGED_PART, NO_JOURNAL};
+use crate::{archive, market, ordered, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -432,8 +433,15 @@ fn run<'py>(
         if s.contains("checkpoint") || s.contains("CSV prefix") || s.contains("partial CSV")
             || s.starts_with("missing ") || s.starts_with("io: missing ")
             || s.starts_with("unverified final") {
+            let reason = match s.as_str() {
+                CHANGED_PART => format!("The half file {output}.fetching was changed since."),
+                NO_JOURNAL => format!(
+                    "The note {output}.fetching.json for the half file {output}.fetching is missing."
+                ),
+                _ => "This download can't safely go on.".into(),
+            };
             return option(&format!(
-                "This download can't safely go on. Move {output}.fetching and {output}.fetching.json away, then start again."
+                "{reason} Move {output}.fetching and {output}.fetching.json away, then start again."
             ));
         }
         file_error(py, s)
@@ -594,6 +602,15 @@ fn run<'py>(
         state["stop_ms"] = json!(last);
     }
     if cursor < last {
+        // Only the checked prefix can tell us the last saved row: the cursor
+        // may be many quiet intervals later. Keep page callbacks page-only.
+        if store.checkpoint().is_some() && !store.published() {
+            let notice = progress.and_then(|callback| callback.getattr("resumed").ok())
+                .filter(|method| method.is_callable());
+            if let (Some(notice), Some(ms)) = (notice, state["last_ms"].as_i64()) {
+                notice.call1((state["bars"].as_u64(), ms))?;
+            }
+        }
         let questions = download.questions(cursor, last, false)?;
         let mut plan = questions.try_iter()?;
         while let Some(q) = plan.next().transpose()? {

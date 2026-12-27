@@ -257,10 +257,10 @@ def check(
     if status == 429 or "too many requests" in detail or "rate limit" in detail:
         wait = retry_after(headers, TITLE)
         raise FetchError("wait", wait_message(TITLE, words), wait=wait)
-    if status == 451 or re.search(r"\b(region|country|geographic|jurisdiction)\b", detail):
-        raise FetchError("country", location(TITLE, words))
     if status == 408 or 500 <= status < 600:
         raise FetchError("retry", retry_message(TITLE, status, words))
+    if status == 451 or re.search(r"\b(region|country|geographic|jurisdiction)\b", detail):
+        raise FetchError("country", location(TITLE, words))
     if detail == "notfound" or re.search(r"(unknown|invalid) product|product not found", detail):
         raise FetchError("market", f"{TITLE}: {words}")
     raise FetchError("form", unreadable(TITLE, words or f"HTTP {status}"))

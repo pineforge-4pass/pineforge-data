@@ -17,7 +17,7 @@ from time import monotonic, time_ns
 from typing import Any
 
 from ..fetch import FetchError, house, houses
-from ..fetch._house import House
+from ..fetch._house import House, _step
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -124,19 +124,35 @@ def _named(text: str) -> tuple[str, str]:
     return name.upper(), market
 
 
-def _size(text: str, sizes: Mapping[str, int], venue: str, source: House) -> str:
+def _size(text: str, sizes: Mapping[str, int], venue: str, source: House, market: str) -> str:
     """The exchange's own name of a size, also for what a chart calls it: 5, 240, D."""
 
-    if text in sizes:
+    perpetual = market.upper().endswith(".P")
+    if text in sizes and not (perpetual and source.spot_only(text)):
         return text
+    choices = ", ".join(source.size_label(size) for size in sizes)
+    message = f"pineforge-fetch has no bars of {text} at {venue}. It has {choices}"
     # A capital M alone is a month on a chart, and a month has no fixed length.
     if text and (match := re.fullmatch(r"(\d*)([smhdwSHDW]?)", text)):
-        length = int(match[1] or 1) * _UNITS[match[2].lower() or "m"]
-        for name, step in sizes.items():
+        try:
+            count = int(match[1] or 1)
+        except ValueError:  # More digits than Python can convert.
+            raise Refused(message) from None
+        unit = match[2].lower() or "m"
+        length = count * _UNITS[unit]
+        for name, step in sorted(sizes.items(), key=lambda item: item[1], reverse=True):
+            if perpetual and source.spot_only(name):
+                continue
             if step == length:
                 return name
-    choices = ", ".join(source.size_label(size) for size in sizes)
-    raise Refused(f"{venue} has no bars of {text}. It has {choices}")
+            if 0 < length < 2**63 and length % step == 0:
+                suffix = {"m": "", "h": "h"}.get(unit, unit.upper())
+                message += (
+                    f". Load {name} and let the backtest make them: --timeframe {name} "
+                    f"--script-timeframe {count}{suffix}"
+                )
+                break
+    raise Refused(message)
 
 
 def _whole_bars(
@@ -148,7 +164,10 @@ def _whole_bars(
     """
 
     if end is not None and end <= start:
-        raise Refused("the second day has to come after the first: the file ends before it")
+        raise Refused(
+            "the second day has to come after the first. "
+            "That day itself is not in the file any more"
+        )
     step, anchor = facts["sizes"][size], facts.get("anchor_ms", {}).get(size, 0)
     first = start + (anchor - start) % step
     last = None if end is None else end - (end - anchor) % step
@@ -165,11 +184,21 @@ def _whole_bars(
 class _Progress:
     """How far it is: one line that renews itself, or a line now and then for a log."""
 
-    def __init__(self, start: int, end: int) -> None:
+    def __init__(self, start: int, end: int, *, show_resume: bool) -> None:
         self.start, self.whole, self.begun = start, end - start, monotonic()
+        self.show_resume = show_resume
         self.said = self.begun - 10
         self.found: tuple[float, float] | None = None  # When it first spoke, and how far it was.
         self.live = sys.stderr.isatty()
+
+    def resumed(self, bars: int, last_ms: int) -> None:
+        if self.show_resume:
+            verb = "is" if bars == 1 else "are"
+            _say(
+                f"{_bars(bars)} {verb} here already, up to {_clock(last_ms)} (UTC). "
+                "Going on from there.",
+                error=True,
+            )
 
     def __call__(self, step: Mapping[str, Any]) -> None:
         now = monotonic()
@@ -179,10 +208,11 @@ class _Progress:
         words = f"{_clock(step['next_ms'])[:10]}: {_bars(step['bars'])}"
         if self.whole > 0:  # Without a last day it hangs on this computer's clock.
             share = min(1.0, max(0.0, (step["next_ms"] - self.start) / self.whole))
-            words += f", {share:.0%}".replace("%", " %")
+            percent = round(share * 100)
+            words += f", {percent} %"
             self.found = self.found or (now, share)
             since, had = now - self.found[0], share - self.found[1]
-            if had > 0 and since >= 15:
+            if percent < 99 and had > 0 and since >= 15:
                 left = since * (1 - share) / had / 60
                 words += f", about {left:.0f} minutes left" if left >= 1.5 else ", a minute left"
         print(f"\r{words}\x1b[K" if self.live else words, end="" if self.live else "\n",
@@ -220,7 +250,9 @@ def _mended(runs: Sequence[Sequence[Any]], venue: str) -> list[str]:
     return lines
 
 
-def _doubtful(runs: Sequence[Sequence[Any]], direct: int, venue: str) -> list[str]:
+def _doubtful(
+    runs: Sequence[Sequence[Any]], direct: int, venue: str, *, follows_report: bool,
+) -> list[str]:
     thin: dict[str, int] = {}
     hours = 0
     for first, _, count, kind in runs:
@@ -229,12 +261,14 @@ def _doubtful(runs: Sequence[Sequence[Any]], direct: int, venue: str) -> list[st
             thin[day] = thin.get(day, 0) + count
         elif kind == "uncompared":
             hours += count
-    lines = [
-        f"Even so, trades can be missing on {day}: {_bars(count)} there "
-        f"{'lies' if count == 1 else 'lie'} in an hour for which {venue}'s own hourly bar "
-        "has more volume."
-        for day, count in sorted(thin.items())[:_PLACES]
-    ]
+    lines: list[str] = []
+    for day, count in sorted(thin.items())[:_PLACES]:
+        start = "Even so, trades" if follows_report or lines else "Trades"
+        lines.append(
+            f"{start} can be missing on {day}: {_bars(count)} there "
+            f"{'lies' if count == 1 else 'lie'} in an hour for which {venue}'s own hourly bar "
+            "has more volume."
+        )
     if len(thin) > _PLACES:
         lines.append(f"  and {len(thin) - _PLACES:,} more; --json lists them all")
     if hours:
@@ -298,7 +332,9 @@ def _report(result: Mapping[str, Any], facts: Mapping[str, Any], size: str) -> l
     if not lines and not any(kind == "thin" for _, _, _, kind in doubtful):
         lines.append("Nothing is missing.")
     lines += _mended(result.get("mended", ()), venue)
-    lines += _doubtful(doubtful, result.get("uncompared_bars", 0), venue)
+    lines += _doubtful(
+        doubtful, result.get("uncompared_bars", 0), venue, follows_report=bool(lines)
+    )
     if runs := result.get("empty_runs"):
         lines.append(
             "A market that trades all the time stands still here, by the exchange's own bars:"
@@ -337,6 +373,51 @@ def _market_facts(result: Mapping[str, Any]) -> dict[str, object]:
         facts["mincontract"] = step("size_step")
         facts["pointvalue"] = 1
     return facts
+
+
+def _catalogue_facts(
+    rows: Sequence[Mapping[str, Any]], market: str, size: str,
+) -> dict[str, object]:
+    """Like the downloader, prefer exact chart names to native IDs, ignoring ASCII case."""
+
+    wanted = market.encode().lower()
+    charts: list[Mapping[str, Any]] = []
+    native: list[Mapping[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not all(
+            isinstance(row.get(k), str) and row[k].strip() for k in ("tv", "id")
+        ):
+            raise Refused("missing market name in the list")
+        if row["tv"].encode().lower() == wanted:
+            charts.append(row)
+        if row["id"].encode().lower() == wanted:
+            native.append(row)
+    # A region restriction may hide another chart with the same native ID.
+    if not charts and rows and rows[-1].get("region"):
+        raise Refused(rows[-1]["region"])
+    matches = charts or native
+    if not matches:
+        raise Refused(f"unknown market '{market}'")
+    if len(matches) != 1:
+        raise Refused(f"ambiguous market '{market}'")
+    listing = matches[0]
+    if "fault" in listing:
+        raise Refused(f"{listing['tv']}: {listing['fault']}")
+    kind = "perpetual" if listing["tv"].upper().endswith(".P") else "spot"
+    currencies = listing.get("base"), listing.get("quote")
+    if (
+        listing.get("kind") != kind or listing.get("volume_unit") not in ("base", "contracts")
+        or not all(isinstance(value, str) and value.strip() for value in currencies)
+    ):
+        raise Refused(f"invalid market listing for '{market}'")
+    sizes = listing.get("sizes", [size])
+    if not isinstance(sizes, list) or size not in sizes:
+        raise Refused(f"{size} is unavailable for {listing['tv']}")
+    return _market_facts({
+        "market": listing, "volume_unit": listing["volume_unit"],
+        "price_step": _step(listing.get("price_step")),
+        "size_step": _step(listing.get("size_step")),
+    })
 
 
 def _one_name(prices: Path, market: Path) -> bool:
@@ -410,7 +491,7 @@ def _why(error: Any, output: str) -> str:
         )
     if kind == "io" and (match := re.search(r" \(os error \d+\)", words)):
         return f"{output} can't be written: {words[:match.start()]}"
-    return words if kind in ("lock", "io") else str(error)
+    return words if kind in ("lock", "io") else str(error).removeprefix("FetchError: ")
 
 
 def _error(words: str, stays: str = "") -> None:
@@ -431,15 +512,19 @@ def _list_markets(core: Any, text: str) -> int:
         print("stopped.", file=sys.stderr)
         return 1
     except core.FetchError as error:
-        _error(str(error))
+        _error(str(error).removeprefix("FetchError: "))
         return int(error.exit_code)
     for market in found[:_NAMES]:
         if "fault" in market:
             fault = market["fault"].rstrip(".")
             _say(f"{venue}:{market['tv']}  can't be downloaded: {fault}")
             continue
+        kind, quote = market["kind"], market.get("quote")
+        # OKX USD swaps may settle in USD or USDⓈ. The listing keeps only the quote.
+        if kind == "perpetual" and quote and (venue, quote) != ("OKX", "USD"):
+            kind += f" in {quote}"
         _say(
-            f"{venue}:{market['tv']}  {market['kind']}, price step {market['price_step']}, "
+            f"{venue}:{market['tv']}  {kind}, price step {market['price_step']}, "
             f"size step {market['size_step']}"
         )
     if len(found) > _NAMES:
@@ -463,7 +548,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     source = house(venue)
     facts = source.describe()
     title = facts.get("title", venue)
-    size = _size(args.size, facts["sizes"], title, source)
+    size = _size(args.size, facts["sizes"], title, source, market)
     start, end = _whole_bars(args.start, args.end, facts, size)
     if args.output is None:
         days = "-".join(
@@ -473,11 +558,19 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         name = re.sub(r"[^\w.]+", "-", market)
         args.output = Path(f"{venue}-{name}-{size}-{days}.csv")
     output = str(args.output)
+    # A file published just before a stop still needs the downloader to finish its journal.
+    journal = f"{output}.fetching.json"
+    facts_only = (
+        args.market_file is not None and not args.overwrite
+        and args.output.is_file() and not os.path.lexists(journal)
+    )
     for path in (args.output, args.market_file):
         if path is None:
             continue
         if not os.path.isdir(path.parent):
             raise Refused(f"there is no folder '{path.parent}'")
+        if facts_only and path == args.output:
+            continue
         if not os.access(path.parent, os.W_OK | os.X_OK):
             raise Refused(f"{path} can't be written: Permission denied")
     _refuse_file(args.output, True)
@@ -489,8 +582,31 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         "market": f"{venue}:{market}", "size": size, "start_ms": start, "end_ms": end,
         "output": output, "overwrite": args.overwrite,
     }
-    progress = _Progress(start, _now() if end is None else end)
+    progress = _Progress(start, _now() if end is None else end, show_resume=not args.json)
     try:
+        if facts_only:
+            before = args.output.lstat()
+            steps = _catalogue_facts(core.markets(source, market), market, size)
+            after = args.output.lstat()
+            if (
+                not os.path.samestat(before, after) or before.st_size != after.st_size
+                or before.st_mtime_ns != after.st_mtime_ns or os.path.lexists(journal)
+            ):
+                raise Refused(f"{output} changed while the market list was being read")
+            _refuse_file(args.output, True)
+            if _one_name(args.output, args.market_file):
+                raise Refused("the price file and the market file need two names")
+            try:
+                _write_market(args.market_file, steps, overwrite=False)
+            except OSError as error:
+                raise Refused(
+                    f"{args.market_file} can't be written: {error.strerror or error}"
+                ) from error
+            _error(
+                f"{output} is there already and stays as it is. {args.market_file} was written. "
+                "For new prices name another file, or add --overwrite"
+            )
+            return 2
         result = core.fetch(request, source, progress)
     except KeyboardInterrupt:
         progress.close()
@@ -521,7 +637,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         if problem:
             _say(problem, error=True)
         return 2 if problem else 0
-    name = f"{venue}:{result['market']['tv']}"
+    name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
         _say(

@@ -61,9 +61,9 @@ impl Source {
         let same = received - changes.len();
         if same <= common / 2 {
             let total = grouped(self.overlap.len() as u64);
-            let same = grouped(same as u64);
+            let same = if same == 0 { "none".into() } else { format!("only {}", grouped(same as u64)) };
             return Err(format!(
-                "option: {output} doesn't look like {market} in {size}: only {same} of its last \
+                "option: {output} doesn't look like {market} in {size}: {same} of its last \
                  {total} bars are what {title} has. It stays as it is. Name another file, or \
                  load this one anew with --overwrite."
             ));
@@ -284,7 +284,7 @@ mod tests {
             }
             let err = merge(&source, fresh).unwrap_err();
             assert_eq!(err, concat!(
-                "option: sample.csv doesn't look like OKX:XY in 1m: only 0 of its last 2 bars ",
+                "option: sample.csv doesn't look like OKX:XY in 1m: none of its last 2 bars ",
                 "are what OKX has. It stays as it is. Name another file, or load this one anew with --overwrite.",
             ));
         }

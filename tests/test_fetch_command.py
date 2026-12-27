@@ -721,7 +721,9 @@ def test_every_download_on_the_guide_can_be_typed() -> None:
     assert len(files) == len(set(files)) == len(fetch.houses())
     for args in downloads:
         venue, _ = args.market.split(":")
-        assert args.size in fetch.house(venue).describe()["sizes"] and args.start < args.end
+        assert args.size in fetch.house(venue).describe()["sizes"]
+        # Only the line for every day leaves the last day open.
+        assert args.end is None if args.append else args.start < args.end
     assert {args.market.split(":")[0] for args in downloads} == set(fetch.houses())
 
 

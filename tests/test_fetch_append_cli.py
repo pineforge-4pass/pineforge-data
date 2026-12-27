@@ -1,6 +1,7 @@
 """Exercise the real command with a stand-in for the compiled downloader."""
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -58,6 +59,24 @@ def test_incompatible_flags(core, capsys):
     assert "--overwrite" in said.err.split("error:")[-1] and "--append" in said.err
     assert Path("daily.csv").read_bytes() == b"mine"
     core.fetch.assert_not_called()
+
+
+def test_the_guides_lines_for_every_day_can_be_typed():
+    guide = (Path(__file__).parents[1] / "docs/fetch.md").read_text(encoding="utf-8")
+    part = guide.split("## The same file, every day\n")[1].split("\n## ")[0]
+    by_hand, = re.findall(r"^pineforge-fetch (.*)$", part, re.M)
+    cron, = re.findall(
+        r"^\d+ \d+ \* \* \* cd \S+ && \.venv/bin/pineforge-fetch (.*) >> fetch\.log 2>&1$",
+        part, re.M,
+    )
+    task, = re.findall(r'^schtasks /Create /SC DAILY /ST \d\d:\d\d /TN \S+ /TR "(.*)"$', part, re.M)
+    windows, = re.findall(r"^cmd /c \S+\\pineforge-fetch\.exe (.*) >> \S+\\fetch\.log 2>&1$", task)
+    assert len(task) <= 261  # the Task Scheduler takes no more
+    assert "%" not in cron  # cron makes a new line of it
+    typed = [fetch.build_parser().parse_args(line.split()) for line in (by_hand, cron, windows)]
+    for args in typed:
+        assert (args.market, args.size, args.end) == ("BINANCE:BTCUSDT.P", "1m", None)
+        assert args.append and args.start == typed[0].start and not args.overwrite
 
 
 def test_append_help():

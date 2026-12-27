@@ -86,7 +86,8 @@ def test_append(monkeypatch, tmp_path, origin, case):
                 [urls[0], urls[0]] if case in ("wrong", "half") else []))
             if case in ("wrong", "half"):
                 assert "doesn't look like COINBASE:MISTUSD in 1h" in str(bad.value)
-                assert f"only {10 if case == 'half' else 0} of its last 22 bars" in str(bad.value)
+                same = "only 10" if case == "half" else "none"
+                assert f"in 1h: {same} of its last 22 bars are" in str(bad.value)
             if case == "torn":
                 assert "its last line has no line end, so it may be cut off" in str(bad.value)
             if case == "grid":

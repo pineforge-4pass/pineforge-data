@@ -1,0 +1,114 @@
+"""pineforge-backtest never writes over a file that it hasn't made, unless it is told to."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from pineforge_data.cli import backtest
+
+PRICES = b"timestamp,open,high,low,close,volume\n0,1,2,1,2,10\n"
+REPORT = {"schema_version": 1, "request_id": None, "provider": {}, "backtest": {"trades": []}}
+
+
+class Folder:
+    def __init__(self, path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.path = path
+        self.runs = 0
+        (path / "prices.csv").write_bytes(PRICES)
+        (path / "strategy.pine").write_text("//@version=6\nstrategy('x')\n")
+        (path / "settings.json").write_text(json.dumps({"path": "prices.csv"}))
+        (path / "inputs.json").write_text('{"Length": 14}')
+        monkeypatch.chdir(path)
+        monkeypatch.setattr(backtest, "run_harness", self.run)
+
+    async def run(self, _args: argparse.Namespace) -> dict[str, object]:
+        self.runs += 1
+        return dict(REPORT)
+
+    def write(self, output: str, *more: str) -> int:
+        return backtest.main([
+            "--pine", "strategy.pine", "--strategy-params", "inputs.json", "--provider", "csv",
+            "--venue", "file", "--provider-config", "settings.json", "--symbol", "X",
+            "--timeframe", "1m", "--start", "0", "--end", "60000", "--output", output, *more,
+        ])
+
+
+@pytest.fixture
+def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folder:
+    return Folder(tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("text", [
+    b"my notes on this strategy\n",
+    PRICES,
+    b'{"Length": 14}',
+    b'{"trades": [], "schema_version": 1}',
+    b"\n",
+])
+def test_a_file_of_somebody_elses_stays_and_nothing_runs(
+    folder: Folder, capsys: pytest.CaptureFixture[str], text: bytes,
+) -> None:
+    mine = folder.path / "mine.txt"
+    mine.write_bytes(text)
+    assert folder.write("mine.txt") == 2
+    assert (mine.read_bytes(), folder.runs) == (text, 0)
+    assert capsys.readouterr().err == (
+        "error: mine.txt is there already and isn't a report of pineforge-backtest. "
+        "Name another file, or add --overwrite.\n"
+    )
+    assert folder.write("mine.txt", "--overwrite") == 0
+    assert json.loads(mine.read_bytes()) == REPORT
+
+
+@pytest.mark.parametrize("overwrite", [[], ["--overwrite"]])
+@pytest.mark.parametrize("name", ["strategy.pine", "settings.json", "inputs.json", "prices.csv"])
+def test_a_file_that_the_command_reads_is_never_its_output(
+    folder: Folder, capsys: pytest.CaptureFixture[str], name: str, overwrite: list[str],
+) -> None:
+    """The price file as well, which only the provider's settings name, and by any other name."""
+    before = (folder.path / name).read_bytes()
+    os.link(folder.path / name, folder.path / "second")
+    (folder.path / "link").symlink_to(name)
+    for output in (name, f"./{name}", "second", "link"):
+        assert folder.write(output, *overwrite) == 2
+        assert (folder.path / name).read_bytes() == before
+        assert capsys.readouterr().err == (
+            f"error: {Path(output)} is a file that this command reads. "
+            "Name another file for --output.\n"
+        )
+    assert folder.runs == 0
+
+
+@pytest.mark.parametrize("pretty", [[], ["--pretty"]])
+def test_an_older_report_is_replaced_without_a_word(
+    folder: Folder, capsys: pytest.CaptureFixture[str], pretty: list[str],
+) -> None:
+    for more in (pretty, [], ["--pretty"]):
+        assert folder.write("report.json", *more) == 0
+    assert (folder.runs, capsys.readouterr().err) == (3, "")
+    assert json.loads((folder.path / "report.json").read_bytes()) == REPORT
+
+
+def test_an_empty_file_and_a_device_are_written_to(folder: Folder) -> None:
+    (folder.path / "empty.json").touch()
+    assert folder.write("empty.json") == 0
+    assert folder.write("/dev/null") == 0
+    assert folder.runs == 2
+
+
+@pytest.mark.parametrize(("output", "said"), [
+    ("reports", "error: reports is a folder. Name a file for --output.\n"),
+    ("nowhere/report.json", "error: There is no folder nowhere. Make it, or name another file for "
+     "--output.\n"),
+])
+def test_what_can_never_be_written_is_said_before_the_run(
+    folder: Folder, capsys: pytest.CaptureFixture[str], output: str, said: str,
+) -> None:
+    (folder.path / "reports").mkdir()
+    assert (folder.write(output), folder.runs) == (2, 0)
+    assert capsys.readouterr().err == said

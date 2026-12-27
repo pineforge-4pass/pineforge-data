@@ -160,8 +160,16 @@ class FetchBars(unittest.TestCase):
         code, _, err, text = self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-02")
         self.assertEqual((code, text, self.archive.asked), (1, "mine\n", []))
         self.assertIn("is there already", err)
-        code, _, _, text = self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-02", "--force")
-        self.assertEqual((code, text.count("\n")), (0, 25))
+        for word in ("--overwrite", "--force"):  # --force is the older word
+            (self.folder / "bars.csv").write_text("mine\n")
+            code, _, _, text = self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-02", word)
+            self.assertEqual((code, text.count("\n")), (0, 25))
+
+    def test_a_half_loaded_file_of_somebody_elses_stays(self):
+        (self.folder / "bars.csv.part").write_text("a browser's\n")
+        self.assertEqual(self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-02")[0], 0)
+        self.assertEqual((self.folder / "bars.csv.part").read_text(), "a browser's\n")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["bars.csv", "bars.csv.part"])
 
     def test_what_cant_be_had_is_said_in_one_sentence(self):
         self.refused("BINANCE:NOSUCHUSDT.P 1h 2024-01-01", "Binance's archive has no BINANCE:NOSUCHUSDT.P (perpetual futures).")

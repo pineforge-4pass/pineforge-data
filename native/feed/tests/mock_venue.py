@@ -3024,6 +3024,8 @@ class FeedMockTests(unittest.TestCase):
         output, result = self.warmup(self.server([[candle(180000, v="0.70000000")]]))
         self.assertEqual(result.returncode, 21, result.stderr)
         self.assertFalse(output.exists())
+        mine = pathlib.Path(str(output) + ".tmp")
+        mine.write_text("somebody's own\n")
         output, result = self.warmup(self.server([[candle(180000)]]))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
@@ -3032,6 +3034,9 @@ class FeedMockTests(unittest.TestCase):
             ],
             1,
         )
+        self.assertEqual(mine.read_text(), "somebody's own\n")
+        names = sorted(name.name for name in output.parent.iterdir() if output.name in name.name)
+        self.assertEqual(names, [output.name, output.name + ".manifest.json", mine.name])
 
     def test_warmup_exclusive_cut_manifest_and_tokens(self):
         server = self.server([[candle(240000)]])

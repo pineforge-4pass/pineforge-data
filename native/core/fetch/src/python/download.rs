@@ -423,17 +423,16 @@ fn run<'py>(
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
             "doubtful":[], "uncompared_bars":0,
             "first_ms":null,"last_ms":null,"requests":0,"next_ms":first,"stop_ms":last,
-            "end_ms":end,"notes":facts["notes"],"terms":facts["terms"],
-            "price_step":listing["price_step"],"size_step":listing["size_step"],
-            "volume_unit":listing["volume_unit"]});
+            "end_ms":end,"notes":facts["notes"],"terms":facts["terms"]});
         gap(&mut initial, start, first, step, "outside");
         initial
     };
     if !state.is_object() {
         return Err(io("invalid checkpoint".into()));
     }
-    if state.get("market").is_none() {
-        state["market"] = listing.clone();
+    state["market"] = listing.clone();
+    for field in ["price_step", "size_step", "volume_unit"] {
+        state[field] = listing[field].clone();
     }
     let last = state["stop_ms"].as_i64().ok_or_else(|| io("missing checkpoint end".into()))?;
     let end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;

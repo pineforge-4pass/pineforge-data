@@ -9,7 +9,6 @@ import re
 from calendar import monthrange
 from collections.abc import Iterator, Mapping
 from datetime import date, timedelta
-from decimal import Decimal
 from typing import Any, NoReturn
 from urllib.parse import parse_qs, quote, urlencode
 
@@ -212,21 +211,12 @@ def oldest(
         raise FetchError("market", f"Binance has no bars of {market.ticker} yet.")
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], list):
         raise bad
-    row = rows[0]
-    if len(row) != _CANDLE_WIDTH:
-        raise bad
-    opening, close = row[0], row[6]
-    step = SIZES[size]
+    # Only the opening counts here: the very first bar of an old market can end at its one trade.
+    opening = rows[0][0] if len(rows[0]) == _CANDLE_WIDTH else None
     if (
         type(opening) is not int or not 0 <= opening < 253402300800000
-        or (opening - ANCHOR_MS.get(size, 0)) % step
-        or type(close) is not int or close != opening + step - 1
-        or any(not isinstance(x, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", x)
-               for x in row[1:6])
+        or (opening - ANCHOR_MS.get(size, 0)) % SIZES[size]
     ):
-        raise bad
-    o, high, low, c = map(Decimal, row[1:5])
-    if not (0 < low <= o <= high and low <= c <= high):
         raise bad
     return opening
 

@@ -24,9 +24,11 @@ def test_first_bar_uses_the_market_and_interval(market, endpoint):
         "?symbol=RAINUSD&interval=1m&startTime=0&limit=1"
     )
     row = [START, "3", "5", "2", "4", "7", START + MINUTE - 1, "28", 1, "1", "4", "0"]
-    assert binance.oldest(market, "1m", [(q, {}, json.dumps([row]).encode())]) == START
-    for bad in ([], [row, row], [row[:-1]], [[START+1, *row[1:]]],
-                [[START, "6", *row[2:]]], [[*row[:6], START + MINUTE, *row[7:]]]):
+    # As BTCTUSD, ETHTUSD and TRXBNB have it: one trade, and the bar ends with it.
+    early = [*row[:6], START + 35_524, *row[7:]]
+    for first in (row, early):
+        assert binance.oldest(market, "1m", [(q, {}, json.dumps([first]).encode())]) == START
+    for bad in ([], [row, row], [row[:-1]], [[START+1, *row[1:]]], [[str(START), *row[1:]]]):
         with pytest.raises(FetchError) as err:
             binance.oldest(market, "1m", [(q, {}, json.dumps(bad).encode())])
         assert err.value.code == ("market" if not bad else "form")

@@ -153,7 +153,7 @@ def test_the_free_plan_is_asked_only_for_days_that_it_has(
         assert until == _evening(now)
         parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST, until))
         reached = parts[-1]["covered_through_ms"]
-        assert reached == until or status == "DELAYED" and until - reached <= 4 * DAY
+        assert reached == until or (status == "DELAYED" and until - reached <= 4 * DAY)
         assert _file(path) == market.says(seen, FIRST, reached)
     with pytest.raises(Refusal) as error:
         asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
@@ -255,7 +255,7 @@ def test_an_unknown_symbol_makes_no_file(guide, monkeypatch, tmp_path):
     market = Market()
     market.right = {}
     source, _ = market.at(monkeypatch, FIRST + 3 * DAY)
-    with pytest.raises(RuntimeError, match="xmpl: no bars came .* letter for letter"):
+    with pytest.raises(RuntimeError, match=r"xmpl: no bars came .* letter for letter"):
         asyncio.run(guide["grow"](source, tmp_path / "x.csv", "stock", "xmpl", "15m", FIRST))
     assert not list(tmp_path.iterdir())
 

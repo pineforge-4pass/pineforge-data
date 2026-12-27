@@ -58,6 +58,15 @@ public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 
+**Before you start a live run, give your inputs and settings to `pineforge-live`
+as options, such as `--input "Length=9" --override default_qty_type=fixed
+--override default_qty_value=1`.** It ignores `PINEFORGE_INPUTS`,
+`PINEFORGE_OVERRIDES` and the image's other settings for a backtest, mostly
+without a word, and then trades with the script's own values and sizes. Orders
+go to the address behind `--webhook-url`: leave that option out at first, and
+look at the size of the first order. How to do both stands in the first row of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+
 ```sh
 build-feed/pineforge-feed warmup --venue binance --market spot --symbol BTCUSDT \
   --start 2026-10-03T00:00:00Z --end 2026-10-03T03:20:00Z --output warmup.csv

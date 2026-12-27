@@ -124,8 +124,8 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 | bars | `1m`, `5m`, `15m`, `1h` | the same, and `1d`, `1w`, `1M` |
 | prices | adjusted for splits | as traded |
 
-`markets` finds the common shares of US companies. A fund such as SPY or a foreign company's receipt such as TSM isn't in
-that list; give its symbol to `month` yourself.
+`markets` finds the common shares of US companies. A fund such as SPY or a foreign company's receipt such as TSM isn't
+in that list; give its symbol to `month` yourself.
 
 `await source.coin("BTC/USD", historical=True)` finds a pair that isn't traded any more, too. Use the symbol exactly as
 it comes back.

@@ -54,14 +54,15 @@ def test_a_bar_counts_a_quarter_of_an_hour_after_its_end(
     monkeypatch, kind, symbol, header, status, age,
 ):
     opening = MONDAY + 60 * MINUTE
-    now = opening + MINUTE + age * MINUTE
-    # Without a clock, the bar that opens at this moment is all that tells the time.
+    proven = opening + MINUTE + age * MINUTE
+    # Without a clock, or if the prices are late, only the opening of a later bar tells the time.
+    now = proven if header and status == "OK" else proven + MINUTE
     source = _massive(
-        monkeypatch, now, [MONDAY, opening, now], MINUTE, header=header, status=status,
+        monkeypatch, now, [MONDAY, opening, proven], MINUTE, header=header, status=status,
     )
     data, facts = asyncio.run(source.month(kind, symbol, "1m", MONDAY, MONDAY + DAY))
     assert _rows(data) == [(MONDAY, 3)] + ([(opening, 3)] if age == 15 else [])
-    assert facts["covered_through_ms"] == now - 15 * MINUTE
+    assert facts["covered_through_ms"] == proven - 15 * MINUTE
     assert facts["settled_through_ms"] == now - DAY < MONDAY
 
 

@@ -29,7 +29,10 @@ Values = dict[str, float | str | list[str]]
 
 
 class KindInfo(TypedDict):
-    """Default grade and the values used to describe a finding."""
+    """Default grade and the values used to describe a finding.
+
+    A `columns` about a row that ends too early has `fields` and `headings` in their place.
+    """
 
     grade: Grade
     values: tuple[str, ...]

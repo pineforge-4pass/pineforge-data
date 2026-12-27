@@ -135,9 +135,9 @@ def run(a):
         raise Stop(f"{name} is there already. Take another name with -o, or --overwrite to write over it.")
     step, count, holes, hole, begin, before, digest, size = MINUTES[frame] * 60_000, 0, 0, None, None, None, hashlib.sha256(), 0
     say = lambda t: f"{datetime.fromtimestamp(t / 1000, timezone.utc):%Y-%m-%d %H:%M}"
-    part = f"{name}.{os.getpid()}.part"  # a name of its own: bars.csv.part can be a browser's
+    part = f"{name}.fetch_bars.part"  # a name that nobody else uses: bars.csv.part can be a browser's
     try:
-        with open(part, "xb") as f:
+        with open(part, "wb") as f:
             for bar in itertools.chain([None], fetch(a.symbol, frame, first, last)):  # None: the line of names
                 line = (",".join(map(str, bar)) + "\n" if bar else "timestamp,open,high,low,close,volume\n").encode("ascii")
                 f.write(line)

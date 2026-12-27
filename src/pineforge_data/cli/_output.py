@@ -1,4 +1,4 @@
-"""A command looks at the file that it is asked to write before anything else happens."""
+"""A command looks at the file that it is asked to write, before anything else and once more."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 
 class OutputRefused(ValueError):
-    """The file must not be written, and nothing has been read, asked for or run yet."""
+    """The file must not be written."""
 
 
 def files_named(settings: object) -> Iterator[Path]:
@@ -39,6 +39,10 @@ def look_at_output(
     try:
         there = path.stat()
     except OSError:
+        if path.parent.exists() and not path.parent.is_dir():
+            raise OutputRefused(
+                f"{path.parent} is a file, not a folder. Name another file for --output."
+            ) from None
         if not path.parent.is_dir():
             raise OutputRefused(
                 f"There is no folder {path.parent}. Make it, or name another file for --output."

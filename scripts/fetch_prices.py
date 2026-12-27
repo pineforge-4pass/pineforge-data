@@ -534,9 +534,9 @@ class Builder:
     """Writes one finished file out of the bars that come by, in order."""
 
     def __init__(self, want: Target, folder: Path):
-        self.want, self.final, self.part = want, folder / want.name, folder / f"{want.name}.{os.getpid()}.part"
+        self.want, self.final, self.part = want, folder / want.name, folder / f"{want.name}.fetch_prices.part"
         self.first, self.last, self.count = ms(want.first), ms(want.last), 0
-        self.out = open(self.part, "x", encoding="ascii", newline="\n")
+        self.out = open(self.part, "w", encoding="ascii", newline="\n")
         self.out.write("timestamp,open,high,low,close,volume" + want.ends)
 
     def take(self, stamp: int, cells: list[str]) -> None:

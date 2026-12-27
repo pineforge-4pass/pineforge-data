@@ -26,7 +26,7 @@ std::string random_epoch();
 std::int64_t timestamp(const std::string& token);
 void write_all(int descriptor, std::string_view bytes);
 void output_line(std::string_view line);
-// Beside a person's own files the temporary one takes a name of its own (`beside`), and never one that is there.
+// Beside a person's own files the temporary one takes a name that nobody else uses (`beside`).
 void atomic_file(const std::string& path, std::string_view bytes, bool beside = false);
 // Test hook for crash-safety probes: PINEFORGE_FEED_CRASH_AT=NAME[:N] kills the process with SIGKILL at the
 // N-th (default first) pass through the named durable step. Unset, it does nothing.

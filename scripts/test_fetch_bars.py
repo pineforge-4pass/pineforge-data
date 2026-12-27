@@ -167,6 +167,7 @@ class FetchBars(unittest.TestCase):
 
     def test_a_half_loaded_file_of_somebody_elses_stays(self):
         (self.folder / "bars.csv.part").write_text("a browser's\n")
+        (self.folder / "bars.csv.fetch_bars.part").write_text("left behind by a run that was killed\n")
         self.assertEqual(self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-02")[0], 0)
         self.assertEqual((self.folder / "bars.csv.part").read_text(), "a browser's\n")
         self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["bars.csv", "bars.csv.part"])

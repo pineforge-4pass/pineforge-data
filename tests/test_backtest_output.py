@@ -12,7 +12,10 @@ import pytest
 from pineforge_data.cli import backtest
 
 PRICES = b"timestamp,open,high,low,close,volume\n0,1,2,1,2,10\n"
-REPORT = {"schema_version": 1, "request_id": None, "provider": {}, "backtest": {"trades": []}}
+REPORT = {
+    "schema_version": 1, "request_id": None, "provider": {},
+    "backtest": {"applied_inputs": {}, "trades": []},
+}
 
 
 class Folder:
@@ -48,6 +51,7 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folder:
     PRICES,
     b'{"Length": 14}',
     b'{"trades": [], "schema_version": 1}',
+    b'{\n  "backtest": {\n    "start": "2024-01-01"\n  }\n}\n',
     b"\n",
 ])
 def test_a_file_of_somebody_elses_stays_and_nothing_runs(
@@ -105,6 +109,8 @@ def test_an_empty_file_and_a_device_are_written_to(folder: Folder) -> None:
     ("reports", "error: reports is a folder. Name a file for --output.\n"),
     ("nowhere/report.json", "error: There is no folder nowhere. Make it, or name another file for "
      "--output.\n"),
+    ("strategy.pine/report.json", "error: strategy.pine is a file, not a folder. Name another file "
+     "for --output.\n"),
 ])
 def test_what_can_never_be_written_is_said_before_the_run(
     folder: Folder, capsys: pytest.CaptureFixture[str], output: str, said: str,
@@ -112,3 +118,20 @@ def test_what_can_never_be_written_is_said_before_the_run(
     (folder.path / "reports").mkdir()
     assert (folder.write(output), folder.runs) == (2, 0)
     assert capsys.readouterr().err == said
+
+
+def test_a_file_that_comes_during_the_run_stays_and_the_report_is_printed(
+    folder: Folder, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mine = folder.path / "report.json"
+
+    async def run(_args: argparse.Namespace) -> dict[str, object]:
+        mine.write_text("my notes\n")
+        return dict(REPORT)
+
+    monkeypatch.setattr(backtest, "run_harness", run)
+    assert folder.write("report.json") == 2
+    said = capsys.readouterr()
+    assert mine.read_text() == "my notes\n"
+    assert json.loads(said.out) == REPORT
+    assert said.err.startswith("error: report.json is there already and isn't a report")

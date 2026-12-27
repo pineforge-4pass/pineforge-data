@@ -12,6 +12,7 @@ import http.server
 import json
 import os
 import pathlib
+import resource
 import shutil
 import signal
 import socket
@@ -2994,7 +2995,7 @@ class FeedMockTests(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 2)
         self.stop(process)
 
-    def warmup(self, server):
+    def warmup(self, server, before=None):
         port = server.server_address[1]
         output = self.directory / "warmup.csv"
         command = [
@@ -3018,7 +3019,32 @@ class FeedMockTests(unittest.TestCase):
             f"ws://127.0.0.1:{port}",
             "--allow-insecure-http",
         ]
-        return output, subprocess.run(command, capture_output=True, text=True, timeout=8)
+        return output, subprocess.run(
+            command, capture_output=True, text=True, timeout=8, preexec_fn=before
+        )
+
+    def test_a_write_that_fails_or_is_killed_stands_in_nobodys_way(self):
+        """In a container every run has the same process number: a leftover must block none."""
+
+        def forty_bytes(what):
+            def before():
+                signal.signal(signal.SIGXFSZ, what)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (40, 40))
+
+            return before
+
+        def there():
+            return sorted(name.name for name in self.directory.iterdir() if "warmup" in name.name)
+
+        _, result = self.warmup(self.server([[candle(180000)]]), forty_bytes(signal.SIG_IGN))
+        self.assertEqual(result.returncode, 22, result.stderr)
+        self.assertEqual(there(), [])
+        _, result = self.warmup(self.server([[candle(180000)]]), forty_bytes(signal.SIG_DFL))
+        self.assertEqual(result.returncode, -signal.SIGXFSZ, result.stderr)
+        self.assertEqual(len(there()), 1)
+        output, result = self.warmup(self.server([[candle(180000)]]))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(there(), [output.name, output.name + ".manifest.json"])
 
     def test_warmup_rest_rows_must_equal_confirmed_ws_bars(self):
         output, result = self.warmup(self.server([[candle(180000, v="0.70000000")]]))

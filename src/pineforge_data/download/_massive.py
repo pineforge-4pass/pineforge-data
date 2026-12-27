@@ -29,6 +29,14 @@ _LATE = 15 * 60_000
 _OPEN = 7 * DAY
 # A wall clock set to the wrong zone can be more than a day ahead.
 _RECENT = 2 * DAY
+# While a computer sleeps its running clock stands still, and the one on its wall goes on.
+# When they have parted by more than this, Massive is asked for the time again.
+_SLEPT = 60_000
+
+
+def _clocks() -> tuple[int, int]:
+    """Read the computer's running clock and the one on its wall, in milliseconds."""
+    return time.monotonic_ns() // 1_000_000, time.time_ns() // 1_000_000
 
 
 def _server_time(value: object, now: int) -> int | None:
@@ -113,9 +121,15 @@ class Massive:
     def __init__(self, request: Request) -> None:
         self._request = request
         self._tried_clock = False
-        self._offset_ns: int | None = None
+        # The time that Massive told, and the computer's two clocks at that moment.
+        self._told: tuple[int, int, int] | None = None
 
-    async def _clock(self, sent: int, now: int, stop: int) -> int | None:
+    async def _clock(self, sent: tuple[int, int], now: int, stop: int) -> int | None:
+        """Return the time at Massive when a question for prices went out."""
+        if self._told is not None:
+            running, wall = _clocks()
+            if abs((running - self._told[1]) - (wall - self._told[2])) > _SLEPT:
+                self._tried_clock, self._told = False, None
         if not self._tried_clock and stop > now - _RECENT:
             self._tried_clock = True
             try:
@@ -126,20 +140,23 @@ class Massive:
                     raise
                 return None
             if isinstance(reply, dict):
-                stamp = _server_time(reply.get("serverTime"), now)
+                running, wall = _clocks()
+                stamp = _server_time(reply.get("serverTime"), wall)
                 if stamp is not None:
-                    self._offset_ns = stamp * 1_000_000 - time.monotonic_ns()
-        # Backdate even the first reading to the send time of the price request.
-        if self._offset_ns is None:
+                    self._told = stamp, running, wall
+        if self._told is None:
             return None
-        return (sent + self._offset_ns) // 1_000_000
+        stamp, running, wall = self._told
+        # Prices are as old as the question for them, even if the computer slept
+        # over the answer. So the clock counts that says the earlier time.
+        return stamp + min(sent[0] - running, sent[1] - wall)
 
     async def _pages(
         self, url: str, *, now: int = 0, stop: int = 0,
     ) -> AsyncIterator[tuple[str, dict[str, object], int | None]]:
         seen: set[str] = set()
         while True:
-            sent = time.monotonic_ns()
+            sent = _clocks()
             reply, source_time = await get(self._request, url, _PER_MINUTE, decimal=True)
             if not isinstance(reply, dict):
                 raise Refusal("bad_response")

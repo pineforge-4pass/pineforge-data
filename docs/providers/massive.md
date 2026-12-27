@@ -314,7 +314,7 @@ What the program takes care of, for one that you write yourself:
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
   long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen: then the reader
-  asks Massive for the time, once. If the prices of your plan come with a delay, a bar counts from an hour after its
+  asks Massive for the time. If the prices of your plan come with a delay, a bar counts from an hour after its
   end. And if no time is to be had, it counts once a later one has begun at least a quarter of an hour after its end, or
   once a day has passed by your computer's clock, which has to be right.
 

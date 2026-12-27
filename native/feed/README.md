@@ -29,7 +29,8 @@ exist. OKX inverse swaps are refused (their contracts are quote-denominated).
 
 ## Build
 
-Requirements: CMake >= 3.20, a C++17 compiler, OpenSSL Crypto, threads, and
+Requirements: CMake >= 3.20, Ninja, a C++17 compiler, OpenSSL Crypto, threads,
+Python 3 (configure looks for it, for the tests), and
 **libcurl >= 8.14.1 with both `ws` and `wss`**. Configure executes a linked
 feature check, and every running binary checks the actually loaded libcurl.
 Cross-compilation without an executable feature check is not qualified.
@@ -42,19 +43,27 @@ compiled: no TLS, CGI, Lua, Duktape, WebDAV, SSI or file serving. For an offline
 build, point `-DPINEFORGE_FEED_CIVETWEB_ARCHIVE=/path/to/civetweb-1.16.tar.gz` at
 a local copy of the same archive; its hash is still checked.
 
+Ubuntu 24.04's own libcurl is too old. There, this builds everything from the
+repository's folder, the CI-pinned curl first:
+
 ```sh
+sudo apt update && sudo apt install ca-certificates cmake curl g++ libssl-dev \
+  ninja-build perl python3 xz-utils
+bash native/feed/tests/build_ci_curl.sh "$PWD/build-curl"
 cmake -S native/feed -B build-feed -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCURL_DIR=/path/to/qualified-curl/lib/cmake/CURL
+  -DCURL_DIR="$PWD/build-curl/lib/cmake/CURL"
 cmake --build build-feed -j4
 ctest --test-dir build-feed --output-on-failure
 ```
 
-`tests/build_ci_curl.sh PREFIX` builds the CI-pinned curl with WebSockets and
-OpenSSL. The isolated `.github/workflows/native-feed.yml` defines Linux amd64,
-Linux arm64 and macOS Release builds, ASan+UBSan, and a separate Linux TSan
-build. The Python sdist excludes `native/` and the Python CI asserts it; the
-wheel is unchanged. Python 3.9+ is used only for the synthetic mock tests;
-public qualification uses Python 3.10+.
+With a qualified curl of your own, leave out the second command and point
+`-DCURL_DIR` at its `lib/cmake/CURL`. `tests/build_ci_curl.sh PREFIX` builds
+curl with WebSockets and OpenSSL; it needs `curl`, `xz`, Ninja, and `shasum`,
+which comes with Perl. The isolated `.github/workflows/native-feed.yml` defines
+Linux amd64, Linux arm64 and macOS Release builds, ASan+UBSan, and a separate
+Linux TSan build. The Python sdist excludes `native/` and the Python CI asserts
+it; the wheel is unchanged. Python 3.9+ is used only for the synthetic mock
+tests; public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 

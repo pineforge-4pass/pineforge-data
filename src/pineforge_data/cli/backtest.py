@@ -13,6 +13,7 @@ import warnings
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from math import ceil
 from pathlib import Path
 from typing import cast
 
@@ -23,13 +24,14 @@ from ..market_facts import (
     currency_warning,
     market_record,
     misread_facts,
+    read_editor_text,
     read_json_file,
     read_market_file,
     run_warnings,
     step_warning,
 )
 from ..models import AssetClass, Instrument, MarketListing
-from ..providers import create_provider
+from ..providers import CcxtProvider, create_provider
 from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
@@ -76,6 +78,18 @@ def source_timeframe_to_pine(timeframe: str) -> str:
     return f"{count}{unit.upper() if unit != 'M' else unit}"
 
 
+def _pine_timeframe(text: str) -> str:
+    """Pine's own spelling stays as it is. What a chart shows, such as 4h, is understood too."""
+
+    if not text:  # Some programs hand in an empty text where they want nothing.
+        return text
+    if re.fullmatch(r"[1-9][0-9]*[smhHdw]", text):
+        return source_timeframe_to_pine(text.lower())
+    if not re.fullmatch(r"[1-9][0-9]*[SDWM]?|[SDWM]", text):
+        raise argparse.ArgumentTypeError("expected a timeframe such as 4h, 240 or 3D")
+    return text
+
+
 def _timeframe_ms(timeframe: str) -> int | None:
     """Return the length of one bar, or ``None`` for a spelling that has none here."""
 
@@ -113,8 +127,11 @@ ccxt_timeframe_to_pine = source_timeframe_to_pine
 
 
 def _provider_config(args: argparse.Namespace) -> dict[str, JsonValue]:
-    path = args.provider_config
-    return {} if path is None else read_json_file("--provider-config", path)
+    # The output guard and the run need the same settings, even if the input is a pipe.
+    if not hasattr(args, "_settings"):
+        path = args.provider_config
+        args._settings = {} if path is None else read_json_file("--provider-config", path)
+    return cast(dict[str, JsonValue], args._settings)
 
 
 def _market_payload(listing: MarketListing) -> dict[str, JsonValue]:
@@ -189,9 +206,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--session", help="PineForge syminfo session; defaults to 24x7")
     parser.add_argument(
         "--engine-timeframe",
+        type=_pine_timeframe,
         help="PineForge input timeframe; defaults to a translation of --timeframe",
     )
-    parser.add_argument("--script-timeframe", default="")
+    parser.add_argument(
+        "--script-timeframe",
+        type=_pine_timeframe,
+        help="the chart's timeframe, such as 4h, 240 or 3D; defaults to the input timeframe",
+    )
     parser.add_argument("--provider-config", type=Path, help="provider options JSON file")
     parser.add_argument("--strategy-params", type=Path, help="strategy parameters JSON file")
     parser.add_argument(
@@ -261,6 +283,26 @@ def _said_facts(args: argparse.Namespace, market: Instrument) -> dict[str, JsonV
     return said
 
 
+async def _until_final(provider: object, request: BarRequest) -> int:
+    """Wait for a bar that has just ended, and return up to when the bars are final then.
+
+    Whoever starts a run at the end of a bar gets that bar, and gets it whole.
+    """
+
+    if not isinstance(provider, CcxtProvider):
+        return min(request.end_ms, int(time.time() * 1_000))
+    if waiting := provider.seconds_until_final(request):
+        seconds = ceil(waiting)
+        print(
+            f"Waiting {seconds} second{'s' * (seconds > 1)}: the exchange can still add "
+            "trades to its newest bar.",
+            file=sys.stderr,
+        )
+        # Once: another bar can end in the meantime. And a little longer: timers can end early.
+        await asyncio.sleep(waiting + 0.1)
+    return provider.final_until(request)
+
+
 async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     """Execute the provider-to-engine pipeline for parsed CLI arguments."""
 
@@ -301,6 +343,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             args.end,
             limit=request_limit,
         )
+        final_until_ms = await _until_final(provider, request)
         fetched_bars = list(await provider.fetch_bars(request))
         provider_name = provider.name
     finally:
@@ -318,7 +361,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             requested_bars,
             timeframe_ms=timeframe_ms,
             start_ms=args.start,
-            end_ms=min(args.end, int(time.time() * 1_000)),
+            end_ms=final_until_ms,
             cut_by_limit=len(fetched_bars) == request_limit,
             # Only a market of coins, or hours that somebody has named so, know no weekend.
             closes=facts.get("session", "24x7" if coins else None) != "24x7",
@@ -347,7 +390,10 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     pine_path = args.pine.expanduser().resolve()
     if not pine_path.is_file():
         raise FileNotFoundError(f"PineScript file not found: {pine_path}")
-    pine_source = pine_path.read_text(encoding="utf-8")
+    try:
+        pine_source = read_editor_text(pine_path)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"--pine {args.pine}: {exc}") from None
     if words := currency_warning(record, pine_source):
         print(f"warning: {words}", file=sys.stderr)
     server_url = args.server_url or os.environ.get("PINEFORGE_SERVER_URL")

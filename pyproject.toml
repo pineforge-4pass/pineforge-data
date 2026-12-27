@@ -24,6 +24,7 @@ dependencies = ['tzdata; sys_platform == "win32"']
 
 [project.scripts]
 pineforge-check = "pineforge_data.cli.check:main"
+pineforge-fetch = "pineforge_data.cli.fetch:main"
 pineforge-backtest = "pineforge_data.cli.backtest:main"
 pineforge-backtest-server = "pineforge_data.server:main"
 

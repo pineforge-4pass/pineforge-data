@@ -28,10 +28,14 @@ ROUTES = {
     "docker": "ubuntu-24.04",
     "database-e2e": "ubuntu-24.04",
     "contract": "ubuntu-24.04",
+    "core": "${{ matrix.runner }}",
     "distribution": "ubuntu-24.04",
+    "wheels": "${{ matrix.runner }}",
     "docs-tests": "ubuntu-24.04",
     "ready": "ubuntu-24.04",
 }
+# What a job waits for beside authz and main-ref: compile, make the seven files, try them.
+WAITS_FOR = {"distribution": {"core"}, "wheels": {"distribution"}}
 NATIVE_ROUTES = {
     "release-amd64": ("Release (ubuntu-24.04)", "ubuntu-24.04"),
     "release-arm64": ("Release (ubuntu-24.04-arm)", "ubuntu-24.04-arm"),
@@ -387,10 +391,14 @@ def assert_post_ci(workflow: dict[str, Any]) -> None:
         job = jobs[job_id]
         assert job["runs-on"] == route, job_id
         assert "if" not in job, job_id
-        expected = {"authz", "main-ref"}
+        expected = {"authz", "main-ref"} | WAITS_FOR.get(job_id, set())
         if job_id == "ready":
             expected |= evidence.NEEDS | {network_id}
         assert needs(job) == expected, job_id
+        # The landed files are compiled and tried exactly like the ones of the pull request.
+        if route == "${{ matrix.runner }}":
+            for part in ("strategy", "env"):
+                assert job[part] == load("ci")["jobs"][job_id][part], job_id
     check = jobs["check"]
     assert check["if"] == "${{ always() }}"
     assert needs(check) == set(jobs) - {"check"}
@@ -488,7 +496,9 @@ def test_post_ci_has_every_proof_without_pr_classification() -> None:
     assert_post_ci(load("ci", post=True))
 
 
-@pytest.mark.parametrize("fault", ["classifier", "skip", "dependency", "gate", "runner"])
+@pytest.mark.parametrize(
+    "fault", ["classifier", "skip", "dependency", "gate", "runner", "system", "untried"]
+)
 def test_post_ci_control_rejects_reverting_a_proof(fault: str) -> None:
     original = load("ci", post=True)
     assert_post_ci(original)
@@ -502,6 +512,10 @@ def test_post_ci_control_rejects_reverting_a_proof(fault: str) -> None:
         jobs["check"]["needs"].remove("ready")
     elif fault == "gate":
         jobs["check"]["if"] = "${{ !cancelled() }}"
+    elif fault == "system":
+        jobs["wheels"]["strategy"]["matrix"]["include"].pop()
+    elif fault == "untried":
+        jobs["ready"]["needs"].remove("wheels")
     else:
         # A hosted runner is the canonical route; the mutation must use a retired label.
         jobs["ready"]["runs-on"] = "ubuntu-latest"
@@ -634,12 +648,18 @@ def test_post_authz_stays_canonical_and_pods_hold_no_credentials(stem: str) -> N
 
 @pytest.mark.parametrize("stem", PAIRS)
 def test_post_workflow_caps_each_label_at_eight_pods(stem: str) -> None:
-    hosted = {"ubuntu-24.04", "ubuntu-24.04-arm", "macos-15"}
+    hosted = {
+        "ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel", "windows-2025",
+    }
     for job in load(stem, post=True)["jobs"].values():
         route = job["runs-on"]
         if not isinstance(route, str):
             continue
-        assert route in hosted, route
+        if route == "${{ matrix.runner }}":
+            routes = {leg["runner"] for leg in job["strategy"]["matrix"]["include"]}
+        else:
+            routes = {route}
+        assert routes and routes <= hosted, routes
 
 
 @pytest.mark.parametrize("job_id", ["docker", "distribution"])

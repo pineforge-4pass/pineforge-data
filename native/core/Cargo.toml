@@ -1,0 +1,6 @@
+[workspace]
+resolver = "2"
+members = ["python/extension", "fetch"]
+
+[profile.release]
+strip = true

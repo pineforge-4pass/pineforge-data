@@ -1,6 +1,7 @@
 # Releasing to PyPI
 
-PineForge Data publishes pure-Python wheels and source distributions through
+PineForge Data publishes seven files for each version: a source archive, a plain
+Python wheel and [five wheels with a compiled part](#the-seven-files). They go out through
 PyPI Trusted Publishing in the existing `release.yml` workflow and `pypi`
 environment. Stable hub releases automatically open a dependency PR, pass this
 repository's CI and runtime E2E, merge under branch protection, and publish the
@@ -63,7 +64,7 @@ Actions job inventory and refuses failed, cancelled, missing or skipped jobs:
 | Release contract | Synchronized defaults, original hub manifest bytes, tag/source, facts and both OCI children |
 | Docker runtime | Existing real backtest, header/ctypes ABI comparison, harness parity, concurrent server/cache behavior; observed runtime and built server labels must agree with the manifest |
 | Database E2E | Existing SQLite/MySQL/Postgres provider E2E with made-up bars against disposable CI resources |
-| Distribution | Build wheel/sdist, strict metadata and native-feed exclusion checks; install each in an isolated environment and exercise a real Pine backtest without importing checkout source |
+| Distribution | Build wheel/sdist and make [the five other wheels](#the-seven-files), strict metadata and native-source exclusion checks; install the sdist, the plain wheel and the Linux x86_64 one in isolated environments and exercise a real Pine backtest without importing checkout source |
 
 Dedicated Docker and database jobs check a named, nonempty JUnit inventory and
 allow zero skips. Opt-in Docker/database cases may skip in the ordinary unit
@@ -79,6 +80,48 @@ expected head. No admin merge is used. Strict up-to-date required checks and an
 App without branch bypass are essential to close the final base-movement race.
 Merge queue is not enabled by this implementation.
 
+## The seven files
+
+| File | Who gets it from pip |
+|---|---|
+| `…-cp311-abi3-manylinux_2_28_x86_64.whl` | Linux x86_64 with glibc 2.28 or newer |
+| `…-cp311-abi3-manylinux_2_28_aarch64.whl` | Linux aarch64 with glibc 2.28 or newer |
+| `…-cp311-abi3-macosx_10_12_x86_64.whl` | macOS 10.12 or newer on Intel |
+| `…-cp311-abi3-macosx_11_0_arm64.whl` | macOS 11 or newer on Apple silicon |
+| `…-cp311-abi3-win_amd64.whl` | Windows x86_64 |
+| `…-py3-none-any.whl` | every other system and every other kind of Python |
+| `….tar.gz` | whoever builds from source; it gives the plain wheel and needs no compiler |
+
+`python -m build` makes the source archive and the plain wheel. Each of the five is that
+finished plain wheel with a compiled library, the program `pineforge-host` and their licenses
+added, so all systems get the same Python files. One library serves Python 3.11 and every
+later version. Without it, `from pineforge_data import _core` fails with a sentence that names
+the five systems, and everything else works. pip puts the program on the path, and takes it
+away again with the package.
+
+`THIRD-PARTY-LICENSES.txt` holds the license texts of every crate that is linked into the
+two, and of the Rust standard library. `scripts/release_chain/crates.py` makes it from
+`Cargo.lock` before the build, and the source archive and the five wheels carry the same file.
+A crate without a text stops the build. So does a license outside this list: Apache-2.0,
+BSD-2-Clause, BSD-3-Clause, ISC, MIT, Unicode and Zlib.
+
+CI does this in three steps, on pull requests and on main alike:
+
+1. Five **Core** jobs, one on each system, run `native/core/build.sh` and nothing else. The
+   Linux ones do it inside the oldest Linux that the file's name promises.
+2. **Distribution** makes all seven files with `scripts/release_chain/wheels.py`.
+3. Five **Wheel** jobs, one on each system, get the finished files. pip chooses for a new
+   environment and for one with the version published before; the installation is used, and
+   the older version comes back. The Linux jobs repeat this on glibc 2.28 and on Alpine,
+   which has to take the plain wheel.
+
+`release/ready` needs all of them. The receipt doesn't list the new jobs, because the hub
+compares its job list with a policy of its own.
+
+For another system, add its name to `CORES` in `scripts/release_chain/wheels.py`, its Rust
+target to `TARGETS` in `crates.py` beside it, a leg to both jobs in `ci.yml` and `ci-post.yml`,
+and its words to `src/pineforge_data/_core.py`.
+
 ## Publication, completion and repair
 
 Successful PR CI wakes the reconciler through `workflow_run`. The App's merge
@@ -86,12 +129,14 @@ triggers `ci-post.yml` on main. `Release` wakes on completion of that main CI, a
 accepts only a landed App-created release/version/rollback PR. Ordinary main
 pushes are not publication requests. Failed main CI cannot authorize upload.
 
-The publisher downloads that exact CI attempt's tested wheel and sdist and
+The publisher downloads that exact CI attempt's seven tested files and
 compares SHA-256 inventory. It preserves the matching immutable data tag and
 GitHub Release assets, rechecks desired state immediately before upload, then
 uses the existing PyPI OIDC action. There is no API-token fallback. An already
 published version with matching tested bytes skips upload; different existing
-bytes fail. Archives use the source commit timestamp for reproducibility.
+bytes fail. An upload that broke off goes on with the same bytes. Archives use
+the source commit timestamp for reproducibility. A version from before the
+compiled part has two files and still counts as a previous publication.
 
 After upload, both PyPI metadata and actual immutable downloads must match the
 tested distribution inventory. Only then is the GitHub latest pointer moved

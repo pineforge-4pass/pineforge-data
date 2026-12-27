@@ -26,7 +26,7 @@ class House:
         self.asked: list[Mapping[str, object]] = []
 
     def milliseconds(self) -> int:
-        return START + self.now * MINUTE
+        return START + self.now * MINUTE + 30_000
 
     def parse_timeframe(self, timeframe: str) -> float:
         return 60.0

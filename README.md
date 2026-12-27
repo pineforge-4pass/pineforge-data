@@ -146,6 +146,17 @@ The same `pineforge-backtest` command supports `--provider csv`, `sqlite`, and
 for provider configuration, warmup behavior, strategy inputs, reports, and
 local versus remote execution.
 
+## Download years of candles
+
+```bash
+pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
+```
+
+One command writes the candles of one market at Binance, Bybit, Coinbase or OKX into one price file,
+as the exchange has them. If it stops, the same command goes on where it was. At the end it says
+what is missing. No account, no key. It runs on Linux, macOS and Windows; the
+[guide](https://pineforge-4pass.github.io/pineforge-data/fetch/) has the rest.
+
 ## Load price files with a script
 
 Two single files in this repository's
@@ -180,6 +191,7 @@ python3 scripts/fetch_prices.py prices
 | I want to… | Read… |
 |---|---|
 | Install and run the first request | [Getting started](https://pineforge-4pass.github.io/pineforge-data/getting-started/) |
+| Download years of candles from an exchange | [Download candles](https://pineforge-4pass.github.io/pineforge-data/fetch/) |
 | Look up Python classes and signatures | [API reference](https://pineforge-4pass.github.io/pineforge-data/api/) |
 | Choose or configure a provider | [Provider catalog](https://pineforge-4pass.github.io/pineforge-data/providers/) |
 | Understand instruments, contracts, and bars | [Data model](https://pineforge-4pass.github.io/pineforge-data/data-model/) |

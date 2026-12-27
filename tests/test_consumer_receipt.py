@@ -15,7 +15,7 @@ from xml.etree import ElementTree
 import hub_receipt_validator as hub
 import pytest
 import yaml
-from release_chain import automation, contract, evidence, publishing, receipts, reporting
+from release_chain import automation, contract, evidence, publishing, receipts, reporting, wheels
 
 FIXTURES = Path(__file__).parent / "fixtures/release_chain"
 REPO = "owner/data"
@@ -413,7 +413,7 @@ def test_cli_prepare_and_report_preserve_real_proof_waiting(
 
 
 @pytest.mark.parametrize("fault", [
-    None, "missing", "run", "attempt", "head", "schema", "fields",
+    None, "seven-files", "missing", "run", "attempt", "head", "schema", "fields",
     "ci-run", "ci-attempt", "source", "version",
 ])
 def test_cli_targetless_package_carries_actual_outcome_through_every_publisher_stage(
@@ -439,6 +439,11 @@ def test_cli_targetless_package_carries_actual_outcome_through_every_publisher_s
         "pineforge_data-0.3.1-py3-none-any.whl": b"independent tested wheel bytes",
         "pineforge_data-0.3.1.tar.gz": b"independent tested sdist bytes",
     }
+    if fault == "seven-files":
+        fault = None
+        distributions.update(
+            {f"pineforge_data-0.3.1-{tag}.whl": f"tested {tag}".encode() for tag in wheels.CORES}
+        )
     hashes = {name: contract.sha256(raw) for name, raw in distributions.items()}
     state["python_evidence"]["distributions"] = hashes
     release = {
@@ -2421,8 +2426,9 @@ def bootstrap_lock():
     }
 
 
+@pytest.mark.parametrize("on_pypi", ["nothing", "a part", "everything", "other bytes"])
 def test_prepare_passes_adopter_lock_for_previous(
-    monkeypatch, tmp_path, bootstrap_lock, bootstrap_identity
+    monkeypatch, tmp_path, bootstrap_lock, bootstrap_identity, on_pypi
 ):
     event = contract.object_json((FIXTURES / "ready-event.json").read_bytes())
     lock = {**bootstrap_lock, "event": event}
@@ -2519,16 +2525,29 @@ def test_prepare_passes_adopter_lock_for_previous(
     monkeypatch.setattr(publishing, "verified_package", verified_package)
     monkeypatch.setattr(publishing, "current_intent", lambda *args: None)
     monkeypatch.setattr(publishing.subprocess, "run", download)
-    monkeypatch.setattr(publishing, "pypi_files", lambda version: None)
+    tested = gate["distributions"]
+    first = "pineforge_data-0.3.1-py3-none-any.whl"
+    served = {
+        "nothing": None,
+        "a part": {first: tested[first]},
+        "everything": dict(tested),
+        "other bytes": {first: "0" * 64},
+    }[on_pypi]
+    monkeypatch.setattr(publishing, "pypi_files", lambda version: served)
     report = receipts.receipt(None)
+    if on_pypi == "other bytes":
+        with pytest.raises(ValueError, match="PyPI version exists with different bytes"):
+            publishing.prepare(tmp_path, REPO, 80, output, report)
+        return
     result = publishing.prepare(tmp_path, REPO, 80, output, report)
     assert verified_versions == ["0.3.0"]
     assert report["previous"] == bootstrap_identity
-    assert report["state"] == "deploying"
+    # An upload that broke off goes on: only all of the tested files are a publication.
+    assert report["state"] == ("merged" if on_pypi == "everything" else "deploying")
     assert contract.object_json((output / "evidence.json").read_bytes()) == gate
     assert result == {
         "eligible": "true",
-        "published": "false",
+        "published": "true" if on_pypi == "everything" else "false",
         "sha": MERGE,
         "tag": "v0.3.1",
         "version": "0.3.1",
@@ -2745,7 +2764,12 @@ def test_bootstrap_requires_exact_pypi_inventory(bootstrap_observed, bootstrap_l
         extra = copy.deepcopy(entries[0])
         extra["filename"] = "another.whl"
         entries.append(extra)
-    with pytest.raises(ValueError, match=r"wheel and sdist|bootstrap PyPI inventory differs"):
+    message = {
+        "missing": "exactly one source archive",
+        "duplicate": "bootstrap PyPI inventory differs",
+        "extra": "expected 7 or 2 files",
+    }[mutation]
+    with pytest.raises(ValueError, match=message):
         publishing.verified_package(
             "pineforge-4pass/pineforge-data", "0.3.0", adopter_lock=bootstrap_lock
         )

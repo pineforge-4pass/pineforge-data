@@ -26,6 +26,8 @@ pub(crate) struct Source {
     pub(crate) overlap_ms: i64,
     pub(crate) overlap: Vec<Row>,
     pub(crate) sha256: String,
+    /// How far apart its bars lie, where that is longer than the size asked for.
+    pub(crate) longer: Option<String>,
 }
 
 #[derive(Debug)]
@@ -58,8 +60,8 @@ fn traded(row: &Row) -> bool {
 
 impl Source {
     /// Keep both sets of openings, but only after verifying the market and
-    /// the size on them. What only one side has is a difference, too: between
-    /// bars of five minutes the exchange has four minutes that the file lacks.
+    /// the size on them. A bar that only the exchange has says nothing by
+    /// itself: it can have filled in a pause later.
     pub(crate) fn merge(
         &self, fresh: Vec<Row>, market: &str, size: &str, title: &str, output: &str,
     ) -> Result<Update, String> {
@@ -74,8 +76,10 @@ impl Source {
             previous = Some(row.ms);
         }
         let received: BTreeSet<i64> = fresh.iter().map(|row| row.ms).collect();
+        let here: BTreeSet<i64> = self.overlap.iter().map(|row| row.ms).collect();
         let active: BTreeSet<i64> = self.overlap.iter().chain(&fresh)
-            .filter(|row| traded(row)).map(|row| row.ms).collect();
+            .filter(|row| traded(row) && received.contains(&row.ms) && here.contains(&row.ms))
+            .map(|row| row.ms).collect();
         let mut rows = self.overlap.clone();
         // apply records each insertion and each numeric disagreement once,
         // including those where the file's higher volume wins.
@@ -87,21 +91,29 @@ impl Source {
         // every market that stands at this price. So the bars with a trade
         // have to agree by themselves; half of them, because they can be few.
         let vouching = active.intersection(&same).count();
+        // One bar alone never refuses a file: a trade that came late would
+        // shut the file of a quiet market for good.
+        let doubtful = |all: usize, same: usize| all > same + 1;
         let words = |count: usize| {
             if count == 0 { "none".into() } else { format!("only {}", grouped(count as u64)) }
         };
         let total = |count: usize| grouped(count as u64);
-        let doubt = if 2 * same.len() <= last {
-            Some(format!("{} of its last {} bars are what {title} has", words(same.len()), total(last)))
-        } else if 2 * same.len() <= last + added {
-            Some(format!("{title} has {} more bars between its last {}", total(added), total(last)))
-        } else if 2 * vouching < active.len() {
-            Some(if active.len() == 1 {
-                format!("the last bar with a trade isn't the same at {title}")
-            } else {
-                format!("{} of the last {} bars with a trade {} the same at {title}",
-                        words(vouching), total(active.len()), if vouching == 0 { "is" } else { "are" })
+        // Between bars of five minutes the exchange has four minutes that the
+        // file lacks. Only where the file's own distances leave its size open
+        // does that count, or a pause filled in later would shut it for good.
+        let open = self.longer.is_some() || self.bars < ENOUGH;
+        let doubt = if !doubtful(last + added, same.len()) {
+            None
+        } else if open && 2 * same.len() <= last + added && added > 0 {
+            Some(match &self.longer {
+                Some(distance) => format!("it has bars of {distance}"),
+                None => format!("{title} has {} more bars between its last {}", total(added), total(last)),
             })
+        } else if 2 * same.len() <= last {
+            Some(format!("{} of its last {} bars are what {title} has", words(same.len()), total(last)))
+        } else if doubtful(active.len(), vouching) && 2 * vouching < active.len() {
+            Some(format!("{} of the last {} bars with a trade {} the same at {title}",
+                         words(vouching), total(active.len()), if vouching == 0 { "is" } else { "are" }))
         } else {
             None
         };
@@ -216,14 +228,13 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
         return Err(BAD_HEADER.into());
     }
     let first = first.ok_or("option: the file has no bars")?;
-    if bars >= ENOUGH && distance > step {
-        return Err(format!("option: it has bars of {}, not of {{size}}", spoken(distance)));
-    }
+    let longer = (bars >= ENOUGH && distance > step).then(|| spoken(distance));
     let prefix_bytes = tail.front().ok_or("option: the file has no bars")?.1;
     Ok(Source {
         first, last, bars, prefix_bytes, overlap_ms,
         overlap: tail.into_iter().map(|(row, _)| row).collect(),
         sha256: format!("{:x}", digest.finalize()),
+        longer,
     })
 }
 
@@ -317,13 +328,27 @@ mod tests {
 
     #[test]
     fn a_file_of_longer_bars_is_told_by_the_distance_between_them() {
-        for (distance, words) in [(300_000, "5 minutes"), (3_600_000, "1 hour"), (172_800_000, "2 days")] {
-            let body = |count: i64| bars((0..count).map(|n| n * distance), |_| 0);
-            assert_eq!(read(&body(20)).unwrap_err(), format!("option: it has bars of {words}, not of {{size}}"));
-            read(&body(19)).expect("too few to know");
-            // A single minute between them is enough: pauses are no size.
-            read(&format!("{}{}", body(40), bars([39 * distance + 60_000], |_| 0))).unwrap();
+        for (distance, words) in [(300_000, "5 minutes"), (3_600_000, "1 hour"), (43_200_000, "12 hours")] {
+            // Nothing was traded, so each long bar looks like the minute that it begins with.
+            let source = read(&bars((0..40).map(|n| n * distance), |_| 0)).unwrap();
+            let minutes = |first: i64| read(&bars((first..=39 * distance / 60_000).map(|n| n * 60_000), |_| 0))
+                .unwrap().overlap;
+            let err = merge(&source, minutes(source.overlap_ms / 60_000)).unwrap_err();
+            assert_eq!(err, format!(
+                "option: sample.csv doesn't look like OKX:XY in 1m: it has bars of {words}. It stays \
+                 as it is. Name another file, or load this one anew with --overwrite."
+            ));
+            // A robot can be the only one that trades there, always at the same minute.
+            assert_eq!(merge(&source, source.overlap.clone()).unwrap().added, 0);
         }
+    }
+
+    #[test]
+    fn a_pause_that_the_exchange_fills_in_later_never_shuts_the_file() {
+        let whole = read(&bars((0..5000).map(|n| n * 60_000), |_| 7)).unwrap();
+        let paused = read(&bars((0..5000).filter(|n| !(4100..4900).contains(n)).map(|n| n * 60_000), |_| 7)).unwrap();
+        assert_eq!(paused.overlap.len(), 200);
+        assert_eq!(merge(&paused, whole.overlap.clone()).unwrap().added, 800);
     }
 
     #[test]
@@ -354,15 +379,23 @@ mod tests {
             ));
         }
         assert_eq!(merge(&here, answer(0, 5)).unwrap().added, 0);
-        let one = read(&bars((0..300).map(|n| n * 60_000), |ms| i64::from(ms == 60_000))).unwrap();
-        let err = merge(&one, answer(0, 0)).unwrap_err();
-        assert!(err.contains("in 1m: the last bar with a trade isn't the same at OKX. It stays"), "{err}");
+        let err = merge(&read(&bars((0..300).map(|n| n * 60_000), |_| 0)).unwrap(), answer(0, 2)).unwrap_err();
+        assert!(err.contains("none of the last 2 bars with a trade is the same at OKX"), "{err}");
     }
 
     #[test]
-    fn a_market_in_which_nothing_was_traded_goes_on() {
-        let source = read(&bars((0..300).map(|n| n * 60_000), |_| 0)).unwrap();
-        assert_eq!(merge(&source, source.overlap.clone()).unwrap().changed, 0);
+    fn a_trade_that_came_late_never_shuts_the_file_of_a_quiet_market() {
+        // Its last thousand minutes have no trade, one, or two; then one of them gets another.
+        for busy in [&[][..], &[600_000], &[600_000, 1_200_000]] {
+            let volume = |late: i64| move |ms: i64| i64::from(busy.contains(&ms)) + late * i64::from(ms == 600_000);
+            let minutes = |late| read(&bars((0..1000).map(|n| n * 60_000), volume(late))).unwrap();
+            let update = merge(&minutes(0), minutes(3).overlap).unwrap();
+            assert_eq!((update.added, update.changed), (0, 1), "{busy:?}");
+            assert_eq!(merge(&minutes(3), minutes(0).overlap).unwrap().changed, 0, "the fuller bar stays");
+        }
+        // Nor does it shut a file that has only this one bar yet.
+        let update = merge(&read("0,1,2,1,1,4\n").unwrap(), read("0,1,3,1,1,5\n").unwrap().overlap).unwrap();
+        assert_eq!((update.added, update.changed), (0, 1));
     }
 
     #[test]

@@ -170,12 +170,11 @@ and whether you may pass them on.**
 and whether you may pass them on.**
 [OKX's terms](https://www.okx.com/help/terms-of-service)
 
-- **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT and USDC, such as
+- **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT, such as
   `OKX:BTCUSDT.P`.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`; for `1s`,
-  OKX advertises three months of history. Older bars may also be available. In OKX's own bars of
-  more than a day the volume before 20 March 2020 can be a hundred times that of the days in
-  them, so the command leaves them out: [make them of days](#bars-longer-than-a-day).
+  OKX advertises three months of history. Older bars may also be available.
+  [Longer bars](#bars-longer-than-a-day) are made of days.
 - **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
   clock of Hong Kong; then the numbers differ.
 - **The volume** counts coins, for the perpetuals too.

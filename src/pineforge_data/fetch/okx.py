@@ -40,8 +40,7 @@ _BARS = {
     "4h": ("4H", 14_400_000),
     "6h": ("6Hutc", 21_600_000),
     "12h": ("12Hutc", 43_200_000),
-    # Nothing longer: OKX's own two- and three-day bars and weeks can hold a hundred times the
-    # volume of their days before 20 March 2020, as in ETHUSDT.P.
+    # Nothing longer, as at the other exchanges: a week is made of its days.
     "1d": ("1Dutc", _DAY),
 }
 SIZES = {size: step for size, (_, step) in _BARS.items()}

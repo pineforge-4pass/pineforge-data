@@ -3,7 +3,7 @@
 [Check a price file](price-check.md) · [Backtest](backtesting.md)
 
 One command writes the candles of one market into one price file, straight from the
-exchange. No account, no key. Choose [Binance](#binance) or [OKX](#okx).
+exchange. No account, no key. Choose [Binance](#binance), [Bybit](#bybit) or [OKX](#okx).
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -43,7 +43,7 @@ command says that it isn't there.
 | | |
 |---|---|
 | the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
-| the size of a bar | `1m` to `1d`, depending on the exchange, and `1w` at [Binance](#binance). `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
+| the size of a bar | `1m` to `1d`, depending on the exchange, and `1w` at [Binance](#binance) and [Bybit](#bybit). `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
@@ -162,6 +162,17 @@ and whether you may pass them on.**
   more than 1% of the volume Binance reports for that hour. `uncompared` counts hours
   without an hourly reference. When the command compares individual bars instead,
   `uncompared_bars` counts bars the API didn't return. The archive's bars stay in the file.
+- **The volume** counts coins.
+
+## Bybit
+
+**Before you download, read Bybit's own terms: they say what you may use the data for,
+and whether you may pass them on.**
+[Bybit's terms](https://www.bybit.com/en/help-center/article/Terms-of-Service)
+
+- **Markets:** spot, such as `BYBIT:BTCUSDT`, and the perpetuals against USDT and USDC, such as
+  `BYBIT:BTCUSDT.P`.
+- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d` and `1w`.
 - **The volume** counts coins.
 
 ## OKX

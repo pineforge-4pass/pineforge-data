@@ -164,5 +164,7 @@ class House:
                 if not 0 <= error.wait <= 2**64 - 1:
                     return {"kind": "format", "message": "The retry delay is out of range."}
                 result["seconds"] = math.ceil(error.wait)
+                if error.restart_seconds is not None:
+                    result["restart_seconds"] = error.restart_seconds
             return result
         return {"kind": "ok"}

@@ -5,10 +5,19 @@ const MINUTE: i64 = 60_000;
 const DAY: i64 = 1_440 * MINUTE;
 const CALENDAR_END: i64 = 253_402_300_800_000; // 10000-01-01, exclusive
 const BAD_RANGE: &str = "Expected whole closed bars, in increasing UTC order";
+// Perpetuals can still change price and volume six seconds after close; allow headroom for busy markets.
+const SETTLE_MS: i64 = 30_000;
 
+pub(super) fn settled_through(date_ms: i64) -> i64 {
+    date_ms.saturating_sub(SETTLE_MS)
+}
+
+#[derive(Clone, Copy)]
 pub(super) struct Clock {
     local_ms: i64,
     date_ms: Option<i64>,
+    #[cfg(feature = "python")]
+    received: std::time::Instant,
 }
 
 impl Clock {
@@ -16,11 +25,19 @@ impl Clock {
         Self {
             local_ms,
             date_ms: date_ms.filter(|ms| (0..CALENDAR_END).contains(ms)),
+            #[cfg(feature = "python")]
+            received: std::time::Instant::now(),
         }
     }
 
     pub(super) fn now(&self) -> i64 {
         self.date_ms.unwrap_or(self.local_ms)
+    }
+
+    // Advance the catalogue sample monotonically, even if the local clock changes.
+    #[cfg(feature = "python")]
+    pub(super) fn current(&self) -> i64 {
+        self.now().saturating_add(self.received.elapsed().as_millis() as i64)
     }
 
     pub(super) fn note(&self, venue: &str) -> Option<String> {
@@ -79,11 +96,11 @@ impl Clock {
         }
         // The first opening is aligned, so we need not subtract an arbitrary
         // (possibly negative) anchor from the current timestamp.
-        let end = now - (now - start) % step;
-        if end == start {
+        let settled = settled_through(now);
+        if settled - start < step {
             return Err(format!("no bar of {size} has ended since {}", utc(start)));
         }
-        Ok(end)
+        Ok(settled - (settled - start) % step)
     }
 }
 
@@ -128,9 +145,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_ranges_stop_at_settled_closes_but_named_ends_keep_their_bound() {
+        for (size, step) in [("1s", 1_000), ("1m", MINUTE), ("1d", DAY)] {
+            let midnight = 2 * DAY;
+            for elapsed in [0, 1_000, 4_000, 5_000, 6_000, 29_999, 30_000, 31_000] {
+                let date = midnight + elapsed;
+                let expected = if step == 1_000 {
+                    midnight + (elapsed / 1_000 - 30) * 1_000
+                } else if elapsed < 30_000 {
+                    midnight - step
+                } else {
+                    midnight
+                };
+                for clock in [Clock::new(date + DAY, Some(date)), Clock::new(date, None)] {
+                    assert_eq!(clock.end(0, None, step, 0, size), Ok(expected), "{size} +{elapsed}");
+                    assert_eq!(clock.end(0, Some(midnight), step, 0, size), Ok(midnight));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_the_source_clock_selects_the_last_close() {
         for offset in [-DAY, -2 * MINUTE, -30_000, 0, 30_000, 2 * MINUTE, DAY] {
-            let date = 2 * DAY + 15_000;
+            let date = 2 * DAY + 30_000;
             let clock = Clock::new(date + offset, Some(date));
             assert_eq!(clock.now(), date);
             assert_eq!(clock.end(DAY, None, MINUTE, 0, "1m"), Ok(2 * DAY));
@@ -158,7 +196,7 @@ mod tests {
         assert!(note(DAY).unwrap().contains("1440 minutes ahead of"));
         let local = Clock::new(DAY + 1, None);
         assert_eq!(local.now(), DAY + 1);
-        assert_eq!(local.end(0, None, DAY, 0, "1d"), Ok(DAY));
+        assert!(local.end(0, None, DAY, 0, "1d").is_err());
         assert_eq!(
             local.note("MADE").as_deref(),
             Some("The exchange supplied no usable Date. This computer's clock was used.")
@@ -185,8 +223,9 @@ mod tests {
             end(monday + week - 1).unwrap_err(),
             "no bar of 1w has ended since 2026-12-21 00:00 (UTC)"
         );
-        assert_eq!(end(monday + week), Ok(monday + week));
-        assert_eq!(end(monday + week + 1), Ok(monday + week));
+        assert!(end(monday + week).is_err());
+        assert!(end(monday + week + 29_999).is_err());
+        assert_eq!(end(monday + week + 30_000), Ok(monday + week));
     }
 
     #[test]
@@ -209,7 +248,7 @@ mod tests {
         }
         assert!(clock.end(1, None, MINUTE, 0, "1m").is_err());
         assert!(clock.end(i64::MAX, None, 1, 0, "1ms").is_err());
-        assert_eq!(clock.end(0, None, 1, i64::MIN, "1ms"), Ok(DAY));
+        assert_eq!(clock.end(0, None, 1, i64::MIN, "1ms"), Ok(DAY - 30_000));
         assert!(Clock::new(i64::MAX, None).end(0, None, 1, 0, "1ms").is_err());
     }
 }

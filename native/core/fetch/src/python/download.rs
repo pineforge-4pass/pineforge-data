@@ -1,4 +1,5 @@
 use super::{catalogue, failure, integer, net::Queue, FetchError};
+use crate::clock::{settled_through, Clock};
 use crate::{archive, market, ordered, store::Store, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -59,7 +60,8 @@ struct Download<'py> {
     size: String,
     step: i64,
     anchor: i64,
-    now: i64,
+    clock: Clock,
+    notify_until: Option<i64>,
     quiet: bool,
     queue: Queue,
 }
@@ -127,6 +129,24 @@ impl<'py> Download<'py> {
         if archive != (spec["format"] == "zip_csv") {
             return Err(bad("Archive requires a checksum".into()));
         }
+        // A named end may have just passed. Wait only for the affected page;
+        // earlier requests and pacing already count towards this delay.
+        loop {
+            let settled = settled_through(self.clock.current());
+            // HTTP Date has whole seconds; the price server may trail the catalogue.
+            let left = b + 1_000 - settled;
+            if left <= 0 { break; }
+            if let Some(end) = self.notify_until.take() {
+                let seconds = ((end + 1_000 - settled) as u64).div_ceil(1000);
+                if seconds >= 5 {
+                    self.queue.notice(py, format!(
+                        "Waiting {seconds} seconds: the exchange can still add trades to its newest bar.\n"
+                    ))?;
+                }
+            }
+            py.detach(|| std::thread::sleep(std::time::Duration::from_millis(left.min(100) as u64)));
+            py.check_signals()?;
+        }
         let reply = match self.queue.ask(&self.house, q) {
             Ok(reply) => reply,
             Err(e) if archive && e.value(py).getattr("code").and_then(|c| c.extract::<String>()).is_ok_and(|c| c == "missing") => {
@@ -140,8 +160,8 @@ impl<'py> Download<'py> {
                 return Err(e);
             }
         };
-        let date = reply.date().map_err(bad)?.unwrap_or(self.now);
-        if date < b {
+        let date = reply.date().map_err(bad)?.unwrap_or_else(|| self.clock.current());
+        if settled_through(date) < b {
             return Err(failure(py, "retry", "Response predates the requested close", range));
         }
         if archive {
@@ -396,7 +416,7 @@ fn run<'py>(
     }
     let mut queue = Queue::new(&description)?;
     let catalogue = catalogue(house, &mut queue, "")?;
-    let clock = queue.first_clock.as_ref().ok_or_else(|| option("Missing catalogue clock"))?;
+    let clock = queue.first_clock.ok_or_else(|| option("Missing catalogue clock"))?;
     let now = clock.now();
     let end = clock.end(start, requested, step, anchor, size).map_err(|s| option(&s))?;
     let note = clock.note(&queue.venue);
@@ -413,7 +433,8 @@ fn run<'py>(
         return Err(option("No complete bars within the known listing range"));
     }
     let quiet = facts["quiet"] == true;
-    let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, now, quiet, queue };
+    let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
+                                  notify_until: requested.map(|_| last), quiet, queue };
     let identity = json!({"request":req, "id":listing["id"], "kind":listing["kind"],
                           "step":step, "anchor":anchor}).to_string();
     let mut store = Store::open(Path::new(output), &identity, overwrite).map_err(io)?;

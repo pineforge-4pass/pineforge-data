@@ -204,6 +204,18 @@ impl Queue {
         self.clock.elapsed().as_millis() as u64
     }
 
+    pub fn notice(&mut self, py: Python<'_>, notice: String) -> PyResult<()> {
+        let stderr = py.import("sys")?.getattr("stderr")?;
+        if !stderr.is_none() {
+            if std::mem::take(&mut self.live_progress) {
+                stderr.call_method1("write", ("\n",))?;
+            }
+            stderr.call_method1("write", (notice,))?;
+            stderr.call_method0("flush")?;
+        }
+        Ok(())
+    }
+
     pub fn ask(
         &mut self,
         house: &Bound<'_, PyAny>,
@@ -312,14 +324,7 @@ impl Queue {
                 let unit = if seconds == 1 { "second" } else { "seconds" };
                 let notice = format!("{} asked us to wait. Retrying in {seconds} {unit}.\n",
                                      self.venue);
-                let stderr = py.import("sys")?.getattr("stderr")?;
-                if !stderr.is_none() {
-                    if std::mem::take(&mut self.live_progress) {
-                        stderr.call_method1("write", ("\n",))?;
-                    }
-                    stderr.call_method1("write", (notice,))?;
-                    stderr.call_method0("flush")?;
-                }
+                self.notice(py, notice)?;
             }
             self.pace.defer(self.now(), wait).map_err(retry_error)?;
             attempt += 1;

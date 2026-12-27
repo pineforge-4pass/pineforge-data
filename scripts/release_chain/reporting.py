@@ -252,12 +252,12 @@ def checked_context(
         inputs = event.get("inputs")
         require(
             isinstance(inputs, dict)
-            and set(inputs) == {"bump", "ci_run", "rollback_package", "claim_placeholder"}
-            and isinstance(inputs["bump"], str) and inputs["bump"] in {"patch", "minor", "major"}
-            and all(inputs[name] is None or isinstance(inputs[name], str)
+            # GitHub leaves out the optional ones that weren't named or were empty.
+            and set(inputs) <= {"bump", "ci_run", "rollback_package", "claim_placeholder"}
+            and inputs.get("bump") in ("patch", "minor", "major")
+            and all(inputs.get(name) is None or isinstance(inputs[name], str)
                     for name in ("ci_run", "rollback_package"))
-            and isinstance(inputs["claim_placeholder"], str)
-            and inputs["claim_placeholder"] in {"true", "false"},
+            and inputs.get("claim_placeholder", "false") in ("true", "false"),
             "release-run-context-invalid: original Release inputs missing",
         )
     return context
@@ -352,7 +352,7 @@ def checked_no_producer(run: dict[str, Any], context: dict[str, Any] | None) -> 
     else:
         require(
             run["event"] == "workflow_dispatch" and event.get("ref") == "refs/heads/main"
-            and event["inputs"]["claim_placeholder"] == "true"
+            and event["inputs"].get("claim_placeholder") == "true"
             and needs["claim-name"]["result"] == "success",
             "release-run-context-invalid: dispatch requires a producer",
         )

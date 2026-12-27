@@ -122,10 +122,30 @@ asks for more than an exchange gives. The number comes from CCXT's own table, an
 it is 100 where the table has none. For Binance, Bitget, and HollaEx the
 exchange's answers decided.
 
-An exchange may refuse a download that takes many questions; CCXT then raises
-`RateLimitExceeded`. A longer pause between two questions helps, for example one
-second, in milliseconds: `config={"rateLimit": 1000}`, or `{"rateLimit": 1000}` in
-the file for `--provider-config`.
+Some exchanges answer a question that names only its start with their newest candles,
+some with the last ones of a stretch. The provider notices both. If an answer doesn't
+begin where it was asked to, it looks once at the stretch right in front of the first
+candle. If there are candles, each question names its end from then on (`until` in
+CCXT), or asks for fewer at once. So old candles come from HashKey, GRVT or XT, too.
+Kraken and HitBTC give their newest candles whatever the question says, and
+`fetch_bars()` warns.
+
+### When an exchange asks to wait
+
+An exchange may refuse a question because too many came before it. The provider
+then waits and asks the same question again, up to seven times: as long as the
+exchange says, or 1, 2, 5, 10, 20, 30 and 60 seconds. It says so in the log, and
+from then on it makes a pause between two questions. So a long download goes on
+where it stood. If the exchange still refuses, or if it asks for more than ten
+minutes, CCXT's own error ends the download: `RateLimitExceeded` or
+`DDoSProtection`.
+
+A longer pause from the start can be quicker than waiting, for example one second,
+in milliseconds: `config={"rateLimit": 1000}`, or `{"rateLimit": 1000}` in the file
+for `--provider-config`.
+
+If an answer doesn't come or the exchange's server fails, the provider asks up to
+three times more, 1, 2 and 5 seconds later.
 
 ### When a long stretch stays empty
 

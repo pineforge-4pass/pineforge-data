@@ -316,7 +316,7 @@ def test_a_house_that_we_do_not_have(
     monkeypatch.setattr(command, "_compiled", Core)
     assert run("KRAKEN:BTCUSD 1m 2021-01-01") == 2
     assert capsys.readouterr().err == (
-        "error: Unknown venue: KRAKEN. This version has BINANCE.\n"
+        "error: Unknown venue: KRAKEN. This version has BINANCE, OKX.\n"
     )
 
 
@@ -880,9 +880,25 @@ def test_the_command_is_installed_with_the_package() -> None:
 
 
 def test_the_exchanges_are_those_whose_module_is_in_the_package() -> None:
-    assert fetch.houses() == ["BINANCE"]
+    assert fetch.houses() == ["BINANCE", "OKX"]
     assert fetch.house("BINANCE").describe()["title"] == "Binance"
     for name in fetch.houses():
         assert fetch.house(name.lower()).describe()["name"] == name
     with pytest.raises(fetch.FetchError, match="Unknown venue: _house"):
         fetch.house("_house")
+
+
+def test_help_and_guide_describe_the_installed_exchanges() -> None:
+    root = Path(__file__).parents[1]
+    guide = (root / "docs/fetch.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    help_text = " ".join(command.build_parser().format_help().split())
+    for name in fetch.houses():
+        facts = fetch.house(name).describe()
+        title = facts["title"]
+        assert title in readme.split("## Download years of candles\n")[1].split("\n## ")[0]
+        assert name in help_text and title in help_text
+        section = guide.split(f"## {title}\n")[1].split("\n## ")[0]
+        assert facts["terms"] in section
+        sizes = section.split("**Sizes:**")[1].split("\n- ")[0]
+        assert set(sizes.split("`")[1::2]) == set(facts["sizes"])

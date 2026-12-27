@@ -41,6 +41,12 @@ class House:
     def __init__(self, source: ModuleType) -> None:
         self.source = source
 
+    def notes(self, size: str) -> list[str]:
+        notes = [self.source.WARNING] if self.source.WARNING else []
+        if hasattr(self.source, "notes"):
+            notes.extend(self.source.notes(size))
+        return notes
+
     def size_label(self, size: str) -> str:
         return str(getattr(self.source, "SIZE_LABELS", {}).get(size, size))
 

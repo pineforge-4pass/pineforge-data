@@ -84,10 +84,11 @@ def _bars(count: int) -> str:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    exchanges = ", ".join(house(name).describe()["title"] for name in houses())
     parser = argparse.ArgumentParser(
         description=(
-            "Download a market's candles from a public exchange into one price file. Start the "
-            "same command again after a stop, and it goes on where it was."
+            f"Download a market's candles into one price file. Exchanges: {exchanges}. "
+            "Start the same command again after a stop, and it goes on where it was."
         ),
         epilog="example: pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv",
     )

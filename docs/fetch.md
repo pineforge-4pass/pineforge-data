@@ -3,7 +3,7 @@
 [Check a price file](price-check.md) · [Backtest](backtesting.md)
 
 One command writes the candles of one market into one price file, straight from the
-exchange. No account, no key.
+exchange. No account, no key. Choose [Binance](#binance) or [OKX](#okx).
 
 ```bash
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
@@ -43,7 +43,7 @@ command says that it isn't there.
 | | |
 |---|---|
 | the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
-| the size of a bar | `1m` to `1w`; for spot `1s`, too. `5`, `60` and `D` from the chart are understood |
+| the size of a bar | `1m` to `1w`, depending on the exchange. `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
@@ -74,8 +74,8 @@ It distinguishes two kinds of gaps:
 - The exchange has no bar there. It was asked twice. Some exchanges write none for a minute
   in which nobody traded; the command says so.
 
-The command also tells you if it could not compare some bars or hours. A file can have
-every bar and still lack trades. See [Binance](#binance) below.
+For [Binance](#binance), the command also tells you if it could not compare some bars or
+hours. A file can have every bar and still lack trades.
 
 If the exchange doesn't answer, there is no finished file, so an incomplete one never looks
 like a whole one.
@@ -154,3 +154,15 @@ and whether you may pass them on.**
   without an hourly reference. When the command compares individual bars instead,
   `uncompared_bars` counts bars the API didn't return. The archive's bars stay in the file.
 - **The volume** counts coins.
+
+## OKX
+
+**Before you download, read OKX's own terms: they say what you may use the data for,
+and whether you may pass them on.**
+[OKX's terms](https://www.okx.com/help/terms-of-service)
+
+- **Markets:** spot, such as `OKX:BTCUSDT`, and linear perpetuals, such as
+  `OKX:BTCUSDT.P`. These include contracts against USDT and USDC.
+- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `2d`, `3d` and `1w`;
+  for `1s`, OKX advertises three months of history. Older bars may also be available.
+- **The volume** counts coins, for the perpetuals too.

@@ -152,7 +152,7 @@ local versus remote execution.
 pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 2026-01-01 -o btc.csv
 ```
 
-One command writes the candles of one market at Binance into one price file, as the
+One command writes the candles of one market at Binance or OKX into one price file, as the
 exchange has them. If it stops, the same command goes on where it was. At the end it says
 what is missing. No account, no key. It runs on Linux, macOS and Windows; the
 [guide](https://pineforge-4pass.github.io/pineforge-data/fetch/) has the rest.

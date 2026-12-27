@@ -18,8 +18,18 @@ pineforge-check prices.csv --json
 
 The first command prints a summary and examples with line numbers. The second prints
 the same report as JSON (`price-check/1`), with up to 20 places for each finding.
-A hundred thousand rows take a few seconds, a million about a minute, ten million up to
-ten minutes and half a gigabyte of memory.
+
+On Linux (x86_64 and ARM, glibc 2.28 or newer), macOS and Windows (x86_64) a compiled part
+reads the file. On one processor of a rented Linux server it took less than a second for a
+million rows and about 5 seconds for ten million, in some 30 megabytes of memory. From some
+130,000 rows on it also writes a temporary file, about 560 megabytes for ten million rows and
+up to 1.9 gigabytes if they are out of order, which is gone when the check ends. Where there
+is no room for that file, the check goes on in memory.
+
+On other systems the check runs in Python and gives the same answers: a hundred thousand rows
+take a few seconds, a million up to a minute, ten million up to ten minutes and half a gigabyte
+of memory.
+
 To read standard input instead of opening a file, use:
 
 ```console

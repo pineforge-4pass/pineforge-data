@@ -5,5 +5,7 @@ use pyo3::prelude::*;
 fn _core(_module: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "fetch")]
     pineforge_fetch_core::register(_module)?;
+    #[cfg(feature = "check")]
+    pineforge_price_python::register(_module)?;
     Ok(())
 }

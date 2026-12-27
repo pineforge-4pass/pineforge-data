@@ -17,6 +17,46 @@ pub(crate) struct Source {
     pub(crate) sha256: String,
 }
 
+impl Source {
+    /// Compare the complete, validated exchange window, excluding later bars.
+    /// Returns (new openings, corrected or removed openings).
+    pub(crate) fn compare(&self, fresh: &[Row]) -> Result<(u64, u64), String> {
+        let mut old = self.overlap.iter().peekable();
+        let mut previous = None;
+        let mut added = 0;
+        let mut unchanged = 0;
+        for row in fresh {
+            if !(self.overlap_ms..=self.last).contains(&row.ms) {
+                return Err("option: opening outside the requested overlap".into());
+            }
+            if previous.is_some_and(|ms| ms >= row.ms) {
+                return Err("option: overlap openings must be strictly increasing".into());
+            }
+            previous = Some(row.ms);
+            while old.next_if(|prior| prior.ms < row.ms).is_some() {}
+            let Some(prior) = old.next_if(|prior| prior.ms == row.ms) else {
+                added += 1;
+                continue;
+            };
+            let mut same = true;
+            for (a, b) in prior.fields.iter().zip(&row.fields) {
+                if a != b && crate::value(a)? != crate::value(b)? {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                unchanged += 1;
+            }
+        }
+        if unchanged == 0 {
+            return Err("option: no bar matches the existing CSV; check the market or bar size".into());
+        }
+        // Every other old opening was either revised or absent from the answer.
+        Ok((added, self.overlap.len() as u64 - unchanged))
+    }
+}
+
 fn parse_row(line: &str) -> Result<Row, String> {
     let mut parts = line.split(',');
     let opening = parts.next().ok_or("missing opening")?;
@@ -109,6 +149,57 @@ mod tests {
 
     fn read(body: &str) -> Result<Source, String> {
         scan(format!("{HEADER}{body}").as_bytes(), 60_000, 0)
+    }
+
+    #[test]
+    fn compare_requires_one_whole_bar_not_just_its_opening() {
+        let source = read("0,1,3,1,2,4\n60000,1,3,1,2,4\n").unwrap();
+        for field in 0..5 {
+            let mut fresh = source.overlap.clone();
+            for row in &mut fresh {
+                row.fields[field].push_str(".0000000000000000000000000001");
+            }
+            let err = source.compare(&fresh).unwrap_err();
+            assert!(err.starts_with("option:") && err.contains("market") && err.contains("size"));
+        }
+    }
+
+    #[test]
+    fn compare_counts_sparse_fills_deletions_and_corrections() {
+        let source = read(concat!(
+            "0,1,2,1,1,0\n180000,1,2,1,1,0\n",
+            "240000,1,2,1,1,0\n60060000,1,2,1,1,0\n",
+        )).unwrap();
+        let mut fresh = read(concat!(
+            "120000,1,2,1,1,0\n240000,1,2,1,1,8\n",
+            "300000,1,2,1,1,0\n360000,1,2,1,1,0\n60060000,1.00,2,1,1,0E-2\n",
+        )).unwrap().overlap;
+        assert_eq!(source.compare(&fresh).unwrap(), (3, 2));
+        fresh[1].fields[4] = "0".into();
+        fresh.pop();
+        assert_eq!(source.compare(&fresh[1..]).unwrap(), (2, 2));
+    }
+
+    #[test]
+    fn compare_rejects_empty_disjoint_unordered_and_outside_answers() {
+        let source = read("60000,1,2,1,1,0\n180000,1,2,1,1,0\n").unwrap();
+        for times in [&[][..], &[120000], &[60000, 60000], &[180000, 60000],
+                      &[0, 60000], &[60000, 240000]] {
+            let fresh: Vec<_> = times.iter().map(|&ms| Row {
+                ms, ..source.overlap[0].clone()
+            }).collect();
+            assert!(source.compare(&fresh).is_err(), "{times:?}");
+        }
+    }
+
+    #[test]
+    fn compare_preserves_spelling_and_all_significant_digits() {
+        let source = read("0,1.00,2,1,1,0E-2\n60000,1,2,1,1,9007199254740992\n").unwrap();
+        let fresh = read("0,1,2.00,10e-1,1.0,0\n60000,1,2,1,1,9007199254740993\n").unwrap().overlap;
+        assert_eq!(source.compare(&fresh).unwrap(), (0, 1));
+        assert_eq!(source.compare(&source.overlap).unwrap(), (0, 0));
+        assert_eq!(source.overlap[0].fields[0], "1.00");
+        assert_eq!(fresh[0].fields[1], "2.00");
     }
 
     #[test]

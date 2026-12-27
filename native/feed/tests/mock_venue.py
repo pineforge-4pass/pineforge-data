@@ -2753,7 +2753,7 @@ class FeedMockTests(unittest.TestCase):
                 retained = journal_lines(self.directory / "state")
                 self.assertEqual(retained, expected[count - len(retained) :])
 
-    # The manners of real venues, played by our own. OKX's words are those of 27 December 2026.
+    # The manners of real venues, played by our own. OKX's words are its own.
     NEWS = {
         "okx": {
             "event": "notice",

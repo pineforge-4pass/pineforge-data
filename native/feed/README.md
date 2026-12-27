@@ -58,6 +58,41 @@ public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 
+**If you run a strategy live at OKX with `pineforge-feed`: it gets no prices any
+more, and nothing stops.** OKX is retiring port 8443 and says so on every new
+connection; the feed takes that for the end of the connection, connects anew
+every five seconds, and no bar and no trade comes. The log repeats
+`source_retiring_reconnect`. Start the feed anew with
+`--ws-url wss://ws.okx.com:443`, with a new folder behind `--state-dir` and
+without `--resume`, for the old folder belongs to the old port and is refused
+(`resume source identity changed`): then bars and trades came at once in our
+test. A run that has waited in the meantime holds its position without a price,
+so look at your account first. Then begin by step 5 of
+[the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
+what the feed brings sends its orders now, the bars that were missed as well.
+
+**Don't let `pineforge-live` 2.0.0 or 2.0.2 send real orders from closed bars
+(`--mode bars`): every market order leaves one chart bar late,** on an hourly
+chart an hour, on a daily chart a day. Finer bars don't change that. Feed single
+trades (`--mode ticks`); a script with `request.security` or `varip` is refused
+there. Or let the strategy trade on the close, with
+`--override process_orders_on_close=true`, and test it with the same setting:
+then a market order leaves in time, but a stop, a limit or a target still waits
+for the end of its chart bar.
+
+**A script that has `request.security` or `varip` AND a stop, a limit or a target
+can't trade in time with 2.0.0 or 2.0.2 in either way: don't let it send real
+orders.**
+
+**Before you start a live run, give your inputs and settings to `pineforge-live`
+as options, such as `--input "Length=9" --override default_qty_type=fixed
+--override default_qty_value=1`.** It ignores `PINEFORGE_INPUTS`,
+`PINEFORGE_OVERRIDES` and the image's other settings for a backtest, mostly
+without a word, and then trades with the script's own values and sizes. Orders
+go to the address behind `--webhook-url`: leave that option out at first, and
+look at the size of the first order. How to do both stands in the first row of
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810).
+
 ```sh
 build-feed/pineforge-feed warmup --venue binance --market spot --symbol BTCUSDT \
   --start 2026-10-03T00:00:00Z --end 2026-10-03T03:20:00Z --output warmup.csv
@@ -68,6 +103,7 @@ build-feed/pineforge-feed run --venue binance --market spot --symbol BTCUSDT \
     --webhook-url https://receiver.example/actions
 # OKX swap ticks and USD-M aggregate prints both feed the runner's tick mode:
 build-feed/pineforge-feed run --venue okx --market swap --symbol BTC-USDT-SWAP \
+  --ws-url wss://ws.okx.com:443 \
   --mode ticks --state-dir okx-state --start 2026-10-03T03:20:00Z |
   pineforge-live run --strategy strategy.so --warmup okx-warmup.csv --mode ticks ...
 build-feed/pineforge-feed run --venue binance --market usdm --symbol BTCUSDT \

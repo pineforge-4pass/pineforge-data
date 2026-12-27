@@ -27,6 +27,7 @@ pub struct Store {
     identity: String,
     overwrite: bool,
     checkpoint: Option<Value>,
+    append_source: Option<(u64, String)>,
     len: u64,
     hash: Sha256,
     failed: bool,
@@ -543,6 +544,9 @@ impl Store {
             }
             hash
         };
+        let append_source = record.get("append_source")
+            .map(|v| serde_json::from_value(v.clone()).map_err(|_| "io: invalid append checkpoint"))
+            .transpose()?;
         let mut store = Self {
             output,
             part,
@@ -555,6 +559,7 @@ impl Store {
             identity: identity.to_owned(),
             overwrite,
             checkpoint: record.get_mut("checkpoint").map(Value::take),
+            append_source,
             len: len.max(HEADER.len() as u64),
             hash,
             failed: false,
@@ -616,6 +621,9 @@ impl Store {
         if let Some(value) = checkpoint {
             record["checkpoint"] = value.clone();
         }
+        if let Some(source) = &self.append_source {
+            record["append_source"] = json!(source);
+        }
         let next = save_journal(&self.journal, &record, false)?;
         #[cfg(not(windows))]
         {
@@ -654,6 +662,49 @@ impl Store {
         self.csv.write_all(bytes).map_err(io_error)?;
         self.hash.update(bytes);
         self.len += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Copy only unchanged history. The first overlap commit makes this copy
+    /// durable; an interruption before then restarts at the verified header.
+    #[cfg(any(feature = "python", test))]
+    pub(crate) fn stage_prefix(&mut self, source: &crate::append::Source) -> Result<(), String> {
+        if self.failed || self.published || !self.overwrite || self.checkpoint.is_some()
+            || self.append_source.is_some() || self.len != HEADER.len() as u64
+            || source.prefix_bytes < self.len
+        {
+            return Err("io: cannot stage the existing CSV here".into());
+        }
+        self.failed = true;
+        if !regular(&self.output)? || same_file(&self.part, &self.output)? {
+            return Err("io: existing CSV is missing or aliases the partial file".into());
+        }
+        let mut input = File::open(&self.output).map_err(io_error)?;
+        let len = input.metadata().map_err(io_error)?.len();
+        if source.prefix_bytes > len {
+            return Err("io: existing CSV was shortened".into());
+        }
+        let mut buffer = [0; 64 * 1024];
+        let mut hash = Sha256::new();
+        let mut offset = 0;
+        while offset < len {
+            let n = (len - offset).min(buffer.len() as u64) as usize;
+            input.read_exact(&mut buffer[..n]).map_err(io_error)?;
+            hash.update(&buffer[..n]);
+            if offset < source.prefix_bytes {
+                let begin = self.len.saturating_sub(offset) as usize;
+                let end = (source.prefix_bytes - offset).min(n as u64) as usize;
+                self.write_chunk(&buffer[begin..end])?;
+            }
+            offset += n as u64;
+        }
+        if input.metadata().map_err(io_error)?.len() != len
+            || format!("{:x}", hash.finalize()) != source.sha256
+        {
+            return Err("io: existing CSV changed while preparing the append".into());
+        }
+        self.append_source = Some((len, source.sha256.clone()));
+        self.failed = false;
         Ok(())
     }
 
@@ -731,6 +782,17 @@ impl Store {
         } else {
             self.csv.sync_all().map_err(io_error)?;
             check(&self.part)?;
+            if let Some((len, expected)) = &self.append_source {
+                if self.checkpoint.is_none() || !regular(&self.output)? || same_file(&self.part, &self.output)? {
+                    return Err("io: incomplete append or missing original CSV".into());
+                }
+                let mut input = File::open(&self.output).map_err(io_error)?;
+                if input.metadata().map_err(io_error)?.len() != *len {
+                    return Err("io: original CSV length changed before append".into());
+                }
+                verify(&mut input, *len, expected, "io: original CSV changed before append")
+                    .map_err(|_| "io: cannot verify the original CSV before append".to_string())?;
+            }
             let checkpoint = self.checkpoint.take();
             self.commit(checkpoint.as_ref(), true)?;
             #[cfg(windows)]
@@ -866,6 +928,86 @@ mod tests {
         assert_eq!(fs::read(stage).unwrap(), b"mine");
         assert!(!note.exists());
         assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn stage_prefix_restarts_from_the_header_and_keeps_exact_bytes() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("prices.csv");
+        let part = dir.path().join("prices.csv.fetching");
+        let mut prefix = super::HEADER.to_vec();
+        for i in 0..3500 {
+            writeln!(prefix, "{},7.00,10,6,8.1,3e-2", i * 60_000).unwrap();
+        }
+        let mut old = prefix.clone();
+        old.extend_from_slice(b"300000000,7.00,10,6,8.1,3e-2\n");
+        fs::write(&path, &old).unwrap();
+        let source = crate::append::scan(old.as_slice(), 60_000, 0).unwrap();
+        assert_eq!(source.prefix_bytes, prefix.len() as u64);
+        let mut store = Store::open(&path, "daily", true).unwrap();
+        store.stage_prefix(&source).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), prefix);
+        assert!(store.stage_prefix(&source).is_err());
+        drop(store);
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let mut resumed = Store::open(&path, "daily", true).unwrap();
+        assert_eq!(fs::read(&part).unwrap(), super::HEADER);
+        resumed.stage_prefix(&source).unwrap();
+        resumed.append(&[row(300000000), row(300060000)], &json!({"bars":3502})).unwrap();
+        drop(resumed);
+        let resumed = Store::open(&path, "daily", true).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let mut expected = old;
+        expected.extend_from_slice(b"300060000,7.00,10,6,8.1,3e-2\n");
+        assert_eq!(resumed.finish().unwrap(), format!("{:x}", Sha256::digest(&expected)));
+        assert_eq!(fs::read(path).unwrap(), expected);
+    }
+
+    #[test]
+    fn stage_prefix_rejects_changes_to_either_side_of_the_overlap() {
+        for change in ["prefix", "tail", "growth"] {
+            source_change(change);
+        }
+    }
+
+    #[test]
+    fn stage_prefix_rechecks_source_on_publication() {
+        source_change("before_publish");
+    }
+
+    #[test]
+    fn stage_prefix_rechecks_source_after_restart() {
+        source_change("after_restart");
+    }
+
+    fn source_change(change: &str) {
+            let dir = tempdir().unwrap();
+            let path = dir.path().join("prices.csv");
+            let mut old = super::HEADER.to_vec();
+            old.extend_from_slice(b"0,7.00,10,6,8.1,3e-2\n120000000,7.00,10,6,8.1,3e-2\n");
+            fs::write(&path, &old).unwrap();
+            let source = crate::append::scan(old.as_slice(), 60_000, 0).unwrap();
+            let mut store = Store::open(&path, "daily", true).unwrap();
+            if matches!(change, "before_publish" | "after_restart") {
+                store.stage_prefix(&source).unwrap();
+                store.append(&[row(120000000)], &json!({"bars":2})).unwrap();
+                if change == "after_restart" {
+                    drop(store);
+                    store = Store::open(&path, "daily", true).unwrap();
+                }
+            }
+            let mut changed = old.clone();
+            match change {
+                "prefix" => changed[super::HEADER.len() + 2] = b'8',
+                "growth" => changed.extend_from_slice(b"120060000,8,10,6,8,5\n"),
+                _ => *changed.iter_mut().rev().nth(4).unwrap() = b'4',
+            }
+            fs::write(&path, &changed).unwrap();
+            if !matches!(change, "before_publish" | "after_restart") {
+                assert!(store.stage_prefix(&source).is_err(), "{change}");
+            }
+            assert!(store.finish().is_err(), "{change}");
+            assert_eq!(fs::read(&path).unwrap(), changed);
     }
 
     #[test]

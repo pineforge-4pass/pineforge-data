@@ -50,6 +50,9 @@ class House:
     def size_label(self, size: str) -> str:
         return str(getattr(self.source, "SIZE_LABELS", {}).get(size, size))
 
+    def spot_only(self, size: str) -> bool:
+        return size in getattr(self.source, "SPOT_ONLY", ())
+
     def explain(self, code: str, words: str, market: str) -> str:
         if hasattr(self.source, "explain"):
             return str(self.source.explain(code, words, market))

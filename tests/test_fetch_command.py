@@ -91,9 +91,81 @@ def test_size_list_marks_the_spot_interval_without_changing_requests(
     monkeypatch.setattr(command, "house", fetch.house)
     assert run("BINANCE:CLOUDUSD.P 1M 2021-01-01") == 2
     assert core.asked == []
-    assert "Binance has no bars of 1M. It has 1s (spot only), 1m, " in capsys.readouterr().err
+    assert "pineforge-fetch has no bars of 1M at Binance. It has 1s (spot only), 1m, " in (
+        capsys.readouterr().err
+    )
     assert run("BINANCE:CLOUDUSD 1s 2021-01-01") == 0
     assert core.asked[0]["size"] == "1s"
+
+
+@pytest.mark.parametrize(("symbol", "wanted", "load", "script", "pine"), [
+    ("BINANCE:INKUSD.P", "1w", "1d", "1W", "1W"),
+    ("BINANCE:INKUSD", "7m", "1m", "7", "7"),
+    ("BINANCE:INKUSD", "10s", "1s", "10S", "10S"),
+    ("OKX:INKUSD.P", "8h", "4h", "8h", "480"),
+    ("OKX:INKUSD.P", "15S", "1s", "15S", "15S"),
+    ("COINBASE:INKUSD", "4h", "1h", "4h", "240"),
+    ("COINBASE:INKUSD", "90", "15m", "90", "90"),
+    ("BYBIT:INKUSD.P", "45m", "15m", "45", "45"),
+    ("BYBIT:INKUSD", "3D", "1d", "3D", "3D"),
+])
+def test_unsupported_size_suggests_a_load_and_a_valid_backtest(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    symbol: str, wanted: str, load: str, script: str, pine: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    venue, market = symbol.split(":")
+    source = fetch.house(venue)
+    facts = source.describe()
+    choices = ", ".join(source.size_label(size) for size in facts["sizes"])
+    assert run(f"{symbol} {wanted} 2021-01-01") == 2
+    assert core.asked == []
+    said = capsys.readouterr().err
+    assert said == (
+        f"error: pineforge-fetch has no bars of {wanted} at {facts['title']}. It has {choices}. "
+        f"Load {load} and let the backtest make them: --timeframe {load} "
+        f"--script-timeframe {script}.\n"
+    )
+    args = backtest.build_parser().parse_args([
+        "--pine", "ink.pine", "--venue", venue, "--symbol", market, "--start", "0", "--end", "1",
+        *said.split("make them: ")[1].rstrip(".\n").split(),
+    ])
+    assert (args.timeframe, args.script_timeframe) == (load, pine)
+    assert run(f"{symbol} {args.timeframe} 2021-01-01") == 0
+    assert core.asked[0]["size"] == load
+
+
+@pytest.mark.parametrize(("symbol", "wanted"), [
+    ("BINANCE:INKUSD.P", "1s"), ("BINANCE:inkusd.p", "10s"), ("BYBIT:INKUSD", "10s"),
+    ("COINBASE:INKUSD", "90s"), ("OKX:INKUSD", "0m"), ("BINANCE:INKUSD", "1M"),
+    ("COINBASE:INKUSD", "2x"), ("BYBIT:INKUSD", "1.5h"),
+])
+def test_no_backtest_suggestion_without_a_supported_divisor(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    symbol: str, wanted: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    source = fetch.house(symbol.split(":")[0])
+    facts = source.describe()
+    choices = ", ".join(source.size_label(size) for size in facts["sizes"])
+    assert run(f"{symbol} {wanted} 2021-01-01 --json") == 2
+    assert core.asked == []
+    said = capsys.readouterr()
+    assert not said.out
+    assert said.err == (
+        f"error: pineforge-fetch has no bars of {wanted} at {facts['title']}. It has {choices}.\n"
+    )
+
+
+@pytest.mark.parametrize("size", ["8h", "480", "00000000000000000480"])
+def test_eight_hours_are_a_direct_download_at_binance(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    size: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    assert run(f"BINANCE:INKUSD.P {size} 2021-01-01") == 0
+    assert core.asked[0]["size"] == "8h"
+    assert not capsys.readouterr().err
 
 
 @pytest.mark.parametrize("symbol", ["MISTUSDT.P", "MISTUSDT", "mistusdt.p"])
@@ -339,8 +411,10 @@ def test_days_inside_a_week_begin_with_the_next_whole_bar(
 
 @pytest.mark.parametrize(("line", "words"), [
     ("BTCUSDT 1m 2021-01-01", "expected a market such as BINANCE:BTCUSDT.P"),
-    ("BINANCE:BTCUSDT 7m 2021-01-01", "Binance has no bars of 7m. It has 1m, 4h, 1d, 1w"),
-    ("BINANCE:BTCUSDT 1M 2021-01-01", "Binance has no bars of 1M. It has 1m, 4h, 1d, 1w"),
+    ("BINANCE:BTCUSDT 7m 2021-01-01",
+     "pineforge-fetch has no bars of 7m at Binance. It has 1m, 4h, 1d, 1w"),
+    ("BINANCE:BTCUSDT 1M 2021-01-01",
+     "pineforge-fetch has no bars of 1M at Binance. It has 1m, 4h, 1d, 1w"),
     ("BINANCE:BTCUSDT 1m 2021-01-03 2021-01-01",
      "the second day has to come after the first: the file ends before it."),
     ("BINANCE:BTCUSDT 1w 2021-01-01 2021-01-02", "no whole bar of 1w lies between these days"),
@@ -1035,7 +1109,7 @@ def test_exchange_keeps_its_own_sizes_and_market_errors(
     assert run(f"{venue}:{symbol} 7m 2021-01-01") == 2
     assert core.asked == []
     assert capsys.readouterr().err.startswith(
-        f"error: {title} has no bars of 7m. It has {first_size}, "
+        f"error: pineforge-fetch has no bars of 7m at {title}. It has {first_size}, "
     )
     message = f"unknown market '{symbol}'. Similar names: FOGUSDT.P"
     core.error = CoreError("market", message, 2)

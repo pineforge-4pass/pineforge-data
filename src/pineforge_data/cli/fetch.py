@@ -124,19 +124,35 @@ def _named(text: str) -> tuple[str, str]:
     return name.upper(), market
 
 
-def _size(text: str, sizes: Mapping[str, int], venue: str, source: House) -> str:
+def _size(text: str, sizes: Mapping[str, int], venue: str, source: House, market: str) -> str:
     """The exchange's own name of a size, also for what a chart calls it: 5, 240, D."""
 
-    if text in sizes:
+    perpetual = market.upper().endswith(".P")
+    if text in sizes and not (perpetual and source.spot_only(text)):
         return text
+    choices = ", ".join(source.size_label(size) for size in sizes)
+    message = f"pineforge-fetch has no bars of {text} at {venue}. It has {choices}"
     # A capital M alone is a month on a chart, and a month has no fixed length.
     if text and (match := re.fullmatch(r"(\d*)([smhdwSHDW]?)", text)):
-        length = int(match[1] or 1) * _UNITS[match[2].lower() or "m"]
-        for name, step in sizes.items():
+        try:
+            count = int(match[1] or 1)
+        except ValueError:  # More digits than Python can convert.
+            raise Refused(message) from None
+        unit = match[2].lower() or "m"
+        length = count * _UNITS[unit]
+        for name, step in sorted(sizes.items(), key=lambda item: item[1], reverse=True):
+            if perpetual and source.spot_only(name):
+                continue
             if step == length:
                 return name
-    choices = ", ".join(source.size_label(size) for size in sizes)
-    raise Refused(f"{venue} has no bars of {text}. It has {choices}")
+            if 0 < length < 2**63 and length % step == 0:
+                suffix = {"m": "", "h": "h"}.get(unit, unit.upper())
+                message += (
+                    f". Load {name} and let the backtest make them: --timeframe {name} "
+                    f"--script-timeframe {count}{suffix}"
+                )
+                break
+    raise Refused(message)
 
 
 def _whole_bars(
@@ -467,7 +483,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     source = house(venue)
     facts = source.describe()
     title = facts.get("title", venue)
-    size = _size(args.size, facts["sizes"], title, source)
+    size = _size(args.size, facts["sizes"], title, source, market)
     start, end = _whole_bars(args.start, args.end, facts, size)
     if args.output is None:
         days = "-".join(

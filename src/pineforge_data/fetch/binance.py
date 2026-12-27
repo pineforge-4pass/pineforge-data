@@ -16,7 +16,8 @@ from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_aft
 
 NAME = "BINANCE"
 TITLE = "Binance"
-SIZE_LABELS = {"1s": "1s (spot only)"}
+SPOT_ONLY = {"1s"}
+SIZE_LABELS = {size: f"{size} (spot only)" for size in SPOT_ONLY}
 _GUIDE = "https://github.com/pineforge-4pass/pineforge-data/blob/main/docs/fetch.md#binance"
 TERMS = "https://www.binance.com/en/terms"
 QUIET = False
@@ -183,7 +184,7 @@ def sizes_for(market: Market) -> list[str]:
         or market.ticker != (market.symbol if spot else market.symbol + ".P")
     ):
         raise FetchError("market", "Expected a Binance spot pair or USD-M perpetual.")
-    return [s for s in SIZES if spot or s != "1s"]
+    return [s for s in SIZES if spot or s not in SPOT_ONLY]
 
 
 def _step(market: Market, size: str, start_ms: int, stop_ms: int) -> int:

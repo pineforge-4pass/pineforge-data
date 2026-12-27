@@ -184,6 +184,23 @@ class AbiNineTradeRow(ctypes.Structure):
     _fields_ = [*_PfTrade._fields_, ("entry_commission", ctypes.c_double)]
 
 
+def test_a_library_that_takes_no_price_step_is_not_left_to_count_in_cents() -> None:
+    def run(library: FakeBacktestLibrary, step: float) -> None:
+        coin = Instrument("PEPE/USDT", price_step=step)
+        PineForgeBacktestRunner(cast(ctypes.CDLL, library)).run(
+            [Bar(coin, 1_000, 10, 12, 9, 11, 5, "fake")],
+            instrument=coin, options=BacktestOptions(input_timeframe="60"),
+        )
+
+    with pytest.raises(EngineBacktestError, match="can't be told a price step"):
+        run(FakeBacktestLibrary(), 1e-8)
+    run(FakeBacktestLibrary(), 0.01)
+    newer = FakeBacktestLibrary()
+    newer.strategy_set_syminfo_mintick = step = FakeFunction()  # type: ignore[attr-defined]
+    run(newer, 1e-8)
+    assert step.calls == [(123, 1e-8)]
+
+
 class TwoRowLibrary(FakeBacktestLibrary):
     """A closed trade and one still open, laid out and counted as their ABI number has it."""
 

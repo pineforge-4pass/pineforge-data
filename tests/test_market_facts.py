@@ -5,15 +5,25 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import warnings
 from collections.abc import Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 from urllib.error import HTTPError
 from urllib.request import Request
 
 import pytest
 
-from pineforge_data import AssetClass, Bar, CcxtProvider, Instrument, MarketNotFoundError
+from pineforge_data import (
+    AssetClass,
+    Bar,
+    BarRequest,
+    CcxtProvider,
+    Instrument,
+    MarketListing,
+    MarketNotFoundError,
+)
 from pineforge_data.backtest import BacktestOptions
 from pineforge_data.cli.backtest import main
 from pineforge_data.coverage import bar_coverage
@@ -115,6 +125,17 @@ def test_a_misspelt_pair_is_answered_with_its_neighbours() -> None:
         asyncio.run(house.resolve_market("pepe/usd"))
     with pytest.raises(MarketNotFoundError, match=r"unified market symbol 'XYZ'$"):
         asyncio.run(house.resolve_market("XYZ"))
+
+
+def test_a_misspelt_exchange_is_answered_with_its_neighbours(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ccxt = SimpleNamespace(exchanges=["binance", "binanceus", "okx"])
+    monkeypatch.setattr("pineforge_data.providers.ccxt.import_module", lambda _name: ccxt)
+    with pytest.raises(ValueError, match=r"exchange: binanse; near it: binance, binanceus$"):
+        CcxtProvider("binanse")
+    with pytest.raises(ValueError, match=r"unknown CCXT exchange: nowhere$"):
+        CcxtProvider("nowhere")
 
 
 # ---- What a person says ----
@@ -313,6 +334,33 @@ def test_hours_that_nobody_can_read_are_named_before_the_run(
     assert capsys.readouterr().err == ""
 
 
+@pytest.mark.parametrize(("market", "script", "words"), [
+    ({"currency": "EUR"}, "currency = currency.USD", "in USD and the prices are in EUR"),
+    ({"currency": "EUR"}, "default_qty_value=5,\n    currency=currency.TWD", "in TWD and the"),
+    ({"currency": "EUR"}, "currency=currency.EUR", None),
+    ({"currency": "EUR"}, "currency=currency.NONE", None),
+    ({"currency": "EUR"}, "overlay=true)  // currency=currency.USD", None),
+    ({"currency": "USDT"}, "currency=currency.USD", None),
+    ({}, "currency=currency.USD", None),
+    ({"currency": "EUR", "currency_rates": [
+        {"from": "EUR", "to": "USD", "times": [0], "rates": [1.1]},
+    ]}, "currency=currency.USD", None),
+])
+def test_a_script_in_another_currency_than_the_prices(
+    desk: Desk, capsys: pytest.CaptureFixture[str],
+    market: dict[str, object], script: str, words: str | None,
+) -> None:
+    (desk.path / "strategy.pine").write_text(f"//@version=6\nstrategy('x', {script})\n")
+    (desk.path / "market.json").write_text(json.dumps({"mintick": 0.5, **market}))
+    assert desk.run(["12.5"], "--syminfo", "market.json") == 0
+    said = capsys.readouterr().err
+    if words is None:
+        assert said == ""
+    else:
+        assert said.startswith("warning: the script counts in ") and words in said
+        assert "the run counts one for one" in said and "currency_rates" in said
+
+
 def test_the_report_never_replaces_the_market_file(desk: Desk) -> None:
     (desk.path / "market.json").write_text('{"mintick": 1}')
     code = desk.run(
@@ -360,6 +408,53 @@ def test_what_the_run_says_stands_on_the_screen(
         'warning: {"bars": 7} (something_new)',
         "warning: {} (bare)",
     ]
+
+
+def test_hours_that_the_source_itself_names_go_to_the_run(
+    desk: Desk, capsys: pytest.CaptureFixture[str],
+) -> None:
+    share = Instrument(
+        "X", timezone="America/New_York", session="0930-1600:23456", price_step=0.01
+    )
+
+    class Source:
+        name = "house"
+
+        async def resolve_market(self, _symbol: str) -> MarketListing:
+            return MarketListing(share)
+
+        async def fetch_bars(self, request: BarRequest) -> list[Bar]:
+            hours = [*range(14, 21), *range(38, 45), *range(110, 117)]
+            return [Bar(request.instrument, h * HOUR, 5, 5, 5, 5, 1, "house") for h in hours]
+
+        async def close(self) -> None:
+            pass
+
+    desk.monkeypatch.setattr(
+        "pineforge_data.cli.backtest.create_provider", lambda *_, **__: Source()
+    )
+    assert desk.run(["5"] * 117) == 0
+    assert "in the middle" not in capsys.readouterr().err  # it is a weekend
+    assert desk.told == {
+        "ticker": "X", "timezone": "America/New_York", "session": "0930-1600:23456",
+        "mintick": 0.01,
+    }
+    assert desk.run(["5"] * 117, "--session", "0400-2000:23456") == 0
+    assert desk.told["session"] == "0400-2000:23456"
+    assert desk.told["timezone"] == "America/New_York"
+
+
+def test_a_warning_from_below_is_one_line_on_the_screen(
+    desk: Desk, capsys: pytest.CaptureFixture[str],
+) -> None:
+    class Warning_(Runtime):
+        def run(self, _pine: str, bars: list[Bar], **kwargs: object) -> dict[str, object]:
+            warnings.warn("the server is an older one", stacklevel=2)
+            return super().run(_pine, bars, **kwargs)
+
+    (desk.path / "market.json").write_text('{"mintick": 0.5}')
+    assert desk.run(["12.5"], "--syminfo", "market.json", runtime=Warning_()) == 0
+    assert capsys.readouterr().err == "warning: the server is an older one\n"
 
 
 def test_a_weekend_is_no_hole_as_long_as_nobody_has_said_round_the_clock(
@@ -426,8 +521,14 @@ def test_a_server_gets_the_facts_and_an_older_one_is_not_left_to_count_in_cents(
     with pytest.raises(BacktestServerError, match="too old to take the price step"):
         run(coin)
     # Where the step is a cent, or nobody has said anything, an older server is as right as ever.
-    run(Instrument("BTC/USDT", asset_class=AssetClass.CRYPTO, quote="USDT", price_step=0.01))
-    run(Instrument("X"), {"timezone": None, "session": None})
+    cent = Instrument(
+        "BTC/USDT", asset_class=AssetClass.CRYPTO, quote="USDT", price_step=0.01, size_step=0.001
+    )
+    with pytest.warns(UserWarning, match=r"goes without type, currency, mincontract$"):
+        run(cent)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        run(Instrument("X"), {"timezone": None, "session": None})
     with pytest.raises(BacktestServerError, match="too old"):
         run(Instrument("X"), {"mintick": 0.01})
     assert ["syminfo" in body for body in sent] == [True, True, False, True, False, True]

@@ -1,0 +1,105 @@
+"""A run started by the clock at the end of a bar gets that bar, and gets it whole."""
+
+import asyncio
+from collections.abc import Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pineforge_data import CcxtProvider
+from pineforge_data.cli import backtest
+
+SECOND = 1_000
+HOUR = 3_600 * SECOND
+ENDED = int(datetime.fromisoformat("2026-12-28T00:00+00:00").timestamp()) * SECOND
+FINAL, EARLY = [10.0, 12.0, 9.0, 11.0, 5.0], [10.0, 10.5, 9.0, 10.5, 1.0]
+
+
+class Exchange:
+    """Adds trades to a bar until eleven seconds behind its end."""
+
+    id = "made"
+    has: Mapping[str, object] = {"fetchOHLCV": True}
+
+    def __init__(self, now: int, step: int) -> None:
+        self.now, self.step = now, step
+
+    def milliseconds(self) -> int:
+        return self.now
+
+    def parse_timeframe(self, _timeframe: str) -> float:
+        return self.step / SECOND
+
+    async def load_markets(self, *_args: object) -> Mapping[str, Mapping[str, object]]:
+        market = {"id": "BTCUSDT", "symbol": "BTC/USDT", "base": "BTC", "quote": "USDT"}
+        return {"BTC/USDT": {**market, "type": "spot", "precision": {"price": 0.01}}}
+
+    async def fetch_ohlcv(
+        self, _symbol: str, _timeframe: str, since: int, limit: int, _params: Mapping[str, object]
+    ) -> Sequence[Sequence[object]]:
+        first = ENDED - 50 * self.step
+        times = [time for time in range(first, self.now + 1, self.step) if time >= since]
+        final = self.now - self.step - 11 * SECOND
+        return [[time, *(FINAL if time <= final else EARLY)] for time in times[:limit]]
+
+
+@pytest.fixture
+def started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Any:
+    pine = tmp_path / "strategy.pine"
+    pine.write_text('//@version=6\nstrategy("X")\n', encoding="utf-8")
+    received: list[Any] = []
+
+    def capture(_runtime: object, _pine: str, bars: list[Any], **_more: object) -> dict[str, Any]:
+        received.extend(bars)
+        return {"runtime": {}, "backtest": {}}
+
+    def start(timeframe: str, step: int, seconds: int, end: int) -> tuple[list[Any], float, str]:
+        exchange = Exchange(ENDED + seconds * SECOND, step)
+        slept: list[float] = []
+
+        async def sleep(wait: float) -> None:
+            slept.append(wait)
+            exchange.now += round(wait * SECOND)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep)
+        monkeypatch.setattr(
+            backtest, "create_provider", lambda *_, **__: CcxtProvider("made", exchange=exchange)
+        )
+        monkeypatch.setattr(backtest.DockerBacktestRuntime, "run", capture)
+        monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
+        received.clear()
+        words = f"--provider ccxt --venue made --symbol BTC/USDT --timeframe {timeframe}"
+        times = ["--start", str(ENDED - 10 * step), "--end", str(end)]
+        assert backtest.main([*words.split(), *times, "--pine", str(pine)]) == 0
+        return list(received), sum(slept), capsys.readouterr().err
+
+    return start
+
+
+@pytest.mark.parametrize(("timeframe", "step"), [("4h", 4 * HOUR), ("1d", 24 * HOUR)])
+@pytest.mark.parametrize("seconds", [0, 5, 29, 30])
+@pytest.mark.parametrize("ahead", [False, True])
+def test_the_bar_that_has_just_ended_is_there_and_whole(
+    started: Any, timeframe: str, step: int, seconds: int, ahead: bool
+) -> None:
+    end = ENDED + (100 * step if ahead else seconds * SECOND)
+    bars, slept, said = started(timeframe, step, seconds, end)
+
+    assert [bar.timestamp_ms for bar in bars] == [ENDED - n * step for n in range(10, 0, -1)]
+    assert {(bar.close, bar.volume) for bar in bars} == {(11.0, 5.0)}
+    waiting = 30 - seconds
+    assert slept == waiting
+    line = f"Waiting {waiting} second{'s' * (waiting > 1)}: the exchange can still add trades to"
+    assert said.count("Waiting") == said.count(line) == (waiting > 0)
+    assert "just ended" not in said and "no bars came" not in said
+
+
+def test_an_end_further_back_waits_for_nothing(started: Any) -> None:
+    bars, slept, said = started("4h", 4 * HOUR, 5, ENDED - 4 * HOUR)
+
+    assert [bar.timestamp_ms for bar in bars] == [ENDED - n * 4 * HOUR for n in range(10, 1, -1)]
+    assert (slept, "Waiting" in said) == (0, False)

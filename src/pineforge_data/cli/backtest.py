@@ -13,6 +13,7 @@ import warnings
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
+from math import ceil
 from pathlib import Path
 from typing import cast
 
@@ -30,7 +31,7 @@ from ..market_facts import (
     step_warning,
 )
 from ..models import AssetClass, Instrument, MarketListing
-from ..providers import create_provider
+from ..providers import CcxtProvider, create_provider
 from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
@@ -265,6 +266,28 @@ def _said_facts(args: argparse.Namespace, market: Instrument) -> dict[str, JsonV
     return said
 
 
+async def _until_final(provider: object, request: BarRequest) -> int:
+    """Wait for a bar that has just ended, and return up to when the bars are final then.
+
+    Whoever starts a run at the end of a bar gets that bar, and gets it whole.
+    """
+
+    if not isinstance(provider, CcxtProvider):
+        return min(request.end_ms, int(time.time() * 1_000))
+    said = False
+    while waiting := provider.seconds_until_final(request):
+        if not said:
+            seconds = ceil(waiting)
+            print(
+                f"Waiting {seconds} second{'s' * (seconds > 1)}: the exchange can still add "
+                "trades to its newest bar.",
+                file=sys.stderr,
+            )
+            said = True
+        await asyncio.sleep(waiting)
+    return provider.final_until(request)
+
+
 async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     """Execute the provider-to-engine pipeline for parsed CLI arguments."""
 
@@ -305,6 +328,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             args.end,
             limit=request_limit,
         )
+        final_until_ms = await _until_final(provider, request)
         fetched_bars = list(await provider.fetch_bars(request))
         provider_name = provider.name
     finally:
@@ -322,7 +346,7 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             requested_bars,
             timeframe_ms=timeframe_ms,
             start_ms=args.start,
-            end_ms=min(args.end, int(time.time() * 1_000)),
+            end_ms=final_until_ms,
             cut_by_limit=len(fetched_bars) == request_limit,
             # Only a market of coins, or hours that somebody has named so, know no weekend.
             closes=facts.get("session", "24x7" if coins else None) != "24x7",

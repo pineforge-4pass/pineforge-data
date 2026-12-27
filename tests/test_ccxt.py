@@ -404,13 +404,44 @@ def test_a_bar_counts_from_half_a_minute_behind_its_end(
     """The third minute is over, but the exchange can still add trades to it."""
 
     exchange = StillTrading(START + 3 * MINUTE + seconds * 1_000)
+    provider = CcxtProvider("fake", exchange=exchange)
     instrument = Instrument("BTC/USDT", venue="fake")
     request = BarRequest(instrument, "1m", START, START + asked_until * MINUTE)
 
-    got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        got = asyncio.run(provider.fetch_bars(request))
 
     assert [bar.timestamp_ms for bar in got] == [START + bar * MINUTE for bar in range(bars)]
     assert {bar.volume for bar in got} == {5.0}
+    waiting = max(0, 30 - seconds)
+    assert provider.seconds_until_final(request) == waiting
+    assert [str(warning.message) for warning in said] == [
+        "ccxt:fake BTC/USDT 1m: the bar that has just ended isn't among these bars, because the "
+        f"exchange can still add trades to it. Ask again in {waiting} seconds."
+    ] * (waiting > 0)
+
+
+@pytest.mark.parametrize(("timeframe", "minutes", "ends"), [
+    ("4h", 240, "2026-12-28T04:00"),
+    ("1d", 1_440, "2026-12-28T00:00"),
+    ("1w", 10_080, "2026-12-28T00:00"),  # a Monday
+    ("1M", 43_200, "2027-01-01T00:00"),
+])
+def test_the_newest_end_of_longer_bars(timeframe: str, minutes: int, ends: str) -> None:
+    ended = int(datetime.fromisoformat(f"{ends}+00:00").timestamp()) * 1_000
+    exchange = StillTrading(0)
+    exchange.parse_timeframe = lambda _: 60.0 * minutes
+    provider = CcxtProvider("fake", exchange=exchange)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    for behind, waiting in ((-1, 0), (0, 30), (29, 1), (30, 0), (3_600, 0)):
+        exchange.now = ended + behind * 1_000
+        for end in (exchange.now, ended + 90 * 86_400_000):
+            request = BarRequest(instrument, timeframe, ended - 90 * 86_400_000, end)
+            assert provider.seconds_until_final(request) == waiting, (behind, end)
+        if behind >= 0:  # a request that begins within this bar doesn't have it
+            request = BarRequest(instrument, timeframe, ended - 60_000, ended + 86_400_000)
+            assert provider.seconds_until_final(request) == 0
 
 
 def test_an_end_that_lies_further_back_is_kept() -> None:

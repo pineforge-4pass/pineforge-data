@@ -15,7 +15,7 @@ _DAY_MS = 24 * _HOUR_MS
 
 
 class IncompleteBarsWarning(UserWarning):
-    """A long stretch at the beginning or the end of a request came back without bars."""
+    """A long stretch at an end of a request has no bars, or its newest bar isn't final yet."""
 
 
 @dataclass(frozen=True, slots=True)

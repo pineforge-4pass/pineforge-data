@@ -107,8 +107,11 @@ Historical behavior:
 - deduplicates repeated candle timestamps;
 - sorts bars in ascending order;
 - includes only timestamps in `[start_ms, end_ms)`;
-- excludes a candle that isn't finished: it counts from half a minute after its
-  end, because the exchange can still add trades to it in the first seconds.
+- excludes a candle that isn't final: it counts from half a minute after its
+  end, because the exchange can still add trades to it in the first seconds. If
+  the newest one has only just ended, `IncompleteBarsWarning` says so and how
+  many seconds to wait. `seconds_until_final(request)` tells it beforehand, and
+  `pineforge-backtest` waits these seconds by itself.
 
 Exchange gaps remain gaps. PineForge Data does not synthesize missing candles.
 

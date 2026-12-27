@@ -8,11 +8,12 @@ import re
 import warnings
 from collections import deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
 from decimal import Decimal
 from difflib import get_close_matches
 from functools import partial
 from importlib import import_module
-from math import isfinite
+from math import ceil, isfinite
 from typing import NamedTuple, Protocol, TypeVar, cast
 
 from ..coverage import IncompleteBarsWarning, bar_coverage
@@ -204,6 +205,16 @@ _WAITS_S = (1, 2, 5, 10, 20, 30, 60)
 _LONGEST_WAIT_S = 600  # 2026-12-27: Bitfinex asks for 300.
 _TOO_OFTEN = re.compile("rate.?limit|too many requests", re.I)
 _REFUSED_FOR_GOOD = re.compile(r"\S+ [A-Z]+ \S+ 4\d\d\b")  # As CCXT writes an HTTP status.
+
+
+def _newest_end(timeframe: str, timeframe_ms: int, at_ms: int) -> int:
+    """The end of the newest bar that was over at this moment. Weeks begin on Mondays."""
+
+    if timeframe.endswith("M"):
+        month = datetime.fromtimestamp(at_ms / 1_000, UTC).date().replace(day=1)
+        return int(datetime(month.year, month.month, 1, tzinfo=UTC).timestamp()) * 1_000
+    monday_ms = 4 * _DAY_MS if timeframe.endswith("w") else 0
+    return at_ms - (at_ms - monday_ms) % timeframe_ms
 
 
 def _asked_too_often(error: Exception) -> bool:
@@ -444,18 +455,41 @@ class CcxtProvider:
             return False  # This exchange takes no end.
         return any(since_ms <= bar.timestamp_ms < first_ms for bar in answer)
 
-    async def fetch_bars(self, request: BarRequest) -> Sequence[Bar]:
-        """Fetch paginated, deduplicated, confirmed OHLCV bars."""
-
-        self._validate_instrument_venue(request.instrument)
-        self._require_capability("fetchOHLCV")
-        timeframe_seconds = self._exchange.parse_timeframe(request.timeframe)
+    def _timeframe_ms(self, timeframe: str) -> int:
+        timeframe_seconds = self._exchange.parse_timeframe(timeframe)
         timeframe_ms = int(_number(timeframe_seconds, "timeframe seconds") * 1_000)
         if timeframe_ms <= 0:
             raise CcxtDataError("timeframe duration must be positive")
+        return timeframe_ms
 
-        # An exchange can still add trades to a bar in the first seconds behind its end.
-        observed_at_ms = min(request.end_ms, self._exchange.milliseconds() - _SETTLE_MS)
+    def final_until(self, request: BarRequest) -> int:
+        """Up to when bars are final: the request's end, or half a minute back from now.
+
+        An exchange can still add trades to a bar in the first seconds behind its end.
+        """
+        return min(request.end_ms, self._exchange.milliseconds() - _SETTLE_MS)
+
+    def seconds_until_final(self, request: BarRequest) -> float:
+        """How long the request's newest bar isn't final yet, although it has ended; else 0."""
+        timeframe_ms = self._timeframe_ms(request.timeframe)
+        now_ms = self._exchange.milliseconds()
+        ended_ms = _newest_end(request.timeframe, timeframe_ms, min(request.end_ms, now_ms))
+        if ended_ms - timeframe_ms < request.start_ms:
+            return 0.0  # That bar begins before the request does.
+        return max(0, ended_ms + _SETTLE_MS - now_ms) / 1_000
+
+    async def fetch_bars(self, request: BarRequest) -> Sequence[Bar]:
+        """Fetch paginated, deduplicated, confirmed OHLCV bars.
+
+        A bar that ended less than half a minute ago isn't among them, and a warning says so.
+        ``seconds_until_final()`` tells how long to wait for it.
+        """
+
+        self._validate_instrument_venue(request.instrument)
+        self._require_capability("fetchOHLCV")
+        timeframe_ms = self._timeframe_ms(request.timeframe)
+        waiting_s = self.seconds_until_final(request)
+        observed_at_ms = self.final_until(request)
         cursor = request.start_ms
         window = _WINDOWS.get(self.exchange_id, _Window())
         if window.by_date and request.timeframe not in ("1m", "5m", "15m", "30m", "1h"):
@@ -541,6 +575,15 @@ class CcxtProvider:
             end_ms=observed_at_ms,
             cut_by_limit=len(bars) == request.limit,
         )
+        if waiting_s:
+            warnings.warn(
+                IncompleteBarsWarning(
+                    f"{self.name} {request.instrument.symbol} {request.timeframe}: the bar that has "
+                    "just ended isn't among these bars, because the exchange can still add trades "
+                    f"to it. Ask again in {ceil(waiting_s)} seconds."
+                ),
+                stacklevel=2,
+            )
         if coverage.warning:
             warnings.warn(
                 IncompleteBarsWarning(

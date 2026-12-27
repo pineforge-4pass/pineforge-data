@@ -29,6 +29,7 @@ SIZES = {
     "1d": 86_400_000,
 }
 _PRODUCTS = f"https://{HOSTS[0]}/products"
+_DAY = SIZES["1d"]
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _TRADE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                          r"(?:\.[0-9]{1,9})?(?:Z|\+00:00)")
@@ -144,8 +145,8 @@ def _first_trade(symbol: str) -> Question:
     return {"url": f"{_PRODUCTS}/{symbol}/trades?limit=1&after=2", "tag": "first-trade"}
 
 
-def first_trade_ms(body: bytes) -> int | None:
-    """Only a single, dated trade number one can rule out earlier candles."""
+def first_trade_ms(body: bytes, symbol: str | None = None) -> int | None:
+    """Return the timestamp of a single, dated trade number one."""
     try:
         rows = _json(body)
     except FetchError:
@@ -155,6 +156,7 @@ def first_trade_ms(body: bytes) -> int | None:
     trade = rows[0]
     number, stamp = trade.get("trade_id"), trade.get("time")
     if ("message" in trade or "error" in trade or type(number) is not int or number != 1
+            or (symbol is not None and trade.get("product_id", symbol) != symbol)
             or not isinstance(stamp, str) or not _TRADE_TIME.fullmatch(stamp)):
         return None
     try:
@@ -162,6 +164,30 @@ def first_trade_ms(body: bytes) -> int | None:
     except ValueError:
         return None
     return elapsed // timedelta(milliseconds=1) if elapsed.days >= 0 else None
+
+
+def _days(symbol: str, start: int, stop: int) -> Question:
+    return {"url": _url(symbol, _DAY, start, stop), "tag": "first-before",
+            "a": start, "b": stop}
+
+
+def _daily_openings(body: bytes, start: int, stop: int) -> set[int] | None:
+    try:
+        rows = _json(body)
+    except FetchError:
+        return None
+    if not isinstance(rows, list) or len(rows) > (stop - start) // _DAY:
+        return None
+    seen: set[int] = set()
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int
+                or any(type(x) not in (int, Decimal) for x in row[1:])):
+            return None
+        ms = row[0] * 1000
+        if not start <= ms < stop or ms % _DAY or ms in seen:
+            return None
+        seen.add(ms)
+    return seen
 
 
 def oldest(
@@ -174,11 +200,36 @@ def oldest(
     question = _first_trade(market.symbol)
     if not replies:
         return question
-    if len(replies) != 1 or replies[0][0] != question:
+    if replies[0][0] != question:
         raise FetchError("form", "First trade reply belongs to another request.")
-    trade = first_trade_ms(replies[0][2])
-    step = SIZES[size]
-    return None if trade is None else trade // step * step
+    trade = first_trade_ms(replies[0][2], market.symbol)
+    if trade is None or (exchange_ms is not None and trade > exchange_ms):
+        return None
+    # Coinbase can publish a filled series years before trade number one.
+    cursor = start // _DAY * _DAY
+    trade_day = trade // _DAY * _DAY
+    index = 1
+    while cursor < trade_day:
+        stop = min(cursor + 300 * _DAY, trade_day)
+        question = _days(market.symbol, cursor, stop)
+        if index == len(replies):
+            return question
+        actual, _, body = replies[index]
+        if actual != question:
+            raise FetchError("form", "Daily reply belongs to another request.")
+        index += 1
+        openings = _daily_openings(body, cursor, stop)
+        if openings is None:
+            return None
+        if openings:
+            first = max(start, min(openings))
+            if index != len(replies):
+                raise FetchError("form", "Unexpected reply after the first daily bar.")
+            return first if end is None or first < end else None
+        cursor = stop
+    if index != len(replies):
+        raise FetchError("form", "Unexpected reply after the first trade.")
+    return trade // SIZES[size] * SIZES[size]
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
@@ -248,16 +299,24 @@ def layout(question: dict[str, object]) -> dict[str, object]:
 def check_question(
     question: dict[str, object], status: int, headers: dict[str, str], body: bytes,
 ) -> None:
-    if question.get("tag") == "first-trade":
+    if question.get("tag") in ("first-trade", "first-before"):
         url = question.get("url")
         symbol = url.split("/")[-2] if isinstance(url, str) and "/" in url else ""
-        if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", symbol) or question != _first_trade(symbol):
+        if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", symbol):
+            raise FetchError("form", "Expected a Coinbase market.")
+        if question.get("tag") == "first-before":
+            start, stop = question.get("a"), question.get("b")
+            if (type(start) is not int or type(stop) is not int or not 0 <= start < stop
+                    or start % _DAY or stop % _DAY or stop - start > 300 * _DAY
+                    or question != _days(symbol, start, stop)):
+                raise FetchError("form", "Expected a Coinbase daily opening request.")
+        elif question != _first_trade(symbol):
             raise FetchError("form", "Expected a Coinbase first trade request.")
         try:
             check(status, headers, body)
         except FetchError as error:
             if error.code in ("market", "form") and status in (200, 404):
-                raise FetchError("missing", "Coinbase did not give a first trade.") from None
+                raise FetchError("missing", "Coinbase did not confirm an opening.") from None
             raise
         return
     products = question.get("tag") == "markets" and question.get("url") == _PRODUCTS

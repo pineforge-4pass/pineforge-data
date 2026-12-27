@@ -138,8 +138,8 @@ def test_inconclusive_opening_downloads_every_minute(monkeypatch, tmp_path, faul
     assert calls == expected_calls
 
 
-@pytest.mark.parametrize("venue,limit,start,stop,legacy", [
-    pytest.param(venue, limit, start, stop, legacy, id=f"{case}-{venue}")
+@pytest.mark.parametrize("venue,limit,start,stop,legacy,retry", [
+    pytest.param(venue, limit, start, stop, legacy, False, id=f"{case}-{venue}")
     for venue, limit in [("BYBIT", 1000), ("OKX", 300), ("COINBASE", 299)]
     for case, start, stop, legacy in [
         ("years-before", FEB - 4 * 365 * DAY, END, None),
@@ -149,8 +149,14 @@ def test_inconclusive_opening_downloads_every_minute(monkeypatch, tmp_path, faul
         ("old-listed", FEB + DAY + MINUTE, END, "listed"),
         ("old-null", FEB - DAY, END, "null"),
     ]
-] + [pytest.param("OKX", 300, FEB - DAY, END, "late", id="old-late-listing-OKX")])
-def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy):
+] + [
+    pytest.param("COINBASE", 299, FEB - 601 * DAY + 3 * MINUTE, FEB - DAY, None, False,
+                 id="two-full-day-pages-COINBASE"),
+    pytest.param("OKX", 300, FEB - DAY, END, "late", False, id="old-late-listing-OKX"),
+    pytest.param("OKX", 300, FEB - DAY, END, None, True, id="contradiction-OKX"),
+    pytest.param("BYBIT", 1000, FEB - DAY, END, None, True, id="contradiction-BYBIT"),
+])
+def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy, retry):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
 
@@ -163,6 +169,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     replies = local_market(monkeypatch, adapter.source, listed)
     trace = []
     opening = FIRST
+    contradict = False
     original = loopback.Origin.do_GET
     # Also serve minutes beyond the request. Walking backwards from the
     # reported listing exhausts the old 32 probes before reaching this span.
@@ -188,8 +195,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             if interval == "60":
                 stamps = (t for t in minutes if t >= opening)
             else:
-                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB]}[interval]
-            data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1])] for t in stamps if a <= t < b]
+                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB - DAY, FEB]}[interval]
+            data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1]) if interval == "60" else 7]
+                    for t in stamps if a <= t < b]
             within_budget = len(trace) <= 32 + len(pages)
             replies[handler.path] = (200, data[::-1]) if within_budget else (400, {})
         elif url.path == "/bars":
@@ -206,6 +214,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             stamps = {minute: minutes, month: [], day: [], hour: []}[interval]
             rows = [minutes[t] for t in stamps if t >= opening
                     and (a is None or a <= t) and (b is None or t < b)][-count:]
+            if contradict and a is None and count == limit:
+                # The venue just returned the upper row, now denies it exists.
+                rows = []
             if venue == "BYBIT":
                 result = dict(category="spot", symbol="MISTUSD",
                               list=[[*row, "7"] for row in reversed(rows)])
@@ -234,7 +245,12 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     def check_probes(probes):
         assert 1 <= len(probes) <= 32
         if venue == "COINBASE":
-            assert probes == [("trade", opening)]
+            trade_day = opening - opening % DAY
+            daily = [
+                (day, a, min(a + 300 * DAY, trade_day))
+                for a in range(start - start % DAY, trade_day, 300 * DAY)
+            ]
+            assert probes == [("trade", opening), *daily]
             return
         assert probes[0] == (minute, None, start, 1)
         if start > opening:
@@ -348,7 +364,23 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
             check_probes(trace)
             return
-        if start < FIRST:
+        resumed_pages = 1
+        if retry:
+            saved = part.read_bytes(), journal.read_bytes()
+            trace.clear()
+            contradict = True
+            with pytest.raises(core.FetchError) as exc:
+                core.fetch(req, adapter)
+            contradict = False
+            assert exc.value.code == "option" and exc.value.exit_code == 2
+            assert str(exc.value) == (
+                f"{adapter.source.TITLE} can't confirm the first bar with which this "
+                "download began. Try again in a minute. What has come stays where it is."
+            )
+            page = next(i for i, probe in enumerate(probes) if probe[3] == limit)
+            assert trace == probes[:page + 1]
+            assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
+        elif start < FIRST:
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
             opening -= MINUTE
@@ -361,7 +393,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             # No bound at all cannot justify skipping a prefix either.
             with monkeypatch.context() as old:
                 old_catalogue(old, None)
-                with pytest.raises(core.FetchError, match="another first bar"):
+                with pytest.raises(core.FetchError, match="can't confirm the first bar"):
                     core.fetch(req, adapter)
                 assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
 
@@ -376,6 +408,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
             assert checkpoint["opening_ms"] == FIRST
             assert part.read_bytes() == expected(first + 2 * width)
+            resumed_pages = 2
 
         opening = FIRST
         trace.clear()
@@ -383,7 +416,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
         if legacy:
             probes = trace[:1]
             check_probes(probes)
-        assert trace == probes + pages[2 if start < FIRST else 1:]
+        assert trace == probes + pages[resumed_pages:]
         assert not part.exists() and not journal.exists()
         trace.clear()
         fresh = tmp_path / "fresh.csv"

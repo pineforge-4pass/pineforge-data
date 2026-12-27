@@ -147,6 +147,18 @@ OKX_CANDLES = {
     240000: ("12", "12", "12", "12", "10"),
 }
 OKX_SWAP = "TEST-USDT-SWAP"
+# The manners of real venues, played by our own. OKX's words are its own.
+NEWS = {
+    "okx": {
+        "event": "notice",
+        "msg": "WebSocket port 8443 will be retired soon. Please migrate to port 443.",
+        "code": "64010",
+        "connId": "688ace4c",
+    },
+    "bybit": {"op": "announcement", "ret_msg": "maintenance on Monday", "conn_id": "mock"},
+    "binance": {"e": "announcement", "msg": "maintenance on Monday"},
+}
+GOODBYE = {"event": "notice", "code": "64008", "msg": "upgrade", "connId": "mock"}
 
 
 def okx_trades(*identifiers, channel="trades-all", **changes):
@@ -2753,19 +2765,6 @@ class FeedMockTests(unittest.TestCase):
                 retained = journal_lines(self.directory / "state")
                 self.assertEqual(retained, expected[count - len(retained) :])
 
-    # The manners of real venues, played by our own. OKX's words are its own.
-    NEWS = {
-        "okx": {
-            "event": "notice",
-            "msg": "WebSocket port 8443 will be retired soon. Please migrate to port 443.",
-            "code": "64010",
-            "connId": "688ace4c",
-        },
-        "bybit": {"op": "announcement", "ret_msg": "maintenance on Monday", "conn_id": "mock"},
-        "binance": {"e": "announcement", "msg": "maintenance on Monday"},
-    }
-    GOODBYE = {"event": "notice", "code": "64008", "msg": "upgrade", "connId": "mock"}
-
     @staticmethod
     def said(result, event):
         records = [json.loads(line) for line in result.stderr.splitlines()]
@@ -2783,24 +2782,24 @@ class FeedMockTests(unittest.TestCase):
         for venue, pushes in bars.items():
             with self.subTest(venue=venue):
                 self.reset_state()
-                server = self.server([[self.NEWS[venue], *pushes]], venue)
+                server = self.server([[NEWS[venue], *pushes]], venue)
                 output, result = self.run_feed(server, extra=["--max-messages", "2"])
                 self.assertEqual(self.minutes(output), [120000, 180000])
                 self.assertEqual(server.connections, 1)
                 if venue != "binance":  # there an unknown event has a line of its own already
                     news = self.said(result, "source_notice")
                     self.assertEqual([record["level"] for record in news], ["warn"])
-                    words = self.NEWS[venue].get("msg") or self.NEWS[venue]["ret_msg"]
+                    words = NEWS[venue].get("msg") or NEWS[venue]["ret_msg"]
                     self.assertEqual(news[0]["message"], words)
         self.reset_state()
-        server = self.server([[self.NEWS["okx"], okx_trades(100, 101), okx_trades(102)]], "okx")
+        server = self.server([[NEWS["okx"], okx_trades(100, 101), okx_trades(102)]], "okx")
         output, result = self.run_feed(server, "ticks", ["--max-messages", "3"])
         self.assertEqual([event["seq"] for event in output], [100, 101, 102])
         self.assertEqual(self.said(result, "source_notice")[0]["code"], "64010")
 
     def test_connections_without_data_are_an_error_until_data_comes(self):
-        """The venue greets, says goodbye and never sends a price: that looked like a quiet market."""
-        script = [[self.GOODBYE]] * 10 + [[okx_candle(120000), okx_candle(180000)]]
+        """The venue greets, says goodbye, sends no price: that looked like a quiet market."""
+        script = [[GOODBYE]] * 10 + [[okx_candle(120000), okx_candle(180000)]]
         server = self.server(script, "okx")
         output, result = self.run_feed(server, extra=["--max-messages", "2"])
         self.assertEqual(self.minutes(output), [120000, 180000])
@@ -2811,7 +2810,7 @@ class FeedMockTests(unittest.TestCase):
 
     def test_the_error_comes_by_the_clock_while_a_connection_stands(self):
         """One connection has ended without a price, and the next one says nothing either."""
-        script = [[self.GOODBYE], [("pause", 7), okx_candle(120000)]]
+        script = [[GOODBYE], [("pause", 7), okx_candle(120000)]]
         server = self.server(script, "okx")
         output, result = self.run_feed(server, extra=["--max-messages", "1"])
         self.assertEqual(self.minutes(output), [120000])
@@ -2829,8 +2828,8 @@ class FeedMockTests(unittest.TestCase):
         self.assertEqual([record["connections"] for record in errors], [3, 4, 5])
 
     def test_data_ends_the_count_of_connections_without_any(self):
-        script = [[self.GOODBYE]] * 2 + [[okx_candle(120000), self.GOODBYE]]
-        script += [[self.GOODBYE]] * 2 + [[okx_candle(180000)]]
+        script = [[GOODBYE]] * 2 + [[okx_candle(120000), GOODBYE]]
+        script += [[GOODBYE]] * 2 + [[okx_candle(180000)]]
         server = self.server(script, "okx")
         output, result = self.run_feed(server, extra=["--max-messages", "2"])
         self.assertEqual(self.minutes(output), [120000, 180000])
@@ -2888,8 +2887,10 @@ class FeedMockTests(unittest.TestCase):
     def test_a_certificate_that_nobody_vouches_for_is_told(self):
         key, certificate = self.directory / "key.pem", self.directory / "certificate.pem"
         subprocess.run(
-            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
-            + ["-subj", "/CN=localhost", "-keyout", str(key), "-out", str(certificate)],
+            [
+                *("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"),
+                *("-subj", "/CN=localhost", "-keyout", str(key), "-out", str(certificate)),
+            ],
             check=True,
             capture_output=True,
         )
@@ -2957,7 +2958,7 @@ class FeedMockTests(unittest.TestCase):
         self.assertEqual(len(self.said(result, "source_address_changed")), 2)
 
     def test_serve_shows_a_source_that_gives_no_data(self):
-        server = self.server([[okx_candle(120000), self.GOODBYE], [self.GOODBYE]], "okx")
+        server = self.server([[okx_candle(120000), GOODBYE], [GOODBYE]], "okx")
         process, port, records = self.serve(server)
         status = self.wait_status(
             port, lambda page: page["input"]["connections_without_data"] >= 4

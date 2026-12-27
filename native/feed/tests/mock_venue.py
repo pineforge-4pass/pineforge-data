@@ -2862,6 +2862,32 @@ class FeedMockTests(unittest.TestCase):
         self.assertGreaterEqual(silent[-1]["seconds"], 1)
         self.assertEqual(self.said(result, "source_gives_no_data"), [])
 
+    def test_silence_is_told_while_the_connection_stands_and_answers(self):
+        """Binance answers the feed's question for its streams, and no price comes for hours."""
+        server = self.server([[candle(120000), ("pause", 5.5), candle(180000)]])
+        output, result = self.run_feed(
+            server, extra=["--max-messages", "2", "--silence-seconds", "1"]
+        )
+        self.assertEqual(self.minutes(output), [120000, 180000])
+        self.assertEqual(server.connections, 1)
+        silent = [record["seconds"] for record in self.said(result, "source_silent")]
+        self.assertGreaterEqual(len(silent), 2)
+        # Once more each time that the silence has doubled, not at every answer.
+        self.assertTrue(
+            all(silent[n] >= 2 * silent[n - 1] for n in range(1, len(silent))), silent
+        )
+        self.assertGreater(len(self.said(result, "source_probe_answered")), len(silent))
+
+    def test_news_without_a_name_is_told_as_it_came(self):
+        server = self.server(
+            [[{"notice": "maintenance on Monday"}, bybit_push(bybit_row(120000, True))]], "bybit"
+        )
+        output, result = self.run_feed(server, extra=["--max-messages", "1"])
+        self.assertEqual(self.minutes(output), [120000])
+        news = self.said(result, "source_notice")
+        self.assertEqual(len(news), 1)
+        self.assertIn("maintenance on Monday", news[0]["message"])
+
     def test_a_port_that_is_shut_is_told_with_its_reason(self):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))

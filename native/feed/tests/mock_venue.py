@@ -12,8 +12,10 @@ import http.server
 import json
 import os
 import pathlib
+import shutil
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -293,6 +295,8 @@ class MockServer(http.server.ThreadingHTTPServer):
         self.agg_empty = 0
         self.pongs = []
         self.fail_status = 0
+        self.cut_replies = 0
+        self.ws_status = 0
         self.rate_once = False
         self.retry_after = 0
         self.rate_limits = None
@@ -328,6 +332,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if self.headers.get(name)
             )
         if self.headers.get("Upgrade", "").lower() == "websocket":
+            if self.server.ws_status:
+                self.respond(self.server.ws_status, {"code": -1, "msg": "synthetic refusal"})
+                return
             self.websocket(parsed.path, query)
             return
         with self.server.lock:
@@ -594,6 +601,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(payload)))
+        if self.server.cut_replies and isinstance(value, (list, dict)) and len(payload) > 200:
+            self.server.cut_replies -= 1
+            payload = payload[: len(payload) // 2]  # the line breaks in the middle of the list
         self.send_header("Connection", "close")
         if retry:
             value = self.server.retry_after
@@ -2742,6 +2752,210 @@ class FeedMockTests(unittest.TestCase):
                     self.assertIn("expired_duplicate_unverified", result.stderr)
                 retained = journal_lines(self.directory / "state")
                 self.assertEqual(retained, expected[count - len(retained) :])
+
+    # The manners of real venues, played by our own. OKX's words are those of 27 December 2026.
+    NEWS = {
+        "okx": {
+            "event": "notice",
+            "msg": "WebSocket port 8443 will be retired soon. Please migrate to port 443.",
+            "code": "64010",
+            "connId": "688ace4c",
+        },
+        "bybit": {"op": "announcement", "ret_msg": "maintenance on Monday", "conn_id": "mock"},
+        "binance": {"e": "announcement", "msg": "maintenance on Monday"},
+    }
+    GOODBYE = {"event": "notice", "code": "64008", "msg": "upgrade", "connId": "mock"}
+
+    @staticmethod
+    def said(result, event):
+        records = [json.loads(line) for line in result.stderr.splitlines()]
+        return [record for record in records if record["event"] == event]
+
+    def minutes(self, output):
+        return [event["bar"]["ts_open"] for event in output]
+
+    def test_news_on_every_connection_is_told_and_ends_nothing(self):
+        bars = {
+            "okx": [okx_candle(120000), okx_candle(180000)],
+            "bybit": [bybit_push(bybit_row(120000, True)), bybit_push(bybit_row(180000, True))],
+            "binance": [candle(120000), candle(180000)],
+        }
+        for venue, pushes in bars.items():
+            with self.subTest(venue=venue):
+                self.reset_state()
+                server = self.server([[self.NEWS[venue], *pushes]], venue)
+                output, result = self.run_feed(server, extra=["--max-messages", "2"])
+                self.assertEqual(self.minutes(output), [120000, 180000])
+                self.assertEqual(server.connections, 1)
+                if venue != "binance":  # there an unknown event has a line of its own already
+                    news = self.said(result, "source_notice")
+                    self.assertEqual([record["level"] for record in news], ["warn"])
+                    words = self.NEWS[venue].get("msg") or self.NEWS[venue]["ret_msg"]
+                    self.assertEqual(news[0]["message"], words)
+        self.reset_state()
+        server = self.server([[self.NEWS["okx"], okx_trades(100, 101), okx_trades(102)]], "okx")
+        output, result = self.run_feed(server, "ticks", ["--max-messages", "3"])
+        self.assertEqual([event["seq"] for event in output], [100, 101, 102])
+        self.assertEqual(self.said(result, "source_notice")[0]["code"], "64010")
+
+    def test_connections_without_data_are_an_error_until_data_comes(self):
+        """The venue greets, says goodbye and never sends a price: that looked like a quiet market."""
+        script = [[self.GOODBYE]] * 10 + [[okx_candle(120000), okx_candle(180000)]]
+        server = self.server(script, "okx")
+        output, result = self.run_feed(server, extra=["--max-messages", "2"])
+        self.assertEqual(self.minutes(output), [120000, 180000])
+        errors = self.said(result, "source_gives_no_data")
+        self.assertEqual([record["connections"] for record in errors], list(range(3, 11)))
+        self.assertEqual({record["level"] for record in errors}, {"error"})
+        self.assertTrue(all(record["seconds"] >= 0 for record in errors))
+
+    def test_news_on_connections_that_break_is_no_data(self):
+        shutdown = retirement()
+        news = {"stream": "!venueNotice", "data": {"e": "venueNotice", "E": 1}}
+        server = self.server([[news, shutdown]] * 5 + [[candle(120000)]])
+        output, result = self.run_feed(server, extra=["--max-messages", "1"])
+        self.assertEqual(self.minutes(output), [120000])
+        errors = self.said(result, "source_gives_no_data")
+        self.assertEqual([record["connections"] for record in errors], [3, 4, 5])
+
+    def test_data_ends_the_count_of_connections_without_any(self):
+        script = [[self.GOODBYE]] * 2 + [[okx_candle(120000), self.GOODBYE]]
+        script += [[self.GOODBYE]] * 2 + [[okx_candle(180000)]]
+        server = self.server(script, "okx")
+        output, result = self.run_feed(server, extra=["--max-messages", "2"])
+        self.assertEqual(self.minutes(output), [120000, 180000])
+        self.assertEqual(self.said(result, "source_gives_no_data"), [])
+
+    def test_a_connection_that_breaks_after_every_message_loses_and_doubles_nothing(self):
+        count = 12
+        bars = minute_bars(count)
+        scripts = [
+            [bar_message(120000 + index * 60000, bars), ("close",)] for index in range(count)
+        ]
+        server = self.server(scripts)
+        server.bars = bars
+        output, result = self.run_feed(server, extra=["--max-messages", str(count)])
+        self.assertEqual(self.minutes(output), [120000 + n * 60000 for n in range(count)])
+        self.assertEqual(self.said(result, "source_gives_no_data"), [])
+        reasons = {record["reason"] for record in self.said(result, "websocket_reconnect")}
+        self.assertEqual(reasons, {"the source ended the connection"})
+
+    def test_a_silent_venue_is_told_but_is_no_error(self):
+        script = [[okx_candle(120000), ("pause", 1.6)], [("pause", 1.6)], [okx_candle(180000)]]
+        server = self.server(script, "okx")
+        output, result = self.run_feed(
+            server, extra=["--max-messages", "2", "--silence-seconds", "1"]
+        )
+        self.assertEqual(self.minutes(output), [120000, 180000])
+        silent = self.said(result, "source_silent")
+        self.assertGreaterEqual(len(silent), 1)
+        self.assertEqual({record["level"] for record in silent}, {"warn"})
+        self.assertGreaterEqual(silent[-1]["seconds"], 1)
+        self.assertEqual(self.said(result, "source_gives_no_data"), [])
+
+    def test_a_port_that_is_shut_is_told_with_its_reason(self):
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            shut = probe.getsockname()[1]
+        server = self.server([[candle(120000)]])
+        command = self.command(server)
+        command[command.index("--ws-url") + 1] = f"ws://127.0.0.1:{shut}"
+        result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 20, result.stderr)
+        failed = self.said(result, "websocket_connect_failed")
+        self.assertEqual([record["attempt"] for record in failed], list(range(1, 9)))
+        self.assertIn("connect", failed[0]["reason"].lower())
+        self.assertGreaterEqual(len(self.said(result, "source_gives_no_data")), 5)
+
+    def test_a_refused_connection_stops_at_once(self):
+        server = self.server([[candle(120000)]])
+        server.ws_status = 403
+        output, result = self.run_feed(server, expected=23)
+        self.assertEqual(output, [])
+        self.assertIn("access denied", result.stderr)
+
+    @unittest.skipUnless(shutil.which("openssl"), "needs openssl to make a certificate")
+    def test_a_certificate_that_nobody_vouches_for_is_told(self):
+        key, certificate = self.directory / "key.pem", self.directory / "certificate.pem"
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
+            + ["-subj", "/CN=localhost", "-keyout", str(key), "-out", str(certificate)],
+            check=True,
+            capture_output=True,
+        )
+        server = self.server([[candle(120000)]])
+        secure = MockServer([[candle(120000)]])
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(certificate, key)
+        secure.socket = context.wrap_socket(
+            secure.socket, server_side=True, do_handshake_on_connect=False
+        )
+        secure.handle_error = lambda request, client_address: None  # the feed hangs up on it
+        threading.Thread(target=secure.serve_forever, daemon=True).start()
+        self.addCleanup(secure.server_close)
+        self.addCleanup(secure.shutdown)
+        command = self.command(server)
+        command[command.index("--ws-url") + 1] = f"wss://localhost:{secure.server_address[1]}"
+        result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 20, result.stderr)
+        failed = self.said(result, "websocket_connect_failed")
+        self.assertEqual(len(failed), 8)
+        self.assertRegex(failed[0]["reason"].lower(), "certificate|ssl")
+        self.assertEqual(secure.connections, 0)
+
+    def test_a_list_that_breaks_off_is_asked_for_again(self):
+        server = self.server([[candle(180000)]])
+        server.cut_replies = 1
+        output, result = self.run_feed(server, extra=["--max-messages", "2"])
+        self.assertEqual(self.minutes(output), [120000, 180000])
+        again = self.said(result, "rest_retry")
+        self.assertEqual(len(again), 1)
+        self.assertEqual(again[0]["level"], "warn")
+        self.assertTrue(again[0]["reason"])
+
+    def test_resume_at_another_address_goes_on_and_says_so(self):
+        first = self.server([[okx_candle(120000), okx_candle(180000)]], "okx")
+        self.run_feed(first, extra=["--max-messages", "2"])
+        second = self.server([[okx_candle(180000), okx_candle(240000)]], "okx")
+        output, result = self.run_feed(
+            second, extra=["--output-from", "2", "--max-messages", "1"], resume=True
+        )
+        self.assertEqual(self.minutes(output), [240000])
+        moved = self.said(result, "source_address_changed")
+        self.assertEqual([record["which"] for record in moved], ["rest_origin", "ws_origin"])
+        port = second.server_address[1]
+        self.assertEqual(moved[1]["to"], f"ws://127.0.0.1:{port}")
+        # The new address is written down: the next resume there has nothing to say.
+        second.okx_candles[300000] = second.okx_candles[240000]
+        second.scripts = [[okx_candle(300000, candles=second.okx_candles)]]
+        output, result = self.run_feed(
+            second, extra=["--output-from", "3", "--max-messages", "1"], resume=True
+        )
+        self.assertEqual(self.minutes(output), [300000])
+        self.assertEqual(self.said(result, "source_address_changed"), [])
+
+    def test_another_address_with_other_prices_stops_21(self):
+        first = self.server([[okx_candle(120000), okx_candle(180000)]], "okx")
+        self.run_feed(first, extra=["--max-messages", "2"])
+        second = self.server([[okx_candle(240000)]], "okx")
+        opening, high, low, _, volume = second.okx_candles[180000]
+        second.okx_candles[180000] = (opening, high, low, high, volume)
+        output, result = self.run_feed(
+            second, extra=["--output-from", "2"], expected=21, resume=True
+        )
+        self.assertEqual(output, [])
+        self.assertEqual(len(self.said(result, "source_address_changed")), 2)
+
+    def test_serve_shows_a_source_that_gives_no_data(self):
+        server = self.server([[okx_candle(120000), self.GOODBYE], [self.GOODBYE]], "okx")
+        process, port, records = self.serve(server)
+        status = self.wait_status(
+            port, lambda page: page["input"]["connections_without_data"] >= 4
+        )
+        self.assertGreater(status["input"]["last_data_ms"], 0)
+        errors = [record for record in records if record["event"] == "source_gives_no_data"]
+        self.assertGreaterEqual(len(errors), 2)
+        self.stop(process)
 
     def warmup(self, server):
         port = server.server_address[1]

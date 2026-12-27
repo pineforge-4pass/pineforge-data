@@ -679,6 +679,12 @@ int main() {
         assert(okx_frame("pong") == Frame::Control);
         assert(okx_frame(R"({"event":"subscribe","arg":{"channel":"candle1m","instId":"TEST-USDT"},"connId":"a"})") == Frame::Control);
         assert(okx_frame(R"({"event":"notice","code":"64008","msg":"upgrade","connId":"a"})") == Frame::Retire);
+        // OKX greeted every connection with this on 27 December 2026: it is news, and ends nothing.
+        assert(okx_frame(R"({"event":"notice","msg":"WebSocket port 8443 will be retired soon. Please migrate to port 443.","code":"64010","connId":"688ace4c"})") == Frame::Control);
+        assert(okx_frame(R"({"event":"notice","msg":"no code"})") == Frame::Control);
+        assert(bybit_frame(R"({"op":"announcement","ret_msg":"news"})") == Frame::Control);
+        assert(bybit_frame(R"({"type":"announcement","ret_msg":"news"})") == Frame::Control);
+        assert(bybit_frame(R"({"topic":"kline.1.TESTUSDT","data":[]})") == Frame::Data);
         assert(okx_frame(R"({"arg":{"channel":"candle1m","instId":"TEST-USDT"},"data":[]})") == Frame::Data);
         expect(23, [] { okx_frame(R"({"event":"error","code":"60012","msg":"bad"})"); });
         expect(23, [] { okx_frame("ping-not-json"); });

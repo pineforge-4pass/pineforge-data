@@ -234,7 +234,9 @@ async def load(source, kind, symbol, timeframe, start, until=None):
 async def grow(source, path, kind, symbol, timeframe, first, until=None):
     """Load every bar since `first`, or only what is new if the file is there."""
     old = path.read_text().splitlines(keepends=True)[1:] if path.exists() else []
-    start = max(min(first, opening(old[0])), opening(old[-1]) - WEEK) if old else first
+    if old:
+        first = min(first, opening(old[0]))  # a later first day takes no bar away
+    start = max(first, opening(old[-1]) - WEEK) if old else first
     rows, parts = await load(source, kind, symbol, timeframe, start, until)
     twice = [row for row in rows if old and opening(row) <= opening(old[-1])]
     if rows and old and len(set(twice).intersection(old)) <= len(twice) / 2:
@@ -244,9 +246,10 @@ async def grow(source, path, kind, symbol, timeframe, first, until=None):
     if not rows:
         raise RuntimeError(f"{symbol}: no bars came where there have to be some. "
                            "Is the symbol right, letter for letter? Nothing was written.")
-    kept = [row for row in old if opening(row) < start]
+    before = [row for row in old if opening(row) < start]
+    behind = [row for row in old if opening(row) >= parts[-1]["covered_through_ms"]]
     whole = path.with_name(path.name + ".new")
-    whole.write_text("".join([NAMES, *kept, *rows]), newline="\n")
+    whole.write_text("".join([NAMES, *before, *rows, *behind]), newline="\n")
     whole.replace(path)
     return parts
 ```
@@ -268,6 +271,8 @@ day begin a new file.
 This file has the night, too. Keep it, and make the one for a run from it, here with the regular day alone:
 
 ```text
+from pathlib import Path
+
 Path("xmpl-day.csv").write_bytes(between(Path("xmpl.csv").read_bytes(), "9:30", "16:00"))
 ```
 
@@ -302,9 +307,9 @@ What the program takes care of, for one that you write yourself:
   `facts["settled_through_ms"]` is the moment a week behind the clock.
 - **No hole between two months.** One call takes one calendar month at most. `facts["covered_through_ms"]` says how far
   its bars reach. The next month is asked for only when that is the end of the month.
-- **No old price stays after a split.** When most of the bars that come twice are others now, the program loads
-  everything anew from your first day on. If your plan no longer reaches back that far, give a later first day: after a
-  split the file then begins there.
+- **No old price stays after a split.** If most of the bars that it loads a second time have other values now, the
+  program loads the whole file anew. If your plan no longer reaches back to the file's first bar, it stops with `plan`
+  and leaves the file as it is: then begin a new file, with a later first day.
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
   long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen, and the prices

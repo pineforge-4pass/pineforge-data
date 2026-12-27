@@ -231,7 +231,7 @@ mod tests {
     fn oversized_line_stops_before_eof() {
         let body = format!("{HEADER}0,1,2,1,1,{}", "0".repeat(8192));
         let mut bytes = body.as_bytes();
-        let error = scan(&mut bytes, 60_000, 0).err().expect("oversized line accepted");
+        let error = scan(&mut bytes, 60_000, 0).expect_err("oversized line accepted");
         assert!(error.contains("too long"), "{error}");
         assert!(bytes.len() >= 6144);
     }

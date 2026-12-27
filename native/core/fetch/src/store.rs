@@ -437,7 +437,7 @@ pub(crate) struct Pending<'a> {
 
 impl Pending<'_> {
     #[cfg(feature = "python")]
-    pub(crate) fn source(&self, step: i64, anchor: i64) -> Result<Option<crate::append::Source>, String> {
+    pub(crate) fn source(&self, step: i64, anchor: i64) -> Result<Option<(crate::append::Source, File)>, String> {
         let record = self.saved.as_ref().map(|(_, record)| record);
         if record.is_some_and(|r| r["publishing"] == true) && !regular(&self.part)? {
             return Ok(None); // start() verifies the installed file against the final digest.
@@ -448,14 +448,20 @@ impl Pending<'_> {
             }
             return Ok(None);
         }
+        if record.is_none() && regular(&self.part)? {
+            return Err(NO_JOURNAL.into());
+        }
+        // Exclude competing appends while checking the overlap, before a
+        // journal exists. Windows already holds the sibling writer lock.
         let file = File::open(&self.output).map_err(io_error)?;
-        let source = crate::append::scan(io::BufReader::new(file), step, anchor)?;
+        lock_named(&file, &self.output)?;
+        let source = crate::append::scan(io::BufReader::new(&file), step, anchor)?;
         if let Some(saved) = record {
             if saved["append_source"][1] != source.sha256 {
                 return Err("option: original CSV changed since this download began".into());
             }
         }
-        Ok(Some(source))
+        Ok(Some((source, file)))
     }
 
     #[cfg(feature = "python")]

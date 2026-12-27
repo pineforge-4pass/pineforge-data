@@ -560,9 +560,10 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let source = if append {
+    let inspected = if append {
         py.detach(|| pending.source(step, anchor)).map_err(io)?
     } else { None };
+    let source = inspected.as_ref().map(|(source, _)| source);
     let prior = pending.checkpoint();
     let window = source.as_ref().map(|s| s.overlap_ms)
         .or_else(|| prior.and_then(|p| p["overlap_ms"].as_i64()).filter(|_| append));
@@ -615,8 +616,7 @@ fn run<'py>(
     let quiet = facts["quiet"] == true;
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
-    let mut store = Store::begin(pending, source.as_ref().map(|s| s.sha256.as_str())).map_err(io)?;
-    let mut state = if let Some(prior) = store.checkpoint() {
+    let mut state = if let Some(prior) = pending.checkpoint() {
         prior.clone()
     } else {
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
@@ -645,7 +645,7 @@ fn run<'py>(
     let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
-    let prefix = if append && store.checkpoint().is_some() {
+    let prefix = if append && pending.checkpoint().is_some() {
         if state["added"].as_u64().is_none() || state["changed"].as_u64().is_none()
             || (window.is_some() && (state["overlap_ms"] != start || start < 0 || !aligned(start)))
         {
@@ -667,29 +667,13 @@ fn run<'py>(
         || previous > i64::MAX as u64 {
         return Err(io("inconsistent download checkpoint".into()));
     }
-    if store.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY
+    if pending.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY
         || !state["mended"].is_array() || !state["doubtful"].is_array()
         || !state["uncompared_bars"].as_u64().is_some_and(|n| n <= state["bars"].as_u64().unwrap())) {
         return Err(io("checkpoint predates archive checks".into()));
     }
-    if store.checkpoint().is_some() {
-        py.detach(|| check_prefix(&mut store, &state, start, first, cursor, step, quiet)).map_err(io)?;
-    }
-    if cursor == last && state["plan_complete"] != true {
-        return Err(io("unverified final page; restart with a new output path".into()));
-    }
-    if end > now {
-        return Err(option(&clock.behind(title, end, cursor)));
-    }
-    // Extend only a verified, unpublished open request, together with its next page.
-    if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {
-        end = current_end;
-        last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
-        state["end_ms"] = json!(end);
-        state["stop_ms"] = json!(last);
-    }
-    // Only commit the overlap after the complete window proves the old file belongs here.
-    if let Some(old) = source.as_ref().filter(|_| store.checkpoint().is_none()) {
+    // A wrong market must not leave a journal that blocks the correct one.
+    let replacement = if let Some(old) = source.filter(|_| pending.checkpoint().is_none()) {
         let stop = old.last + step;
         let mut fresh = Vec::new();
         for question in download.questions(cursor, stop, true)?.try_iter()? {
@@ -721,11 +705,32 @@ fn run<'py>(
         state["next_ms"] = json!(stop);
         state["plan_complete"] = json!(stop == last);
         state["archive_rechecks"] = json!(ARCHIVE_POLICY);
+        Some((old, fresh))
+    } else { None };
+    let mut store = Store::begin(pending, source.map(|s| s.sha256.as_str())).map_err(io)?;
+    if store.checkpoint().is_some() {
+        py.detach(|| check_prefix(&mut store, &state, start, first, cursor, step, quiet)).map_err(io)?;
+    }
+    if cursor == last && state["plan_complete"] != true {
+        return Err(io("unverified final page; restart with a new output path".into()));
+    }
+    if end > now {
+        return Err(option(&clock.behind(title, end, cursor)));
+    }
+    // Extend only a verified, unpublished open request, together with its next page.
+    if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {
+        end = current_end;
+        last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+        state["end_ms"] = json!(end);
+        state["stop_ms"] = json!(last);
+    }
+    if let Some((old, fresh)) = replacement {
         py.detach(|| {
             store.stage_prefix(old)?;
             store.append(&fresh, &state)
         }).map_err(io)?;
     }
+    drop(inspected);
     if cursor < last {
         // Only the checked prefix can tell us the last saved row: the cursor
         // may be many quiet intervals later. Keep page callbacks page-only.

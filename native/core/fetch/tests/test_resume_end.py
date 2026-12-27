@@ -75,6 +75,9 @@ def test_append(monkeypatch, tmp_path, origin, case):
                 [urls[0], urls[0]] if case == "wrong" else []))
             if case == "wrong":
                 assert "matches" in str(bad.value)
+            # An unaccepted market must not claim this file against the
+            # corrected command or leave a half download behind.
+            assert list(tmp_path.iterdir()) == [path]
             return
         if case != "append":
             def cut(update):

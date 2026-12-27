@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple, NotRequired, Protocol, TypedDict, cast
 
 from . import names, times
+from ._native import implementation
 from .names import PRICES, SEPARATORS, SPACE, Layout, cell, split_cells
 from .times import DAY, END, Dates, DayMark, Evidence, FileClock, Openings, TimeColumn
 
@@ -323,6 +324,8 @@ _ISO = re.compile(_DATE.pattern + r"T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:Z|[+-][0-9]{2}
 _UNDERSCORE = re.compile(r"(?<=[0-9])_(?=[0-9])")
 _SPECIAL = re.compile(r"[+-]?(?:nan|inf(?:inity)?)", re.I | re.ASCII)
 _UNKNOWN = ""
+# What pineforge-fetch writes: this time, in milliseconds, is the opening of each bar.
+_OPENINGS = ["timestamp", "open", "high", "low", "close", "volume"]
 
 
 def _can_quote(name: str, text: str) -> bool:
@@ -862,12 +865,12 @@ class _Reader:
             return None
         if 5 in weekdays and 0 not in weekdays:
             return mark
-        answer = self.told.get("dayStamp")
+        answer = self._day_told(records, column)
         if answer is None:
             if len(dates) >= 5:
                 self._ask_day(records, column, following.date(moments[0]))
             return None
-        self.day_answer = str(answer)
+        self.day_answer = answer
         return mark if answer == "end" else following
 
     def _paired_close(
@@ -918,6 +921,16 @@ class _Reader:
         }
         self._ask("day_stamp", first.start)
 
+    def _day_told(self, records: list[_Record], column: TimeColumn) -> str | None:
+        """What somebody said about the midnights, or else what the downloader's own form says."""
+        if (answer := self.told.get("dayStamp")) is not None:
+            return str(answer)
+        assert self.layout is not None
+        if self.layout.names != _OPENINGS:
+            return None
+        written = (cell(record.cells, column.index).strip(SPACE) for record in records)
+        return "beginning" if all(text == str(times.count(text)) for text in written) else None
+
     def _day_stamp(
         self, dates: list[int], moments: list[int], records: list[_Record],
         column: TimeColumn, title: str,
@@ -927,14 +940,14 @@ class _Reader:
             return
         shift = times.day_position(dates, self.labels)
         if shift is None:
-            answer = self.told.get("dayStamp")
+            answer = self._day_told(records, column)
             if answer is None:
                 weekend = any((day // DAY + 4) % 7 in (0, 6) for day in dates)
                 if len(dates) < 5 or not (self.labels or weekend or names.is_end(title)):
                     return
                 self._ask_day(records, column, mark.date(moments[0]))
                 return
-            self.day_answer = str(answer)
+            self.day_answer = answer
             shift = -1 if answer == "end" else 0
         if shift:
             stand = "day_end" if shift < 0 else "day_before"
@@ -1338,4 +1351,19 @@ def read_into(
     The listener receives each bar after adjustment to its opening, and a flag
     indicating whether the timestamp represents a trading date.
     """
+    read = implementation("read_into", _read_into)
+    return read(check, file, facts=facts, told=told, bar=bar, above=above, hear=hear)
+
+
+def _read_into(
+    check: Observer,
+    file: File,
+    *,
+    facts: Facts | None = None,
+    told: Mapping[str, object] | None = None,
+    bar: str | None = None,
+    above: int = 0,
+    hear: Callable[[Row, bool], None] | None = None,
+) -> Reading:
+    """Read directly with the Python reader, including when called from the core."""
     return _Reader(check, facts, told or {}, above, hear, bar).run(file)

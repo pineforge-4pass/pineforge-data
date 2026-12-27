@@ -437,6 +437,28 @@ pub(crate) struct Pending<'a> {
 
 impl Pending<'_> {
     #[cfg(feature = "python")]
+    pub(crate) fn source(&self, step: i64, anchor: i64) -> Result<Option<crate::append::Source>, String> {
+        let record = self.saved.as_ref().map(|(_, record)| record);
+        if record.is_some_and(|r| r["publishing"] == true) && !regular(&self.part)? {
+            return Ok(None); // start() verifies the installed file against the final digest.
+        }
+        if !regular(&self.output)? {
+            if record.is_some_and(|r| r.get("append_source").is_some()) {
+                return Err("option: original CSV is missing".into());
+            }
+            return Ok(None);
+        }
+        let file = File::open(&self.output).map_err(io_error)?;
+        let source = crate::append::scan(io::BufReader::new(file), step, anchor)?;
+        if let Some(saved) = record {
+            if saved["append_source"][1] != source.sha256 {
+                return Err("option: original CSV changed since this download began".into());
+            }
+        }
+        Ok(Some(source))
+    }
+
+    #[cfg(feature = "python")]
     pub(crate) fn checkpoint(&self) -> Option<&Value> {
         self.saved.as_ref()?.1.get("checkpoint")
     }
@@ -474,6 +496,10 @@ impl Store {
     }
 
     pub(crate) fn start(pending: Pending<'_>) -> Result<Self, String> {
+        Self::begin(pending, None)
+    }
+
+    pub(crate) fn begin(pending: Pending<'_>, original: Option<&str>) -> Result<Self, String> {
         let Pending {
             output, part, journal, identity, overwrite, saved,
             #[cfg(windows)]
@@ -483,7 +509,7 @@ impl Store {
         let (lock, mut record) = if let Some((file, record)) = saved {
             (Some(file), record)
         } else {
-            if regular(&output)? && !overwrite {
+            if regular(&output)? && !overwrite && original.is_none() {
                 return Err(exists());
             }
             if regular(&part)? {
@@ -491,7 +517,10 @@ impl Store {
             }
             // Claim the name before creating the CSV. A restart can safely
             // complete a missing or partially written header at this stage.
-            let record = json!({"identity": identity, "len": 0});
+            let mut record = json!({"identity": identity, "len": 0});
+            if let Some(digest) = original {
+                record["append_source"] = json!([fs::metadata(&output).map_err(io_error)?.len(), digest]);
+            }
             (save_journal(&journal, &record, true)?, record)
         };
         #[cfg(windows)]
@@ -501,8 +530,14 @@ impl Store {
         let has_output = regular(&output)?;
         let published = record["publishing"] == true && has_output
             && (!has_part || same_file(&part, &output)?);
-        if has_output && !overwrite && !published {
+        if !published && has_part && has_output && same_file(&part, &output)? {
+            return Err("option: original CSV and partial file are the same file".into());
+        }
+        if has_output && !overwrite && !published && original.is_none() {
             return Err(exists());
+        }
+        if !published && original.is_some() && (!has_output || record["append_source"][1] != original.unwrap()) {
+            return Err("option: original CSV changed before append".into());
         }
         if !published && !has_part && len != 0 {
             return Err("io: missing CSV prefix".into());
@@ -669,8 +704,9 @@ impl Store {
     /// durable; an interruption before then restarts at the verified header.
     #[cfg(any(feature = "python", test))]
     pub(crate) fn stage_prefix(&mut self, source: &crate::append::Source) -> Result<(), String> {
-        if self.failed || self.published || !self.overwrite || self.checkpoint.is_some()
-            || self.append_source.is_some() || self.len != HEADER.len() as u64
+        if self.failed || self.published || self.checkpoint.is_some()
+            || !self.overwrite && self.append_source.as_ref().is_none_or(|(_, sha)| sha != &source.sha256)
+            || self.len != HEADER.len() as u64
             || source.prefix_bytes < self.len
         {
             return Err("io: cannot stage the existing CSV here".into());
@@ -790,14 +826,14 @@ impl Store {
                 if input.metadata().map_err(io_error)?.len() != *len {
                     return Err("io: original CSV length changed before append".into());
                 }
-                verify(&mut input, *len, expected, "io: original CSV changed before append")
-                    .map_err(|_| "io: cannot verify the original CSV before append".to_string())?;
+                verify(&mut input, *len, expected, "io: original CSV changed before append")?;
             }
             let checkpoint = self.checkpoint.take();
             self.commit(checkpoint.as_ref(), true)?;
             #[cfg(windows)]
             drop(self.csv);
-            file_step(|| publish(&self.part, &self.output, self.overwrite)).map_err(|e| {
+            let replace = self.overwrite || self.append_source.is_some();
+            file_step(|| publish(&self.part, &self.output, replace)).map_err(|e| {
                 #[cfg(windows)]
                 if e.kind() == io::ErrorKind::Interrupted {
                     return io_error(e);

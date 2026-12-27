@@ -378,6 +378,7 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
     let mut count = 0;
     let mut first_bar = None;
     let mut last_bar = None;
+    let prefix = state.get("prefix_bars").map_or(Some(0), Value::as_i64).ok_or(INVALID)?;
     let ranges = state["mended"].as_array().ok_or(INVALID)?;
     let mut after = first;
     for range in ranges {
@@ -411,6 +412,15 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
         after = b + stride;
     }
     store.visit_openings(|ms| {
+        if count < prefix {
+            if ms < 0 || ms >= first || ms % step != first % step || last_bar.is_some_and(|p| p >= ms) {
+                return false;
+            }
+            first_bar.get_or_insert(ms);
+            last_bar = Some(ms);
+            count += 1;
+            return true;
+        }
         if ms < next || ms >= cursor || (ms-next) % step != 0 || !check_gap(next, ms, "empty") {
             return false;
         }
@@ -429,7 +439,7 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
         true
     })?;
     if !check_gap(next, cursor, "empty") || gaps.next().is_some() || repairs.next().is_some()
-        || state["bars"] != count || state["first_ms"] != json!(first_bar)
+        || count < prefix || state["bars"] != count || state["first_ms"] != json!(first_bar)
         || state["last_ms"] != json!(last_bar)
     {
         return Err(INVALID.into());
@@ -450,6 +460,9 @@ fn run<'py>(
     let size = req["size"].as_str().ok_or_else(|| option("Missing size"))?;
     let output = req["output"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| option("Missing output"))?;
     let io = |s: String| {
+        if let Some(reason) = s.strip_prefix("option: ") {
+            return option(reason);
+        }
         #[cfg(windows)]
         if s == "io: download interrupted" {
             return pyo3::exceptions::PyKeyboardInterrupt::new_err(());
@@ -477,6 +490,13 @@ fn run<'py>(
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| option("Expected boolean overwrite"))?,
     };
+    let append = match req.get("append") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| option("Expected boolean append"))?,
+    };
+    if append && overwrite {
+        return Err(option("--append and --overwrite cannot be used together"));
+    }
     let description = house.call_method0("describe")?;
     let facts = json_of(&description)?;
     if !facts["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name.0)) {
@@ -540,8 +560,16 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let (found, first_trade) =
-        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?;
+    let source = if append {
+        py.detach(|| pending.source(step, anchor)).map_err(io)?
+    } else { None };
+    let prior = pending.checkpoint();
+    let window = source.as_ref().map(|s| s.overlap_ms)
+        .or_else(|| prior.and_then(|p| p["overlap_ms"].as_i64()).filter(|_| append));
+    let start = window.unwrap_or(start);
+    let (found, first_trade) = if window.is_some() { (None, None) } else {
+        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?
+    };
     let title = facts["title"].as_str().unwrap_or(name.0);
     // A journal describes the prefix actually scanned, even across adapter upgrades.
     let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {
@@ -567,6 +595,9 @@ fn run<'py>(
     };
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+    if source.as_ref().is_some_and(|s| s.last >= last) {
+        return Err(option("The requested end would shorten the existing CSV"));
+    }
     if first >= end || start >= last {
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
@@ -584,7 +615,7 @@ fn run<'py>(
     let quiet = facts["quiet"] == true;
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
-    let mut store = Store::start(pending).map_err(io)?;
+    let mut store = Store::begin(pending, source.as_ref().map(|s| s.sha256.as_str())).map_err(io)?;
     let mut state = if let Some(prior) = store.checkpoint() {
         prior.clone()
     } else {
@@ -593,6 +624,10 @@ fn run<'py>(
             "first_ms":null,"last_ms":null,"requests":0,"next_ms":first,"stop_ms":last,
             "end_ms":end,"terms":facts["terms"]});
         gap(&mut initial, start, first, step, "outside");
+        if append {
+            initial["added"] = json!(0);
+            initial["changed"] = json!(0);
+        }
         initial
     };
     if !state.is_object() {
@@ -610,12 +645,25 @@ fn run<'py>(
     let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
+    let prefix = if append && store.checkpoint().is_some() {
+        if state["added"].as_u64().is_none() || state["changed"].as_u64().is_none()
+            || (window.is_some() && (state["overlap_ms"] != start || start < 0 || !aligned(start)))
+        {
+            return Err(io("invalid append checkpoint".into()));
+        }
+        let n = state.get("prefix_bars").map_or(Some(0), Value::as_u64)
+            .ok_or_else(|| io("invalid append checkpoint".into()))?;
+        if source.as_ref().is_some_and(|s| n != s.bars - s.overlap.len() as u64 || cursor <= s.last) {
+            return Err(io("invalid append checkpoint".into()));
+        }
+        n
+    } else { 0 };
     if cursor < first || cursor > last || last > end || end >= crate::clock::CALENDAR_END || !aligned(cursor)
         || requested.is_some_and(|limit| end != limit)
         || last != listing["end_ms"].as_i64().unwrap_or(end).min(end)
         || !aligned(last) || !aligned(end) || !state["gaps"].is_array()
         || state["bars"].as_u64().and_then(|n| n.checked_add(state["missing_bars"].as_u64()?))
-            != Some(((cursor-start)/step) as u64)
+            != Some(((cursor-start)/step) as u64 + prefix)
         || previous > i64::MAX as u64 {
         return Err(io("inconsistent download checkpoint".into()));
     }
@@ -640,17 +688,55 @@ fn run<'py>(
         state["end_ms"] = json!(end);
         state["stop_ms"] = json!(last);
     }
+    // Only commit the overlap after the complete window proves the old file belongs here.
+    if let Some(old) = source.as_ref().filter(|_| store.checkpoint().is_none()) {
+        let stop = old.last + step;
+        let mut fresh = Vec::new();
+        for question in download.questions(cursor, stop, true)?.try_iter()? {
+            let q = question?;
+            let b = Download::bounds(&q, cursor, stop, step)?;
+            let (rows, holes) = download.page(&q, cursor, b, &mut state)?;
+            if quiet {
+                let missing = (b - cursor) / step - rows.len() as i64;
+                state["missing_bars"] = json!(state["missing_bars"].as_i64().unwrap() + missing);
+            } else {
+                for (a, b) in holes { gap(&mut state, a, b, step, "empty"); }
+            }
+            fresh.extend(rows);
+            cursor = b;
+        }
+        if cursor != stop {
+            return Err(failure(py, "format", "Incomplete overlap plan", Some((cursor, stop))));
+        }
+        let (added, changed) = old.compare(&fresh).map_err(io)?;
+        let kept = old.bars - old.overlap.len() as u64;
+        state["prefix_bars"] = json!(kept);
+        state["overlap_ms"] = json!(first);
+        state["added"] = json!(added);
+        state["changed"] = json!(changed);
+        state["bars"] = json!(kept + fresh.len() as u64);
+        state["first_ms"] = json!(if kept > 0 { old.first } else { fresh[0].ms });
+        state["last_ms"] = json!(fresh.last().unwrap().ms);
+        state["requests"] = json!(download.queue.requests);
+        state["next_ms"] = json!(stop);
+        state["plan_complete"] = json!(stop == last);
+        state["archive_rechecks"] = json!(ARCHIVE_POLICY);
+        py.detach(|| {
+            store.stage_prefix(old)?;
+            store.append(&fresh, &state)
+        }).map_err(io)?;
+    }
     if cursor < last {
         // Only the checked prefix can tell us the last saved row: the cursor
         // may be many quiet intervals later. Keep page callbacks page-only.
-        if store.checkpoint().is_some() && !store.published() {
+        if previous > 0 && !store.published() {
             let notice = progress.and_then(|callback| callback.getattr("resumed").ok())
                 .filter(|method| method.is_callable());
             if let (Some(notice), Some(ms)) = (notice, state["last_ms"].as_i64()) {
                 notice.call1((state["bars"].as_u64(), ms))?;
             }
         }
-        let questions = download.questions(cursor, last, false)?;
+        let questions = download.questions(cursor, last, window.is_some())?;
         let mut plan = questions.try_iter()?;
         while let Some(q) = plan.next().transpose()? {
             let b = Download::bounds(&q, cursor, last, step)?;
@@ -677,6 +763,9 @@ fn run<'py>(
                 state["last_ms"] = json!(rows.last().unwrap().ms);
             }
             state["bars"] = json!(state["bars"].as_u64().unwrap() + rows.len() as u64);
+            if append {
+                state["added"] = json!(state["added"].as_u64().unwrap() + rows.len() as u64);
+            }
             state["requests"] = json!(previous + download.queue.requests);
             state["next_ms"] = json!(b);
             state["plan_complete"] = json!(b == last);
@@ -700,10 +789,12 @@ fn run<'py>(
         return Err(failure(py, "format", "Incomplete question plan", Some((cursor,last))));
     }
     gap(&mut state, last, end, step, "outside");
-    if state["bars"].as_i64().unwrap() + state["missing_bars"].as_i64().unwrap() != (end-start)/step {
+    let kept = state["prefix_bars"].as_i64().unwrap_or(0);
+    if state["bars"].as_i64().unwrap() + state["missing_bars"].as_i64().unwrap() != (end-start)/step + kept {
         return Err(io("checkpoint coverage does not match the requested interval".into()));
     }
-    let (empty, runs) = py.detach(|| store.volume_summary(step, (end-start)/step)).map_err(io)?;
+    let beginning = state["first_ms"].as_i64().unwrap_or(start).min(start);
+    let (empty, runs) = py.detach(|| store.volume_summary(step, (end-beginning)/step)).map_err(io)?;
     state["empty_bars"] = json!(empty);
     state["empty_runs"] = json!(runs);
     // The clock belongs to this invocation. Never save its note in the
@@ -716,6 +807,8 @@ fn run<'py>(
             .push(json!(note));
     }
     state.as_object_mut().unwrap().remove("opening_ms");
+    state.as_object_mut().unwrap().remove("prefix_bars");
+    state.as_object_mut().unwrap().remove("overlap_ms");
     state["sha256"] = json!(py.detach(|| store.finish()).map_err(io)?);
     py.import("json")?.call_method1("loads", (state.to_string(),))
 }

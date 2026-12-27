@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 from urllib.request import urlopen
 
@@ -12,6 +13,8 @@ NOWHERE = "api.exchange.invalid"  # this ending is reserved: no such computer ca
 
 
 def test_no_test_reaches_another_computer(tried: list[str]) -> None:
+    with contextlib.suppress(OSError):
+        socket.getaddrinfo("pypi.org", 443)  # allowed, and it opens the way to nobody else
     for reach in (
         lambda: socket.create_connection((NOWHERE, 443), timeout=1),
         lambda: urlopen(f"https://{NOWHERE}/bars", timeout=1),

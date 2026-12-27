@@ -8,8 +8,10 @@ the tests' own process; a program that a test starts isn't covered.
 from __future__ import annotations
 
 import ipaddress
+import socket
 import sys
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -17,7 +19,15 @@ PYPI = {"pypi.org", "files.pythonhosted.org"}
 LOOKUPS = {"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyname_ex"}
 CONNECTIONS = {"socket.connect", "socket.sendto", "socket.sendmsg"}
 _tried: list[str] = []
-_asked: set[str] = set()
+_pypis: set[str] = set()  # the addresses that its names have given
+_look_up = socket.getaddrinfo
+
+
+def _remember(host: Any, *more: Any, **named: Any) -> Any:
+    found = _look_up(host, *more, **named)
+    if host in PYPI:
+        _pypis.update(str(row[4][0]) for row in found)
+    return found
 
 
 def _here(host: str) -> bool:
@@ -40,13 +50,12 @@ def _wall(event: str, arguments: tuple[object, ...]) -> None:
     name = host.decode("ascii", "replace") if isinstance(host, bytes) else str(host or "")
     if _here(name):
         return
-    if name in PYPI:
-        _asked.add(name)
-    elif event in LOOKUPS or not _asked:  # PyPI's own addresses aren't known beforehand
+    if name not in PYPI and name not in _pypis:
         _tried.append(name)
         raise OSError(f"no test reaches another computer: {name}")
 
 
+socket.getaddrinfo = _remember
 sys.addaudithook(_wall)
 
 

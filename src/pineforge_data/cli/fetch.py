@@ -462,11 +462,13 @@ def _existing_market(path: Path, market: str) -> dict[str, Any] | None:
                 raise ValueError
         old = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
         fields = {"ticker", "type", "timezone", "session", "currency", "basecurrency", "mintick"}
-        if not isinstance(old, dict) or set(old) not in (fields, fields | {"mincontract", "pointvalue"}):
+        shapes = (fields, fields | {"mincontract", "pointvalue"})
+        if not isinstance(old, dict) or set(old) not in shapes:
             raise ValueError
+        currencies = ("currency", "basecurrency")
         if (old["ticker"] != market or old["type"] != "crypto" or old["timezone"] != "UTC"
                 or old["session"] != "24x7" or old.get("pointvalue", 1) != 1
-                or not all(isinstance(old[k], str) and old[k] for k in ("currency", "basecurrency"))):
+                or not all(isinstance(old[k], str) and old[k] for k in currencies)):
             raise ValueError
         for key in ("mintick", "mincontract", "pointvalue"):
             value = old.get(key, 1)
@@ -474,7 +476,8 @@ def _existing_market(path: Path, market: str) -> dict[str, Any] | None:
                 raise ValueError
         return old
     except (ValueError, RecursionError, OverflowError):
-        raise Refused(f"{path} isn't a matching market file for {market}. Name another one.") from None
+        why = f"{path} isn't a matching market file for {market}. Name another one."
+        raise Refused(why) from None
 
 
 def _write_market(path: Path, facts: Mapping[str, object], overwrite: bool) -> None:
@@ -671,10 +674,11 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 raise Refused(f"{args.market_file} is another name of the same file.")
             _refuse_file(args.market_file, True)
             steps = _market_facts(result)
-            if old is not None:
-                if (_existing_market(args.market_file, market) != old or old.keys() != steps.keys()
-                        or any(old[k] != steps[k] for k in old if k not in ("mintick", "mincontract"))):
-                    raise Refused(f"{args.market_file} has changed or belongs to another market.")
+            if old is not None and (
+                _existing_market(args.market_file, market) != old or old.keys() != steps.keys()
+                or any(old[k] != steps[k] for k in old if k not in ("mintick", "mincontract"))
+            ):
+                raise Refused(f"{args.market_file} has changed or belongs to another market.")
             if old != steps:
                 _write_market(args.market_file, steps, args.overwrite or old is not None)
         except Refused as refusal:

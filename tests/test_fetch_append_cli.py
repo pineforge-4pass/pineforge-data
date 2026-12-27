@@ -8,7 +8,7 @@ import pytest
 
 from pineforge_data.cli import fetch
 
-ARGS = "BINANCE:MISTUSD 1m 2020-01-01 -o daily.csv --append".split()
+ARGS = ["BINANCE:MISTUSD", "1m", "2020-01-01", "-o", "daily.csv", "--append"]
 MARKET = ["--market-file", "steps.json"]
 STEPS = {
     "ticker": "MISTUSD", "type": "crypto", "timezone": "UTC", "session": "24x7",

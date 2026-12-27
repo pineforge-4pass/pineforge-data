@@ -31,7 +31,9 @@ def origin(monkeypatch):
     return core, loopback
 
 
-@pytest.mark.parametrize("case", ["append", "resume", "stale", "wrong", "shorter", "alias", "flags"])
+@pytest.mark.parametrize("case", [
+    "append", "resume", "stale", "wrong", "shorter", "alias", "flags",
+])
 def test_append(monkeypatch, tmp_path, origin, case):
     core, loopback = origin
     adapter = house("COINBASE")

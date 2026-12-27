@@ -1,7 +1,7 @@
 use super::net::{Queue, Reply};
 use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
-use crate::store::{Store, CHANGED_PART, NO_JOURNAL};
+use crate::store::{Store, CHANGED_ORIGINAL, CHANGED_PART, LOST_ORIGINAL, NO_JOURNAL};
 use crate::{archive, market, ordered, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -478,6 +478,8 @@ fn run<'py>(
                 NO_JOURNAL => format!(
                     "The note {output}.fetching.json for the half file {output}.fetching is missing."
                 ),
+                CHANGED_ORIGINAL => format!("{output} has changed since the last start was stopped."),
+                LOST_ORIGINAL => format!("{output} is gone since the last start was stopped."),
                 _ => "This download can't safely go on.".into(),
             };
             return option(&format!(

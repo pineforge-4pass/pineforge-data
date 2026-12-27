@@ -108,7 +108,8 @@ pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append
 
 The first time, this loads everything from the first day on. After that, the same line adds
 what is new behind the last bar and says how many bars came. If it didn't run for a while, it
-fills in those days, too.
+fills in those days, too. It adds only at the end: for an earlier first day load the file anew
+with that day and `--overwrite`.
 
 It also asks for the end of the file once more: for up to a day of bars, at least ten and at
 most 1,000. An exchange can still fill in a minute hours later. Of each bar the one with more
@@ -127,14 +128,16 @@ with your own folder:
 17 1 * * * cd /home/me/prices && .venv/bin/pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append >> fetch.log 2>&1
 ```
 
-On Windows, in PowerShell:
+On a Mac take a folder outside of Documents, Desktop and Downloads: `cron` isn't let into
+those. On Windows, in PowerShell:
 
 ```powershell
 schtasks /Create /SC DAILY /ST 08:17 /TN btc-prices /TR "cmd /c C:\prices\.venv\Scripts\pineforge-fetch.exe BINANCE:BTCUSDT.P 1m 2021-01-01 -o C:\prices\btc.csv --append >> C:\prices\fetch.log 2>&1"
 ```
 
 Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
-once. The computer has to be running at that time; what it missed comes with the next run.
+once. The computer has to be running at that time, and on Windows such a task starts only while
+you are logged in and the computer isn't on battery. What it missed comes with the next run.
 What the command said stands in `fetch.log`.
 
 Binance puts each month into its archive afterwards, and on a few days a year the archive

@@ -539,12 +539,18 @@ def _why(error: Any, output: str) -> str:
     return words if kind in ("lock", "io") else str(error).removeprefix("FetchError: ")
 
 
-def _error(words: str, stays: str = "") -> None:
+def _logged(args: argparse.Namespace) -> bool:
+    """Whether a timer runs the daily line: nobody watches, and its words go into a log."""
+    return bool(args.append) and not sys.stdout.isatty() and not sys.stderr.isatty()
+
+
+def _error(words: str, stays: str = "", *, logged: bool = False) -> None:
     words = words.rstrip(".")
     # A trailing full stop can become part of a copied link.
     link = words.rpartition(" ")[2].startswith("https://")
     stop = "" if link or words.endswith(("?", "!")) else "."
-    _say(f"error: {words}{stop}{stays}", error=True)
+    when = f"{_clock(_now() // 60_000 * 60_000)} (UTC) " if logged else ""
+    _say(f"{when}error: {words}{stop}{stays}", error=True)
 
 
 def _list_markets(core: Any, text: str) -> int:
@@ -640,9 +646,9 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     }
     if args.append:
         request["append"] = True
-    scheduled = args.append and not sys.stdout.isatty() and not sys.stderr.isatty()
+    logged = _logged(args)
     progress = _Progress(start, _now() if end is None else end, show_resume=not args.json,
-                         silent=scheduled)
+                         silent=logged)
     try:
         if facts_only:
             before = args.output.lstat()
@@ -675,7 +681,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     except core.FetchError as error:
         progress.close()
         stays = _stays(output) if error.exit_code == 1 else ""
-        _error(source.explain(error.code, _why(error, output), market), stays)
+        _error(source.explain(error.code, _why(error, output), market), stays, logged=logged)
         return int(error.exit_code)
     progress.close()
     if args.append:
@@ -706,19 +712,18 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                                 f"{steps[key]} in place of {old[key]}."
                             )
         except Refused as refusal:
-            problem = f"error: {output} is ready, but {refusal}"
+            problem = f"{output} is ready, but {refusal}"
         except OSError as error:
             problem = (
-                f"error: {output} is ready, but {args.market_file} can't be written: "
-                f"{error.strerror or error}."
+                f"{output} is ready, but {args.market_file} can't be written: "
+                f"{error.strerror or error}"
             )
-        if problem and not updating:
-            problem += " The steps stand above."
+    stays = "" if updating else " The steps stand above."
     if args.json:
         public = {k: v for k, v in result.items() if k != "append_start_ms"}
         print(json.dumps(public, separators=(",", ":")))
         if problem:
-            _say(problem, error=True)
+            _error(problem, stays, logged=logged)
         return 2 if problem else 0
     details = [alignment] if alignment and args.append and not updating else []
     name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
@@ -730,6 +735,9 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         elif updating:
             _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
                  f"of {size} now, {span} (UTC, the last bar's beginning).")
+            if start < result["first_ms"] and not logged:
+                details.append("If the market is older than this file, load it anew with "
+                               "--overwrite: --append adds only at its end.")
             if changed := result["changed"]:
                 if changed == 1:
                     verb, noun = "was there is", "one"
@@ -738,11 +746,6 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 details.append(
                     f"{_bars(changed)} that {verb} different at {title} now, "
                     f"and the file has the new {noun}."
-                )
-            if start < result["first_ms"]:
-                details.append(
-                    f"{output} begins on {_clock(result['first_ms'])} (UTC). --append adds only "
-                    "at its end; for older bars load it anew with --overwrite."
                 )
         else:
             _say(
@@ -771,9 +774,9 @@ def _download(core: Any, args: argparse.Namespace) -> int:
             )
         details.append(f"sha256 {result['sha256']}")
     if details:
-        _say(" ".join(line.strip() for line in details) if scheduled else "\n".join(details))
+        _say(" ".join(line.strip() for line in details) if logged else "\n".join(details))
     if problem:
-        _say(problem, error=True)
+        _error(problem, stays, logged=logged)
     return 2 if problem else 0
 
 
@@ -792,7 +795,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         words = str(error).rstrip(".")
         if isinstance(error, FetchError) and error.code == "market":
             words += f". This version has {', '.join(houses())}"
-        _error(words)
+        _error(words, logged=_logged(args))
         return 2
 
 

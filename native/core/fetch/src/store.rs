@@ -16,6 +16,10 @@ const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
 const MISMATCH: &str = "io: CSV prefix does not match the checkpoint";
 pub(crate) const CHANGED_PART: &str = "io: partial CSV prefix does not match the checkpoint";
 pub(crate) const NO_JOURNAL: &str = "io: partial CSV has no checkpoint";
+#[cfg(feature = "python")]
+pub(crate) const CHANGED_ORIGINAL: &str = "io: original changed since append checkpoint";
+#[cfg(feature = "python")]
+pub(crate) const LOST_ORIGINAL: &str = "io: original missing since append checkpoint";
 
 pub struct Store {
     output: PathBuf,
@@ -455,7 +459,7 @@ impl Pending<'_> {
         }
         if !regular(&self.output)? {
             if record.is_some_and(|r| r.get("append_source").is_some()) {
-                return Err("io: original missing since append checkpoint".into());
+                return Err(LOST_ORIGINAL.into());
             }
             return Ok(None);
         }
@@ -479,7 +483,7 @@ impl Pending<'_> {
             let scanned = crate::append::scan(io::BufReader::new(&file), step, anchor);
             let source = match scanned {
                 Err(e) if record.is_some() && e.starts_with("option: ") => {
-                    return Err("io: original changed since append checkpoint".into());
+                    return Err(CHANGED_ORIGINAL.into());
                 }
                 other => other?,
             };
@@ -488,7 +492,7 @@ impl Pending<'_> {
         };
         if let Some(saved) = record {
             if saved["append_source"][1] != digest || saved["append_source"][0] != len {
-                return Err("io: original changed since append checkpoint".into());
+                return Err(CHANGED_ORIGINAL.into());
             }
         }
         Ok(Some(Original { history, digest, _lock: file }))

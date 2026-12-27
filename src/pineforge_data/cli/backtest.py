@@ -274,17 +274,15 @@ async def _until_final(provider: object, request: BarRequest) -> int:
 
     if not isinstance(provider, CcxtProvider):
         return min(request.end_ms, int(time.time() * 1_000))
-    said = False
-    while waiting := provider.seconds_until_final(request):
-        if not said:
-            seconds = ceil(waiting)
-            print(
-                f"Waiting {seconds} second{'s' * (seconds > 1)}: the exchange can still add "
-                "trades to its newest bar.",
-                file=sys.stderr,
-            )
-            said = True
-        await asyncio.sleep(waiting)
+    if waiting := provider.seconds_until_final(request):
+        seconds = ceil(waiting)
+        print(
+            f"Waiting {seconds} second{'s' * (seconds > 1)}: the exchange can still add "
+            "trades to its newest bar.",
+            file=sys.stderr,
+        )
+        # Once: another bar can end in the meantime. And a little longer: timers can end early.
+        await asyncio.sleep(waiting + 0.1)
     return provider.final_until(request)
 
 

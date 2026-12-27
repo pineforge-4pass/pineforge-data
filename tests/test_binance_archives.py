@@ -191,8 +191,8 @@ def test_partial_perpetual_months_have_their_own_exact_fallback(size):
 @pytest.mark.parametrize("size", ["3d", "1w"])
 def test_no_bars_longer_than_a_day(kind, size):
     # Binance counts three-day bars from each market's own first day: those of BTCUSDT.P open two
-    # days beside those of LITUSDT.P. And its week of 9 December 2019 in ETHUSDT.P shows other
-    # prices and another volume than the seven days in it.
+    # days beside those of LITUSDT.P. In a quiet market a week opens with its first trade, and a
+    # first day without one with the last close, so its weeks aren't always what the days make.
     monday = 4 * DAY
     with pytest.raises(FetchError, match=f"{size} is unavailable"):
         next(BINANCE.questions(pair(kind), size, monday, monday + 21 * DAY, True))

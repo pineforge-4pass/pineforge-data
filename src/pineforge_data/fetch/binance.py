@@ -27,7 +27,7 @@ SIZES = {
     **{f"{m}m": m * 60_000 for m in (1, 3, 5, 15, 30)},
     **{f"{h}h": h * 3_600_000 for h in (1, 2, 4, 6, 8, 12)},
     # Nothing longer. Binance counts 3d from each market's own first day, on no common grid, and
-    # some weeks of old perpetuals aren't what their days make, as in ETHUSDT.P in December 2019.
+    # in quiet markets a week of its own can open at another price than its first day.
     "1d": _DAY,
 }
 HOSTS = ["data-api.binance.vision", "fapi.binance.com", "data.binance.vision"]
@@ -37,6 +37,14 @@ _FILES = f"https://{HOSTS[2]}/data/"
 _KLINES = {"spot": _SPOT + "klines", "perpetual": _PERP + "klines"}
 _ARCHIVE = {"spot": "spot", "perpetual": "futures/um"}
 _EPOCH = date(1970, 1, 1)
+# Binance restarted its candles in the middle of bars: on 24 September 2019 (BTCUSDT.P), 11 December
+# 2019 (ETHUSDT.P), 16 and 17 January 2020 (XRPUSDT.P) bars of every size lack trades. In all
+# perpetuals of that time, compared up to 2021, nothing later does.
+_PERPETUALS_FROM = 1_580_515_200_000
+_LEFT_OUT = (
+    "Binance's bars of perpetuals before 1 February 2020 aren't used: some lack most of their "
+    "trades"
+)
 _LIMIT = 1000
 _CANDLE_WIDTH = 12  # Both endpoints include six fields after base volume.
 # Binance REST: exchangeInfo (minute REQUEST_WEIGHT and call weight), klines
@@ -110,7 +118,7 @@ def _bound(row: dict[str, object], key: str) -> int | None:
 
 def _listing(row: dict[str, object], spot: bool) -> Market | None:
     status = _field(row, "status")
-    first = stop = None
+    begins = stop = left_out = None
     if spot:
         if "contractType" in row or "marginAsset" in row or "contractSize" in row:
             raise FetchError("form", "Binance returned a contract in the spot catalogue.")
@@ -128,6 +136,8 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
         if _field(row, "marginAsset") != _field(row, "quoteAsset"):
             return None
         first = _bound(row, "onboardDate")
+        if first is not None and first < _PERPETUALS_FROM:
+            begins, left_out = _PERPETUALS_FROM, _LEFT_OUT
         # A live perpetual's deliveryDate is a placeholder, not its last bar.
         if status in ("DELIVERED", "SETTLED", "CLOSE", "DELISTED"):
             stop = _bound(row, "deliveryDate")
@@ -145,7 +155,7 @@ def _listing(row: dict[str, object], spot: bool) -> Market | None:
     return Market(
         symbol, symbol if spot else symbol + ".P", base, quote,
         "spot" if spot else "perpetual",
-        price_step, size_step, None, stop,
+        price_step, size_step, begins, stop, left_out=left_out,
     )
 
 

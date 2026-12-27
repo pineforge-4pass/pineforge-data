@@ -74,6 +74,8 @@ class House:
             "size_step": _step(market.size_step), "first_ms": market.first_ms,
             "end_ms": market.stop_ms, "volume_unit": market.volume,
         }
+        if market.left_out:
+            item["left_out"] = market.left_out
         if hasattr(self.source, "sizes_for"):
             item["sizes"] = list(self.source.sizes_for(market))
         return item

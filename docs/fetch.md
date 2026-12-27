@@ -142,10 +142,11 @@ and whether you may pass them on.**
   [`scripts`](https://github.com/pineforge-4pass/pineforge-data/tree/main/scripts) folder loads
   what the public archive has. Some of those files lack trades on a few days
   ([known issue](https://github.com/pineforge-4pass/pineforge-engine/issues/1812)).
+- **Perpetuals begin on 1 February 2020** at the earliest. On a few days before 18 January 2020,
+  Binance's own bars of its first perpetuals lack most of their trades, as on 24 September 2019
+  in `BTCUSDT.P`, so the command leaves out what lies before and says so.
 - **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `8h`, `12h` and `1d`; for
-  spot `1s` as well. Some of Binance's own weeks of old perpetuals aren't what their days make,
-  as in `ETHUSDT.P` in December 2019, so the command leaves longer bars out:
-  [make them of days](#bars-longer-than-a-day).
+  spot `1s` as well. [Longer bars](#bars-longer-than-a-day) are made of days.
 - **Where they come from:** bars come out of the month files in Binance's public archive, also
   for a part of a month, and each file is held against its published checksum; `1s` comes out
   of the day files. Where a file isn't there, the command asks Binance's public API.

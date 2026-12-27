@@ -6,7 +6,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 
 // A small check opens no files. Thereafter the log contains whole pages and
 // the not-yet-spilled suffix stays in memory. At 100M bars the file cannot
-// exceed 5.6 GB. The suffix and four cached pages together use at most 8 MiB.
+// exceed 5.6 GB. The suffix and four cached pages together use at most 8 MiB
+// unless temporary storage is unavailable and the whole log moves to RAM.
 const MEMORY_ROWS: usize = 131_072;
 const PAGE_ROWS: usize = 4_096;
 pub(crate) const RECORD: usize = 7 * 8;
@@ -17,6 +18,13 @@ const VISIT_BUDGET: u64 = 128 * MAX_ROWS as u64;
 const MEMORY_ERROR: &str = "not enough space for bars";
 const INDEX_ERROR: &str = "invalid bar storage index";
 const WORK_ERROR: &str = "bar replay work limit exceeded";
+const SEEK_ERROR: &str = "cannot seek temporary bar storage";
+const READ_ERROR: &str = "cannot read temporary bar storage";
+pub(crate) const NO_ROOM: &str = if cfg!(windows) {
+    "There is no room for the temporary file that a check of this many rows needs. Name another folder in TMP."
+} else {
+    "There is no room for the temporary file that a check of this many rows needs. Name another folder in TMPDIR."
+};
 
 type StorageResult<T> = Result<T, &'static str>;
 
@@ -72,16 +80,16 @@ struct Disk {
 
 impl Disk {
     #[cfg(not(target_arch = "wasm32"))]
-    fn new() -> StorageResult<Self> {
-        Ok(Self {
-            file: tempfile::tempfile().map_err(|_| "cannot create temporary bar storage")?,
+    fn new() -> StorageResult<Option<Self>> {
+        Ok(tempfile::tempfile().ok().map(|file| Self {
+            file,
             pages: Default::default(),
             remaining: IO_BUDGET,
-        })
+        }))
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn new() -> StorageResult<Self> {
+    fn new() -> StorageResult<Option<Self>> {
         Err("in-memory bar limit exceeded")
     }
 
@@ -95,7 +103,7 @@ impl Disk {
             .ok_or(WORK_ERROR)?;
         self.file
             .seek(SeekFrom::Start(offset))
-            .map_err(|_| "cannot seek temporary bar storage")?;
+            .map_err(|_| SEEK_ERROR)?;
         Ok(())
     }
 
@@ -119,7 +127,7 @@ impl Disk {
                 if !new {
                     self.file
                         .read_exact(&mut page.bytes)
-                        .map_err(|_| "cannot read temporary bar storage")?;
+                        .map_err(|_| READ_ERROR)?;
                 }
                 page.number = Some(number);
             }
@@ -127,11 +135,10 @@ impl Disk {
         Ok(&mut self.pages[0].bytes)
     }
 
-    fn save(&mut self) -> StorageResult<()> {
+    /// On a short write, the complete page is still first in the cache.
+    fn save(&mut self) -> StorageResult<bool> {
         self.seek(self.pages[0].number.ok_or(INDEX_ERROR)?)?;
-        self.file
-            .write_all(&self.pages[0].bytes)
-            .map_err(|_| "cannot write temporary bar storage")
+        Ok(self.file.write_all(&self.pages[0].bytes).is_ok())
     }
 }
 
@@ -140,6 +147,7 @@ pub(crate) struct BarStore {
     disk: RefCell<Option<Disk>>,
     spilled: usize,
     tail: Vec<Bar>,
+    memory_only: bool,
     reversed: bool,
     visits: Cell<u64>,
     failed: Cell<Option<&'static str>>,
@@ -197,26 +205,68 @@ impl BarStore {
         if self.reversed {
             return Err("cannot append after reversing bars");
         }
-        if self.tail.len() == MEMORY_ROWS {
-            let disk = self.disk.get_mut();
-            if disk.is_none() {
-                *disk = Some(Disk::new()?);
-            }
-            let disk = disk.as_mut().ok_or(INDEX_ERROR)?;
-            for (offset, block) in self.tail.as_chunks::<PAGE_ROWS>().0.iter().enumerate() {
-                let page = disk.page(self.spilled / PAGE_ROWS + offset, true)?;
-                for (bar, bytes) in block.iter().zip(page.as_chunks_mut::<RECORD>().0) {
-                    encode(*bar, bytes);
-                }
-                disk.save()?;
-            }
-            self.spilled += self.tail.len();
-            self.tail.clear();
+        if !self.memory_only && self.tail.len() == MEMORY_ROWS {
+            self.spill()?;
         }
         if self.tail.len() == self.tail.capacity() {
             self.tail.try_reserve(1).map_err(|_| MEMORY_ERROR)?;
         }
         self.tail.push(bar);
+        Ok(())
+    }
+
+    fn spill(&mut self) -> StorageResult<()> {
+        let disk = self.disk.get_mut();
+        if disk.is_none() {
+            *disk = Disk::new()?;
+        }
+        let Some(disk) = disk else {
+            self.memory_only = true;
+            return Ok(());
+        };
+        for (offset, block) in self.tail.as_chunks::<PAGE_ROWS>().0.iter().enumerate() {
+            let page = disk.page(self.spilled / PAGE_ROWS + offset, true)?;
+            for (bar, bytes) in block.iter().zip(page.as_chunks_mut::<RECORD>().0) {
+                encode(*bar, bytes);
+            }
+            if !disk.save()? {
+                return self.recover();
+            }
+        }
+        self.spilled += self.tail.len();
+        self.tail.clear();
+        Ok(())
+    }
+
+    // Only whole batches count. The failed page is outside that prefix on
+    // append. During an in-place rewrite it replaces a possibly torn page;
+    // take it out of the cache before reading anything that might evict it.
+    fn recover(&mut self) -> StorageResult<()> {
+        let mut disk = self.disk.get_mut().take().ok_or(INDEX_ERROR)?;
+        self.memory_only = true;
+        if self.spilled == 0 {
+            return Ok(());
+        }
+        let mut bars = Vec::new();
+        bars.try_reserve_exact((self.len() + MEMORY_ROWS).min(MAX_ROWS))
+            .map_err(|_| MEMORY_ERROR)?;
+        let changed = std::mem::take(&mut disk.pages[0]);
+        for number in 0..self.spilled / PAGE_ROWS {
+            let page = if changed.number == Some(number) {
+                changed.bytes.as_slice()
+            } else {
+                disk.page(number, false).map_err(|error| match error {
+                    SEEK_ERROR | READ_ERROR => NO_ROOM,
+                    other => other,
+                })?
+            };
+            for record in page.as_chunks::<RECORD>().0 {
+                bars.push(decode(record)?);
+            }
+        }
+        bars.append(&mut self.tail);
+        self.tail = bars;
+        self.spilled = 0;
         Ok(())
     }
 
@@ -302,6 +352,7 @@ impl BarStore {
         apply: &mut impl FnMut(Bar) -> Result<Bar, String>,
     ) -> Result<(), String> {
         self.visit(self.len())?;
+        let mut start = 0;
         if self.reversed {
             for bar in self.tail.iter_mut().rev() {
                 *bar = apply(*bar)?;
@@ -324,11 +375,23 @@ impl BarStore {
                 } {
                     encode(apply(decode(record)?)?, record);
                 }
-                disk.save()?;
+                if !disk.save()? {
+                    self.recover()?;
+                    // The current page and everything before it in emission
+                    // order have already passed through the stateful callback.
+                    if self.reversed {
+                        for bar in self.tail[..number * PAGE_ROWS].iter_mut().rev() {
+                            *bar = apply(*bar)?;
+                        }
+                    } else {
+                        start = (number + 1) * PAGE_ROWS;
+                    }
+                    break;
+                }
             }
         }
         if !self.reversed {
-            for bar in &mut self.tail {
+            for bar in &mut self.tail[start..] {
                 *bar = apply(*bar)?;
             }
         }
@@ -338,20 +401,100 @@ impl BarStore {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Bar, BarStore, MEMORY_ROWS};
+    use super::{Bar, BarStore, MEMORY_ROWS, NO_ROOM, PAGE_BYTES, PAGE_ROWS};
+    use std::io::{Seek, SeekFrom, Write};
+
+    fn bar(index: usize) -> Bar {
+        Bar {
+            line: index as u64 + 2,
+            time: index as i64,
+            prices: [1.0, 2.5, -0.0, 1.25],
+            volume: f64::NAN,
+        }
+    }
 
     fn spilled() -> BarStore {
         let mut rows = BarStore::default();
         for index in 0..MEMORY_ROWS + 3 {
-            rows.push(Bar {
-                line: index as u64 + 2,
-                time: index as i64,
-                prices: [1.0, 2.5, -0.0, 1.25],
-                volume: f64::NAN,
-            })
-            .unwrap();
+            rows.push(bar(index)).unwrap();
         }
         rows
+    }
+
+    // Freeze the file at the point where a write broke. A separate writable
+    // handle lets the test leave a partial page behind, even during a rewrite.
+    fn freeze(rows: &mut BarStore) -> tempfile::NamedTempFile {
+        let disk = rows.disk.get_mut().as_mut().unwrap();
+        let mut copy = tempfile::NamedTempFile::new().unwrap();
+        disk.file.rewind().unwrap();
+        std::io::copy(&mut disk.file, &mut copy).unwrap();
+        disk.file = std::fs::File::open(copy.path()).unwrap();
+        copy
+    }
+
+    #[test]
+    fn partial_batch_keeps_the_entire_tail_and_only_the_committed_prefix() {
+        let mut rows = spilled();
+        let mut file = freeze(&mut rows);
+        file.write_all(&vec![0x55; PAGE_BYTES + 13]).unwrap();
+        let count = 2 * MEMORY_ROWS + 7;
+        for index in rows.len()..count {
+            rows.push(bar(index)).unwrap();
+        }
+        assert!(rows.disk.get_mut().is_none());
+        assert_eq!(rows.len(), count);
+        for (index, item) in rows.iter().enumerate() {
+            assert_eq!(item.line, bar(index).line);
+            assert_eq!(item.time, bar(index).time);
+        }
+        rows.status().unwrap();
+    }
+
+    #[test]
+    fn partial_rewrite_resumes_after_the_changed_page_in_both_directions() {
+        for reverse in [false, true] {
+            let mut rows = spilled();
+            let mut file = freeze(&mut rows);
+            let mut start = 0;
+            if reverse {
+                rows.reverse();
+                start = (MEMORY_ROWS - PAGE_ROWS) * super::RECORD;
+            }
+            file.seek(SeekFrom::Start(start as u64)).unwrap();
+            let len = rows.len();
+            let mut seen = 0;
+            rows.transform(|mut item| {
+                let index = if reverse { len - 1 - seen } else { seen };
+                assert_eq!(item.time, index as i64);
+                item.time += 3 * seen as i64 + 1;
+                if seen == PAGE_ROWS / 2 {
+                    file.write_all(&[0xff; 93]).unwrap();
+                }
+                seen += 1;
+                Ok(item)
+            })
+            .unwrap();
+            assert_eq!(seen, len);
+            assert!(rows.disk.get_mut().is_none());
+            for (pos, item) in rows.iter().enumerate() {
+                let index = if reverse { len - 1 - pos } else { pos };
+                assert_eq!(item.line, bar(index).line);
+                assert_eq!(item.time, index as i64 + 3 * pos as i64 + 1);
+            }
+            rows.status().unwrap();
+        }
+    }
+
+    #[test]
+    fn missing_committed_data_during_recovery_reports_the_temp_folder() {
+        let mut rows = spilled();
+        let file = freeze(&mut rows);
+        file.as_file().set_len(1).unwrap();
+        for index in rows.len()..2 * MEMORY_ROWS {
+            rows.push(bar(index)).unwrap();
+        }
+        assert_eq!(rows.push(bar(rows.len())).unwrap_err(), NO_ROOM);
+        assert_eq!(rows.status().unwrap_err(), NO_ROOM);
     }
 
     #[test]

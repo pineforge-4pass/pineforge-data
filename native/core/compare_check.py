@@ -11,6 +11,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from importlib.machinery import EXTENSION_SUFFIXES
 from importlib.metadata import distribution
 from pathlib import Path
+from secrets import randbelow
+from time import monotonic
 from types import BuiltinFunctionType
 from unittest.mock import patch
 
@@ -73,7 +75,11 @@ def invoke(command, args):
         redirect_stdout(out),
         redirect_stderr(err),
     ):
-        status = command(args)
+        try:
+            status = command(args)
+        except SystemExit as exc:
+            # argparse exits on a command error. Still run the other checker.
+            status = exc.code
         return status, out.buffer.getvalue(), err.buffer.getvalue()
 
 
@@ -97,12 +103,34 @@ def compare(command, args):
     for name, got, wanted in zip(("status", "stdout", "stderr"), actual, expected, strict=True):
         if got != wanted:
             raise AssertionError(
-                f"{args}: {name} differs: compiled={got!r}, Python={wanted!r}"[:1000]
+                f"{args}: {name} differs: compiled={got!r}, Python={wanted!r}; "
+                f"compiled stderr ends with {actual[2][-200:]!r}"[:1000]
             )
     return actual
 
 
-def trial(folder):
+def check_case(command, path, rows, findings, options):
+    args = [str(path), *options]
+    status, screen, err = compare(command, args)
+    code, output, warning = compare(command, [*args, "--json"])
+    report = json.loads(output)
+    if (
+        status != code or code != int(bool(findings))
+        or err or bool(warning) != bool(options)
+        or report["report"] != "price-check/1"
+        or report["verdict"] != ("stop" if findings else "clean")
+        or report["data"]["rows"] != rows
+        or [(f["kind"], f["count"]) for f in report["findings"]] != findings
+        or not report["summary"] or not screen.startswith(report["summary"].encode())
+    ):
+        raise AssertionError(
+            f"{path.name}: unexpected report: {screen[:500]!r} {warning[:200]!r}"
+        )
+    print(f"{path.name}: rows={rows} status={status} screen and JSON match", flush=True)
+    return report
+
+
+def trial(folder, missing):
     from pineforge_data import _core
 
     extension = Path(_core.__file__).resolve(strict=True)
@@ -116,43 +144,57 @@ def trial(folder):
         group="console_scripts", name="pineforge-check"
     )
     command = entry.load()
-    for path, rows, findings, options in cases(folder):
-        args = [str(path), *options]
-        status, screen, err = compare(command, args)
-        code, output, warning = compare(command, [*args, "--json"])
-        report = json.loads(output)
-        if (
-            status != code or code != int(bool(findings))
-            or err or bool(warning) != bool(options)
-            or report["report"] != "price-check/1"
-            or report["verdict"] != ("stop" if findings else "clean")
-            or report["data"]["rows"] != rows
-            or [(f["kind"], f["count"]) for f in report["findings"]] != findings
-            or not report["summary"] or not screen.startswith(report["summary"].encode())
-        ):
-            raise AssertionError(
-                f"{path.name}: unexpected report: {screen[:500]!r} {warning[:200]!r}"
-            )
-        print(f"{path.name}: rows={rows} status={status} screen and JSON match", flush=True)
+    if not missing:
+        for case in cases(folder):
+            check_case(command, *case)
+        return
+
+    # Cross both the bar storage and sort thresholds. Vary the length so the
+    # checker must find the inversion at the very end of this particular file.
+    rows = 131_073 + randbelow(4096)
+    path = folder / f"missing-temp-{rows}.csv"
+    with path.open("x", encoding="ascii", newline="") as stream:
+        stream.write(HEADER)
+        stream.writelines(row(i) for i in range(rows - 2))
+        stream.write(row(rows - 1))
+        stream.write(row(rows - 2))
+    report = check_case(command, path, rows, [("times_back", 1)], [])
+    places = report["findings"][0]["places"]
+    if [place["line"] for place in places] != [rows + 1]:
+        raise AssertionError(f"{path.name}: expected the last line, got {places!r}")
 
 
 if __name__ == "__main__":
     if not sys.flags.isolated:
         raise SystemExit("use python -I -B compare_check.py")
     if len(sys.argv) == 1:
-        # Select the requested disk explicitly and bound the whole comparison, including imports.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
-            scratch = str(Path(root).resolve())
-            subprocess.run(
-                [sys.executable, "-I", "-B", __file__, scratch],
-                env=dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch),
-                check=True, timeout=60,
-            )
-            if not (Path(scratch) / "complete").is_file():
-                raise AssertionError("pineforge-check exited before completing the comparison")
+        # Start fresh for each temp selection, including libraries that cache it.
+        deadline = monotonic() + 180
+        for mode in ("ordinary", "missing"):
+            with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as root:
+                directory = Path(root).resolve()
+                scratch = str(directory / "absent" if mode == "missing" else directory)
+                subprocess.run(
+                    [sys.executable, "-I", "-B", __file__, directory, mode],
+                    env=dict(os.environ, TEMP=scratch, TMP=scratch, TMPDIR=scratch),
+                    check=True, timeout=deadline - monotonic(),
+                )
+                if not (directory / "complete").is_file():
+                    raise AssertionError(f"{mode}: exited before completing the comparison")
     else:
         directory = Path(sys.argv[1])
-        if Path(tempfile.gettempdir()).resolve() != directory or any(directory.iterdir()):
+        missing = sys.argv[2] == "missing"
+        if any(directory.iterdir()):
+            raise ValueError("expected a fresh temporary directory")
+        if missing:
+            absent = directory / "absent"
+            if absent.exists() or any(
+                os.environ[key] != str(absent) for key in ("TEMP", "TMP", "TMPDIR")
+            ):
+                raise ValueError("expected a nonexistent temporary directory")
+        elif Path(tempfile.gettempdir()).resolve() != directory:
             raise ValueError("expected a fresh temporary directory on the requested disk")
-        trial(directory)
+        trial(directory, missing)
+        if missing and absent.exists():
+            raise AssertionError("missing temporary directory was created during the trial")
         (directory / "complete").touch(exist_ok=False)

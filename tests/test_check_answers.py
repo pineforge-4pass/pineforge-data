@@ -271,6 +271,7 @@ def test_a_closing_of_minutes_beside_days_is_refused(
 def test_an_hour_a_day_can_be_named_as_what_it_is(run: Run) -> None:
     """A thin market with one hourly bar each day looks like days."""
     _write([day.replace(hour=16) for day in _share(390)], _zoned)
+    assert "If each bar is only 60 minutes long, say --bar 60 as well" in run("--closing 60", 2)
     said = run("--bar 60 --closing 60", 0)
     assert "from 6 January 2025 20:30" in said and "apart" not in said
 

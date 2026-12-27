@@ -734,7 +734,7 @@ class _Reader:
         title = cell(self.layout.names or [], clock_column)
         if names.is_beginning(title):
             self.closing = None  # These are openings already: moved, they'd come too early.
-        month_first = evidence.month_first(self.told)
+        month_first = evidence.month_first(self.told, column)
         if month_first is None:
             self._ask("day_first", first.end)
             return

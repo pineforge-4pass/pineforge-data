@@ -330,7 +330,8 @@ def _against_distances(
     apart, named = size_words(own.name), size_named(args.bar)
     if args.closing is not None and own.ms >= DAY and (named is None or named.ms >= DAY) and clear:
         raise ValueError(f"--closing {args.closing}: the bars in this file begin {apart} apart. "
-                         f"{_DAYS_AT_THEIR_END}")
+                         f"{_DAYS_AT_THEIR_END}. If each bar is only "
+                         f"{size_words(args.closing)} long, say --bar {args.closing} as well")
     for option, name in (("--bar", args.bar), ("--closing", args.closing)):
         size = size_named(name)
         if size is None or size.ms <= own.ms:

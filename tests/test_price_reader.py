@@ -574,6 +574,17 @@ def test_a_paired_later_close_proves_an_opening_even_at_an_offset_midnight() -> 
     assert seen.order == ["dates_only", *["row"] * 5]
 
 
+def test_an_answer_on_day_and_month_counts_from_the_first_row_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many rows of 01/01 say nothing about the order, so the answer may not be passed over."""
+    monkeypatch.setattr("pineforge_data.price_check.reader._MAX_WAITING", 3)
+    stamps = [f"01/01/2025 00:0{minute}" for minute in range(4)] + ["01/02/2025 00:00"]
+    for first, last in [(True, "2025-02-01"), (False, "2025-01-02")]:
+        seen = events(daily(stamps), day_first=first, clock="UTC")
+        assert seen.rows[-1]["time"] == utc_ms(last) and len(seen.rows) == 5
+
+
 def test_a_close_time_heading_alone_never_dates_a_day_earlier() -> None:
     stamps = [f"2025-03-{day:02}T00:00:00Z" for day in range(7, 12)]
     text = daily(stamps).replace("time,", "close_time,")

@@ -525,12 +525,14 @@ class Evidence:
             not order.intraday or corrected_daily
         )
 
-    def month_first(self, told: Mapping[str, object]) -> bool | None:
-        if not self.ambiguous:
+    def month_first(self, told: Mapping[str, object], column: TimeColumn) -> bool | None:
+        if not (column.form or "").startswith("d"):
             return False
         first = told.get("day_first", told.get("dayFirst"))
         if first is not None:  # Dates that contradict the answer are reported with their lines.
             return not first
+        if not self.ambiguous:
+            return False
         if self.day.broken != self.month.broken:
             return self.day.broken
         return False if self.day.broken else None

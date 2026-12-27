@@ -126,8 +126,8 @@ echo '{"path": "btc.csv"}' > btc-bars.json
 pineforge-backtest --pine strategy.pine --provider csv --provider-config btc-bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
 ```
 
-At the end it says how many trades there were and the net profit. Everything else stands in
-`report.json`; an older report of that name is replaced.
+At the end it gives the trade count, net profit, number of bars and when the last bar began
+in UTC. The full report is in `report.json`; an older report of that name is replaced.
 
 ### Bars of other lengths
 

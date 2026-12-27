@@ -7,6 +7,8 @@ import pytest
 
 from pineforge_data.cli import backtest
 
+ONE_BAR = " 1 bar, to 1970-01-01 00:00 (UTC, the last bar's beginning).\n"
+
 
 @pytest.fixture
 def result(tmp_path, monkeypatch):
@@ -61,7 +63,32 @@ def test_saved_report_and_bare_json(result, capsys, pretty, name, count, net, ca
         said = capsys.readouterr()
         assert not said.err
         assert Path(name).read_text() == original
-        assert said.out == f"{prefix}{line}\n"
+        assert said.out == prefix + line + ONE_BAR
+
+
+@pytest.mark.parametrize(("size", "step", "opening"), [
+    ("1m", 60_000, "2024-02-29 18:14"),
+    ("1s", 1_000, "2024-02-29 00:18:14"),
+])
+def test_saved_line_uses_all_loaded_bars_and_the_actual_last_opening(
+    result, capsys, size, step, opening,
+):
+    # Two warmup bars are loaded. The requested end is later than the last bar.
+    start = 1_709_164_800_000
+    rows = "".join(f"{start + n * step},1,3,1,2,10\n" for n in range(1095))
+    Path("prices.csv").write_text("timestamp,open,high,low,close,volume\n" + rows)
+    result["summary"] = {"total_trades": 8, "net_pnl": 123.45}
+    assert invoke(
+        "--timeframe", size, "--warmup-bars", "2", "--start", str(start + 2 * step),
+        "--end", str(start + 1100 * step), "--output", "report.json",
+    ) == 0
+    data = json.loads(Path("report.json").read_text())["data"]
+    assert (data["bars"], data["requested_bars"]) == (1095, 1093)
+    assert data["last_bar_ms"] == start + 1094 * step
+    assert capsys.readouterr().out == (
+        "report.json: 8 trades, net profit 123.45 (1.2 %). "
+        f"1,095 bars, to {opening} (UTC, the last bar's beginning).\n"
+    )
 
 
 def test_open_position_entry_fee_is_in_both_profit_figures(result, capsys):
@@ -69,7 +96,7 @@ def test_open_position_entry_fee_is_in_both_profit_figures(result, capsys):
     result["summary"] = {"total_trades": 0, "net_pnl": -20.0}
     result["metrics"]["all"] = {"net_profit": 0.0, "net_profit_pct": 0.0}
     assert invoke("--output", "report.json") == 0
-    assert capsys.readouterr().out == "report.json: 0 trades, net profit -20.00 (-0.2 %).\n"
+    assert capsys.readouterr().out == "report.json: 0 trades, net profit -20.00 (-0.2 %)." + ONE_BAR
 
 
 @pytest.mark.parametrize("capital", [None, 0, -1000, True, "10000", 1e-320, 10**400])
@@ -79,7 +106,7 @@ def test_amount_only_without_usable_capital(result, capsys, capital):
     else:
         result["fingerprint"]["provenance"]["strategy"]["initial_capital"] = capital
     assert invoke("--output", "report.json") == 0
-    assert capsys.readouterr().out == "report.json: 61 trades, net profit -1,123.40.\n"
+    assert capsys.readouterr().out == "report.json: 61 trades, net profit -1,123.40." + ONE_BAR
     assert json.loads(Path("report.json").read_text())["backtest"] == result
 
 
@@ -87,7 +114,9 @@ def test_amount_only_without_usable_capital(result, capsys, capital):
 def test_metrics_are_not_required_for_the_percentage(result, capsys, metrics):
     result["metrics"] = metrics
     assert invoke("--output", "report.json") == 0
-    assert capsys.readouterr().out == "report.json: 61 trades, net profit -1,123.40 (-11.2 %).\n"
+    assert capsys.readouterr().out == (
+        "report.json: 61 trades, net profit -1,123.40 (-11.2 %)." + ONE_BAR
+    )
 
 
 @pytest.mark.parametrize("fields", [

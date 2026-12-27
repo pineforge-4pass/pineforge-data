@@ -36,6 +36,7 @@ from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
 from ._output import OutputRefused, files_named, look_at_output
+from .fetch import _bars, _clock
 
 # The first bytes of a report, as it is and with --pretty.
 _REPORT = (
@@ -494,8 +495,9 @@ def _finite_amount(value: JsonValue) -> TypeGuard[int | float]:
     )
 
 
-def _say_result(path: Path, backtest: JsonValue) -> None:
+def _say_result(path: Path, payload: dict[str, JsonValue]) -> None:
     """Use the same net amount, including open-position entry fees, for both figures."""
+    backtest = payload.get("backtest")
     match backtest:
         case {"summary": {"total_trades": count, "net_pnl": net}}:
             if type(count) is not int or not _finite_amount(net):
@@ -511,7 +513,13 @@ def _say_result(path: Path, backtest: JsonValue) -> None:
                 if isfinite(pct):
                     percentage = f" ({pct:.1f} %)"
     trades = "trade" if count == 1 else "trades"
-    print(f"{path}: {count:,} {trades}, net profit {net:,.2f}{percentage}.")
+    span = ""
+    match payload.get("data"):
+        case {"bars": bars, "last_bar_ms": last} if (
+            type(bars) is int and bars > 0 and type(last) is int and 0 <= last < 253_402_300_800_000
+        ):
+            span = f" {_bars(bars)}, to {_clock(last)} (UTC, the last bar's beginning)."
+    print(f"{path}: {count:,} {trades}, net profit {net:,.2f}{percentage}.{span}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -552,7 +560,7 @@ def main(argv: list[str] | None = None) -> int:
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
             if replaced:
                 print("Your older report of this name was replaced.")
-            _say_result(args.output, payload.get("backtest"))
+            _say_result(args.output, payload)
         return 0
     except Exception as exc:
         if rendered is not None and args.output is not None:

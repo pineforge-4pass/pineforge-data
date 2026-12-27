@@ -95,8 +95,9 @@ def candles(step, a, b):
 
 @pytest.mark.parametrize("case", [
     "one-minute", "no-minute", "filled", "partial-day", "after-request", "malformed",
+    "minutes-across-empty-page",
 ])
-def test_days_before_trade_one(tmp_path, coinbase, case):
+def test_days_before_trade_one(tmp_path, coinbase, case, monkeypatch):
     core, adapter, loopback, replies = coinbase
     day = int(datetime(2015, 1, 8, tzinfo=UTC).timestamp())
     replies[PROBE] = (200, [dict(trade_id=1, time="2023-01-08T01:24:56.500Z")])
@@ -108,14 +109,20 @@ def test_days_before_trade_one(tmp_path, coinbase, case):
         expected.extend([url] * times)
 
     start = day
-    first = day
     stop = day + 3 * 60
     rows = [(day + 60, 7)]
     days = [[day, 1, 5, 3, 4, 7]]
-    if case in ("one-minute", "no-minute"):
-        # First candle is on the very first day of the second page.
-        start = day - 300 * DAY
-        answer(DAY, start, day, [])
+    if case == "minutes-across-empty-page":
+        # An empty page of days need not mean empty minutes. Align the
+        # next day page with a minute-page boundary so even a downloader
+        # that skips the first stretch gets a valid (but incomplete) file.
+        monkeypatch.setattr(adapter.source, "PER_MINUTE", 60_000)
+        start = day - (300 * DAY // (299 * 60)) * (299 * 60)
+        answer(DAY, start // DAY * DAY, day, [])
+        rows = [(start, 0), (day - 60, 0), (day, 0), (day + 120, 0)]
+        days = [[day, 1, 5, 3, 4, 0]]
+    elif case in ("one-minute", "no-minute"):
+        start = day - 60
         if case == "no-minute":
             rows = []
     elif case == "filled":
@@ -123,7 +130,7 @@ def test_days_before_trade_one(tmp_path, coinbase, case):
         stop = day + 601 * 60
         rows = [(t, 0) for t in range(day, stop, 60)]
     elif case == "partial-day":
-        first = start = day + 14 * 3600
+        start = day + 14 * 3600
         stop = start + 3 * 60
         rows = [(start, 2), (start + 120, 5)]
     elif case == "after-request":
@@ -132,14 +139,15 @@ def test_days_before_trade_one(tmp_path, coinbase, case):
     elif case == "malformed":
         # Keeping just the well-formed row would discard the last minute
         # before midnight. The entire page is inconclusive.
-        first = start = day + DAY - 60
+        start = day + DAY - 60
         stop = start + 3 * 60
         rows = [(start, 7)]
         days = [[day + DAY, 1, 5, 3, 4, 7], [day + 1, 1, 5, 3, 4, 7]]
-    answer(DAY, day, day + 300 * DAY, days)
+    cursor = day if case == "minutes-across-empty-page" else start // DAY * DAY
+    answer(DAY, cursor, cursor + 300 * DAY, days)
 
     low, high, op, close = (1, 1, 1, 1) if case == "filled" else (1, 5, 3, 4)
-    for a in range(first, stop, 299 * 60):
+    for a in range(start, stop, 299 * 60):
         b = min(a + 299 * 60, stop)
         data = [[t, low, high, op, close, v] for t, v in reversed(rows) if a <= t < b]
         # Quiet and zero-volume pages are read twice by the native downloader.
@@ -153,11 +161,10 @@ def test_days_before_trade_one(tmp_path, coinbase, case):
                end_ms=stop * 1000, output=str(path))
     with loopback.server(replies) as calls:
         result = core.fetch(req, adapter)
-    assert calls == expected
     assert result["bars"] == len(rows)
+    assert calls == expected
     assert result["missing_bars"] == (stop - start) // 60 - len(rows)
-    outside = dict(a=start * 1000, b=first * 1000, count=(first - start) // 60, kind="outside")
-    assert result["gaps"] == ([outside] if first > start else [])
+    assert result["gaps"] == []
     assert result["first_ms"] == (rows[0][0] * 1000 if rows else None)
     assert result["last_ms"] == (rows[-1][0] * 1000 if rows else None)
     raw = b"timestamp,open,high,low,close,volume\n" + b"".join(

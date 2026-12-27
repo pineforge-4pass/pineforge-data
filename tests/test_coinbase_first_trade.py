@@ -61,14 +61,21 @@ def test_exact_daily_coverage_before_trade_one(days):
     )
 
 
-def test_daily_opening_respects_partial_day_and_does_not_refuse_earlier_requests():
+def test_any_daily_candle_keeps_the_entire_requested_range():
     a = TRADE_DAY - 602 * DAY
     partial = a + 14 * 3_600_000
-    assert witness(partial, body(day_row(a))) == partial
+    assert witness(partial, body(day_row(a))) is None
     observed = a + 302 * DAY
     rows = body(day_row(observed + DAY), day_row(observed))
-    assert witness(partial, b"[]", rows) == observed
+    assert witness(partial, b"[]", rows) is None
     assert witness(partial, b"[]", rows, end=observed) is None
+
+
+def test_only_empty_lists_confirm_the_time_before_trade_one():
+    start = TRADE_DAY - 301 * DAY
+    assert witness(start, b" [ ]\n", b"[]") == EXACT // 60_000 * 60_000
+    for page in (b"null", b"false", b"0", b'""', b"[{}]", b"[] trailing"):
+        assert witness(start, b"[]", page) is None
 
 
 @pytest.mark.parametrize("bad", [

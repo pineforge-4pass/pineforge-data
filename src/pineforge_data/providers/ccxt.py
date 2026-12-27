@@ -576,11 +576,12 @@ class CcxtProvider:
             cut_by_limit=len(bars) == request.limit,
         )
         if waiting_s:
+            seconds = ceil(waiting_s)
             warnings.warn(
                 IncompleteBarsWarning(
-                    f"{self.name} {request.instrument.symbol} {request.timeframe}: the bar that has "
-                    "just ended isn't among these bars, because the exchange can still add trades "
-                    f"to it. Ask again in {ceil(waiting_s)} seconds."
+                    f"{self.name} {request.instrument.symbol} {request.timeframe}: the bar that "
+                    "has just ended isn't among these bars, because the exchange can still add "
+                    f"trades to it. Ask again in {seconds} second{'s' * (seconds > 1)}."
                 ),
                 stacklevel=2,
             )

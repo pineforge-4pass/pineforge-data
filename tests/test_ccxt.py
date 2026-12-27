@@ -418,7 +418,7 @@ def test_a_bar_counts_from_half_a_minute_behind_its_end(
     assert provider.seconds_until_final(request) == waiting
     assert [str(warning.message) for warning in said] == [
         "ccxt:fake BTC/USDT 1m: the bar that has just ended isn't among these bars, because the "
-        f"exchange can still add trades to it. Ask again in {waiting} seconds."
+        f"exchange can still add trades to it. Ask again in {waiting} second{'s' * (waiting > 1)}."
     ] * (waiting > 0)
 
 

@@ -46,11 +46,12 @@ def local_market(monkeypatch, source):
 
 
 @pytest.mark.parametrize("venue,limit", [("BYBIT", 1000), ("OKX", 300), ("COINBASE", 299)])
-@pytest.mark.parametrize("start,stop", [
-    (FEB - 4 * 365 * DAY, END), (FEB - DAY, END), (FEB + DAY + MINUTE, END),
-    (FEB - 2 * DAY, FEB - DAY),
-], ids=["years-before", "opening-day", "after", "wholly-before"])
-def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
+@pytest.mark.parametrize("start,stop,legacy", [
+    (FEB - 4 * 365 * DAY, END, False), (FEB - DAY, END, False),
+    (FEB + DAY + MINUTE, END, False), (FEB - 2 * DAY, FEB - DAY, False),
+    (FEB + DAY + MINUTE, END, True), (FEB - DAY, END, True),
+], ids=["years-before", "opening-day", "after", "wholly-before", "old-listed", "old-null"])
+def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
 
@@ -68,7 +69,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
     minutes = {
         t: ([str(t), "3", "5", "1", "4", str(i)] if venue == "COINBASE"
             else [str(t), "3.00", "5.10", "1", "4.03", f"{i}.007"])
-        for i, t in enumerate(range(FIRST, END, MINUTE), 1)
+        for i, t in enumerate(range(FIRST - MINUTE, END, MINUTE), 1)
     }
 
     def serve(handler):
@@ -114,7 +115,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
     part = tmp_path / "bars.csv.fetching"
     journal = tmp_path / "bars.csv.fetching.json"
     req = dict(market=f"{venue}:MISTUSD", size="1m", start_ms=start, end_ms=stop, output=str(path))
-    first = max(start, FIRST)
+    first = start if legacy else max(start, FIRST)
     width = limit * MINUTE
     month, day, hour, minute = {
         "BYBIT": ("M", "D", "60", "1"), "OKX": ("1Mutc", "1Dutc", "1H", "1m"),
@@ -158,7 +159,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
 
     def expected(stop):
         return b"timestamp,open,high,low,close,volume\n" + b"".join(
-            (",".join(row) + "\n").encode() for t, row in minutes.items() if first <= t < stop
+            (",".join(row) + "\n").encode() for t, row in minutes.items() if max(first, FIRST) <= t < stop
         )
 
     def cut(update):
@@ -174,34 +175,94 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
             assert not path.exists() and not part.exists() and not journal.exists()
             check_probes(trace)
             return
-        with pytest.raises(KeyboardInterrupt):
-            core.fetch(req, adapter, cut)
+        # A previous adapter recorded the listing even if it preceded the
+        # request. The new one instead finds an earlier row and returns None.
+        after_launch = start > FIRST
+        with monkeypatch.context() as old:
+            if legacy:
+                old.delattr(adapter.source, "oldest")
+            if legacy and after_launch:
+                read = adapter.read_markets
+
+                def listed(*args):
+                    catalogue = read(*args)
+                    for item in catalogue["items"]:
+                        item["first_ms"] = FIRST
+                    return catalogue
+
+                old.setattr(adapter, "read_markets", listed)
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(req, adapter, cut)
         checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-        assert checkpoint["opening_ms"] == (FIRST if start < FIRST else None)
+        assert checkpoint["opening_ms"] == (FIRST if after_launch == legacy else None)
         assert checkpoint["next_ms"] == first + width < END
         assert not path.exists() and part.read_bytes() == expected(first + width)
+        if legacy and not after_launch:
+            # A page before launch is queried twice, including at an upgrade.
+            assert trace[0] == pages[0]
+            assert checkpoint["bars"] == max(0, (first + width - FIRST) // MINUTE)
+            trace.clear()
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(req, adapter, cut)
+            again = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
+            assert again["opening_ms"] is None and again["next_ms"] == first + 2 * width
+            assert part.read_bytes() == expected(first + 2 * width)
+            trace.clear()
+            result = core.fetch(req, adapter)
+            trace.clear()
+            fresh = tmp_path / "fresh.csv"
+            core.fetch(dict(req, output=str(fresh)), adapter)
+            assert path.read_bytes() == fresh.read_bytes() == expected(END)
+            assert result["missing_bars"] == (FIRST - start) // MINUTE
+            assert not part.exists() and not journal.exists()
+            return
         assert trace[-1:] == pages[:1]
         probes = trace[:-1]
-        check_probes(probes)
+        if legacy:
+            assert not probes
+        else:
+            check_probes(probes)
 
-        # Starting the store would truncate this uncommitted tail. Check a
-        # changed opening before that happens, only when a trim was proved.
+        # Starting the store would truncate this uncommitted tail. A newly
+        # discovered earlier minute makes the saved trim unsafe.
         with part.open("ab") as stream:
             stream.write(b"unfinished row")
         if start < FIRST:
             saved = part.read_bytes(), journal.read_bytes()
             trace.clear()
-            opening += MINUTE
+            opening -= MINUTE
             with pytest.raises(core.FetchError, match="another first bar"):
                 core.fetch(req, adapter)
             check_probes(trace)
             assert not path.exists()
             assert (part.read_bytes(), journal.read_bytes()) == saved
 
+            # No bound at all cannot justify skipping a prefix either.
+            with monkeypatch.context() as old:
+                old.delattr(adapter.source, "oldest")
+                with pytest.raises(core.FetchError, match="another first bar"):
+                    core.fetch(req, adapter)
+                assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
+
+            # A later opening cannot invalidate the older, wider coverage.
+            # Interrupt again to verify that the stored bound never advances.
+            opening = FIRST + MINUTE
+            trace.clear()
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(req, adapter, cut)
+            check_probes(trace[:-1])
+            assert trace[-1:] == pages[1:2]
+            checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
+            assert checkpoint["opening_ms"] == FIRST
+            assert part.read_bytes() == expected(first + 2 * width)
+
         opening = FIRST
         trace.clear()
         result = core.fetch(req, adapter)
-        assert trace == probes + pages[1:]
+        if legacy:
+            probes = trace[:1]
+            check_probes(probes)
+        assert trace == probes + pages[2 if start < FIRST else 1:]
         assert not part.exists() and not journal.exists()
         trace.clear()
         fresh = tmp_path / "fresh.csv"

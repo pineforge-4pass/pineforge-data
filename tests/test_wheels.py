@@ -28,6 +28,17 @@ WINDOWS = "cp311-abi3-win_amd64"
 PLAIN = "py3-none-any"
 
 
+def test_trial_requires_a_tag_before_opening_the_distribution(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [sys.executable, "-I", str(ROOT / "scripts/try_wheels.py"),
+         "--dist", str(tmp_path / "absent"), "--tries", str(ROOT / "native/core")],
+        capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == 2, result.stderr
+    assert "--tag" in result.stderr.splitlines()[-1]
+    assert "Traceback" not in result.stderr
+
+
 def built(tag: str) -> dict[str, bytes]:
     """What native/core/build.sh lays down on the system of this tag."""
     library, program = f"library for {tag}".encode(), head(tag) + f"program for {tag}".encode()

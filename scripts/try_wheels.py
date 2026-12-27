@@ -142,14 +142,16 @@ def look(tag: str, version: str | None, tries: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, help="the folder with the finished files")
-    parser.add_argument("--tag", help=f"what pip has to take here, for example {PLAIN}")
+    # The child receives its expected tag via --installed instead.
+    tag = parser.add_mutually_exclusive_group(required=True)
+    tag.add_argument("--tag", help=f"what pip has to take here, for example {PLAIN}")
+    tag.add_argument("--installed", help=argparse.SUPPRESS)
     parser.add_argument(
         "--tries", type=Path, required=True, help="the folder with parts.txt and its try_*.py"
     )
-    parser.add_argument("--installed", help=argparse.SUPPRESS)
     parser.add_argument("--version", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if args.installed:
+    if args.installed is not None:
         look(args.installed, args.version, args.tries)
         return
     dist, tries = args.dist.resolve(), args.tries.resolve()

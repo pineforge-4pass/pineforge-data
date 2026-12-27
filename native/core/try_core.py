@@ -42,4 +42,5 @@ for part, names in (
             assert callable(getattr(_core, name)), name
         else:
             assert not hasattr(_core, name), f"unexpected export: {name}"
-print(_core.__file__)
+# A redirected Windows console may not be able to encode the installation path.
+print(ascii(_core.__file__))

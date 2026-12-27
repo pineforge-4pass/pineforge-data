@@ -117,6 +117,7 @@ fn public_url(url: &str, hosts: &[String]) -> Option<Url> {
 }
 
 enum Problem {
+    Unanswered(String),
     Retry(String, Option<u64>, SystemTime),
     Invalid(String),
     Trust,
@@ -142,7 +143,7 @@ fn transport_error(error: reqwest::Error, host: &str) -> Problem {
     } else {
         format!("The connection to {host} broke off")
     };
-    Problem::Retry(message, None, SystemTime::now())
+    Problem::Unanswered(message)
 }
 
 fn retry_after(headers: &BTreeMap<String, String>) -> Result<(Option<u64>, SystemTime), Problem> {
@@ -315,6 +316,8 @@ impl Queue {
         let retry_error = |msg: String| failure(py, "retry", &msg, range);
         let mut attempt = 0;
         let mut throttles = 0;
+        let mut unanswered_since: Option<Instant> = None;
+        let mut notified = false;
         loop {
             let slot = self.pace.reserve(self.now()).map_err(retry_error)?;
             while let Some(left) = slot.checked_sub(self.now()).filter(|&n| n > 0) {
@@ -322,11 +325,25 @@ impl Queue {
                 py.check_signals()?;
             }
             py.check_signals()?;
+            // Only announce a real retry. Count its backoff, but never a wait
+            // before the first unanswered request or a slow response body.
+            if !notified && unanswered_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(10)) {
+                let host = target.host_str().unwrap_or_default();
+                self.notice(py, format!("No answer from {host} yet. Trying again.\n"))?;
+                notified = true;
+            }
+            let started = Instant::now();
             self.requests += 1;
             let reply = interruptible(py, self.client.clone(), target.clone())?;
             self.pace.completed(self.now()).map_err(retry_error)?;
             let (why, instructed, reference, restart) = match reply {
+                Err(Problem::Unanswered(message)) => {
+                    unanswered_since.get_or_insert(started);
+                    throttles = 0;
+                    (message, None, SystemTime::now(), None)
+                }
                 Err(Problem::Retry(message, wait, reference)) => {
+                    unanswered_since = None;
                     throttles = 0;
                     (message, wait, reference, None)
                 }
@@ -336,6 +353,7 @@ impl Queue {
                     "{} sent more than 64 MiB for one question", self.venue
                 ), range)),
                 Ok(reply) => {
+                    unanswered_since = None;
                     let received = SystemTime::now();
                     let decision = house.call_method1("classify", (
                         question, reply.status, &reply.headers, PyBytes::new(py, &reply.body),

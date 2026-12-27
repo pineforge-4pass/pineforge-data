@@ -679,33 +679,36 @@ fn run<'py>(
         for question in download.questions(cursor, stop, true)?.try_iter()? {
             let q = question?;
             let b = Download::bounds(&q, cursor, stop, step)?;
-            let (rows, holes) = download.page(&q, cursor, b, &mut state)?;
-            if quiet {
-                let missing = (b - cursor) / step - rows.len() as i64;
-                state["missing_bars"] = json!(state["missing_bars"].as_i64().unwrap() + missing);
-            } else {
-                for (a, b) in holes { gap(&mut state, a, b, step, "empty"); }
-            }
+            let (rows, _) = download.page(&q, cursor, b, &mut state)?;
             fresh.extend(rows);
             cursor = b;
         }
         if cursor != stop {
             return Err(failure(py, "format", "Incomplete overlap plan", Some((cursor, stop))));
         }
-        let (added, changed) = old.compare(&fresh).map_err(io)?;
+        let update = old.merge(fresh).map_err(io)?;
+        // Only holes in the union are missing. The venue may have omitted
+        // openings this file already contains, including its last bar.
+        let (rows, holes) = ordered(update.rows, first, stop, step, anchor, stop)
+            .map_err(|s| option(&s))?;
+        if quiet {
+            state["missing_bars"] = json!((stop - first) / step - rows.len() as i64);
+        } else {
+            for (a, b) in holes { gap(&mut state, a, b, step, "empty"); }
+        }
         let kept = old.bars - old.overlap.len() as u64;
         state["prefix_bars"] = json!(kept);
         state["overlap_ms"] = json!(first);
-        state["added"] = json!(added);
-        state["changed"] = json!(changed);
-        state["bars"] = json!(kept + fresh.len() as u64);
-        state["first_ms"] = json!(if kept > 0 { old.first } else { fresh[0].ms });
-        state["last_ms"] = json!(fresh.last().unwrap().ms);
+        state["added"] = json!(update.added);
+        state["changed"] = json!(update.changed);
+        state["bars"] = json!(kept + rows.len() as u64);
+        state["first_ms"] = json!(old.first);
+        state["last_ms"] = json!(old.last);
         state["requests"] = json!(download.queue.requests);
         state["next_ms"] = json!(stop);
         state["plan_complete"] = json!(stop == last);
         state["archive_rechecks"] = json!(ARCHIVE_POLICY);
-        Some((old, fresh))
+        Some((old, rows))
     } else { None };
     let mut store = Store::begin(pending, source.map(|s| s.sha256.as_str())).map_err(io)?;
     if store.checkpoint().is_some() {
@@ -741,7 +744,7 @@ fn run<'py>(
                 notice.call1((state["bars"].as_u64(), ms))?;
             }
         }
-        let questions = download.questions(cursor, last, window.is_some())?;
+        let questions = download.questions(cursor, last, false)?;
         let mut plan = questions.try_iter()?;
         while let Some(q) = plan.next().transpose()? {
             let b = Download::bounds(&q, cursor, last, step)?;

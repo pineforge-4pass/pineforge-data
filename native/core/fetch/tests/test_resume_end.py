@@ -32,7 +32,7 @@ def origin(monkeypatch):
 
 
 @pytest.mark.parametrize("case", [
-    "append", "resume", "stale", "wrong", "shorter", "alias", "flags",
+    "append", "resume", "stale", "wrong", "half", "shorter", "alias", "flags",
 ])
 def test_append(monkeypatch, tmp_path, origin, case):
     core, loopback = origin
@@ -64,16 +64,21 @@ def test_append(monkeypatch, tmp_path, origin, case):
     for a, b in [(24, 48), (48, 347), (347, 355)]:
         url = urlsplit(source._url("MIST-USD", hour, stamp(a), stamp(b)))
         urls.append(url.path + "?" + url.query)
-        replies[urls[-1]] = (200, [[stamp(i) // 1000, 1, 5, 2, 2 if case == "wrong" else 4, i+1]
-                                   for i in range(a, b) if i not in (31, 100)])
+        # The venue omitted 31, filled 30, revised 47 and now has less volume at 32.
+        # Of 22 common bars the half case matches only 11 (36 through 46).
+        replies[urls[-1]] = (200, [
+            [stamp(i) // 1000, 1, 5, 2, 2 if case == "wrong" or (case == "half" and i < 36)
+             else 4, 1 if i == 32 else i + 1]
+            for i in range(a, b) if i not in (31, 100)
+        ])
     with loopback.server(replies) as calls:
-        if case in ("flags", "shorter", "wrong"):
+        if case in ("flags", "shorter", "wrong", "half"):
             with pytest.raises(core.FetchError) as bad:
                 core.fetch(req, adapter)
             assert bad.value.exit_code == 2 and path.read_bytes() == old
             assert calls == ([] if case == "flags" else ["/products"] + (
-                [urls[0], urls[0]] if case == "wrong" else []))
-            if case == "wrong":
+                [urls[0], urls[0]] if case in ("wrong", "half") else []))
+            if case in ("wrong", "half"):
                 assert "matches" in str(bad.value)
             # An unaccepted market must not claim this file against the
             # corrected command or leave a half download behind.
@@ -103,11 +108,11 @@ def test_append(monkeypatch, tmp_path, origin, case):
         result = core.fetch(req, adapter)
         assert calls == (["/products", urls[2]] if case == "resume" else
                          ["/products", urls[0], urls[0], urls[1], urls[1], urls[2]])
-        expected = prefix + b"".join(line(i) for i in range(24, 355) if i not in (31, 100))
+        expected = prefix + b"".join(line(i) for i in range(24, 355) if i != 100)
         assert path.read_bytes() == expected and result["sha256"] == sha256(expected).hexdigest()
-        assert (result["added"], result["changed"], result["bars"]) == (307, 2, 332)
+        assert (result["added"], result["changed"], result["bars"]) == (307, 1, 333)
         assert result["first_ms"] == OLD and result["last_ms"] == stamp(354)
-        assert result["missing_bars"] == 2 and result["gaps"] == []
+        assert result["missing_bars"] == 1 and result["gaps"] == []
 
 
 @pytest.mark.parametrize("case", [
@@ -385,7 +390,7 @@ def test_resume_across_archives(monkeypatch, tmp_path, origin):
         "/fapi/v1/exchangeInfo": (200, {"symbols": []}),
         base + "0&limit=1": (200, rows[:1]), jan: (404, {}), feb: (404, {}),
     }
-    for a, b in [(start, cut_at), (cut_at, OLD), (start, OLD), (OLD, LATER)]:
+    for a, b in [(start, cut_at), (cut_at, OLD), (start, OLD), (OLD, LATER), (cut_at, LATER)]:
         page = f"{base}{a}&endTime={b - 1}&limit={(b - a) // MINUTE}"
         replies[page] = 200, [row for row in rows if a <= row[0] < b]
 
@@ -431,6 +436,14 @@ def test_resume_across_archives(monkeypatch, tmp_path, origin):
         assert result["end_ms"] == LATER
         assert jan + ".CHECKSUM" in calls and feb in calls
         other = core.fetch(dict(req, output=str(fresh)), adapter)
+        daily = tmp_path / "daily.csv"
+        core.fetch(dict(req, output=str(daily), end_ms=cut_at), adapter)
+        calls.clear()
+        appended = core.fetch(dict(req, output=str(daily), append=True), adapter)
+        assert jan + ".CHECKSUM" in calls and feb in calls
+        assert daily.read_bytes() == fresh.read_bytes()
+        assert appended["added"] == (LATER - cut_at) // MINUTE
+        assert appended["changed"] == 0
     assert result["bars"] == len(rows)
     for field in ("end_ms", "stop_ms", "bars", "missing_bars", "gaps", "sha256"):
         assert result[field] == other[field]

@@ -17,15 +17,19 @@ pub(crate) struct Source {
     pub(crate) sha256: String,
 }
 
+#[derive(Debug)]
+pub(crate) struct Update {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) added: u64,
+    pub(crate) changed: u64,
+}
+
 impl Source {
-    /// Compare the complete, validated exchange window, excluding later bars.
-    /// Returns (new openings, corrected or removed openings).
-    pub(crate) fn compare(&self, fresh: &[Row]) -> Result<(u64, u64), String> {
-        let mut old = self.overlap.iter().peekable();
+    /// Keep both sets of openings, but only after verifying the market on
+    /// the openings they have in common. Absences are not disagreements.
+    pub(crate) fn merge(&self, fresh: Vec<Row>) -> Result<Update, String> {
         let mut previous = None;
-        let mut added = 0;
-        let mut unchanged = 0;
-        for row in fresh {
+        for row in &fresh {
             if !(self.overlap_ms..=self.last).contains(&row.ms) {
                 return Err("option: opening outside the requested overlap".into());
             }
@@ -33,27 +37,22 @@ impl Source {
                 return Err("option: overlap openings must be strictly increasing".into());
             }
             previous = Some(row.ms);
-            while old.next_if(|prior| prior.ms < row.ms).is_some() {}
-            let Some(prior) = old.next_if(|prior| prior.ms == row.ms) else {
-                added += 1;
-                continue;
-            };
-            let mut same = true;
-            for (a, b) in prior.fields.iter().zip(&row.fields) {
-                if a != b && crate::value(a)? != crate::value(b)? {
-                    same = false;
-                    break;
-                }
-            }
-            if same {
-                unchanged += 1;
-            }
         }
-        if unchanged == 0 {
-            return Err("option: no bar matches the existing CSV; check the market or bar size".into());
+        let received = fresh.len();
+        let mut rows = self.overlap.clone();
+        // apply records each insertion and each numeric disagreement once,
+        // including those where the file's higher volume wins.
+        let changes = crate::archive::apply(&mut rows, fresh)?;
+        let added = rows.len() - self.overlap.len();
+        let common = received - added;
+        let same = received - changes.len();
+        if same <= common / 2 {
+            return Err(format!(
+                "option: {same} matches among {common} shared bars; check the market or bar size"
+            ));
         }
-        // Every other old opening was either revised or absent from the answer.
-        Ok((added, self.overlap.len() as u64 - unchanged))
+        let direct = changes.iter().filter(|(_, side)| *side == "interface").count();
+        Ok(Update { rows, added: added as u64, changed: (direct - added) as u64 })
     }
 }
 
@@ -80,8 +79,8 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
     if step <= 0 {
         return Err("option: expected a positive grid interval".into());
     }
-    // Count complete slots, including the last one even for weekly bars.
-    let slots = (86_400_000 / step).clamp(1, 1000);
+    let slots = (86_400_000 / step).clamp(10, 1000);
+    let span = slots.saturating_mul(step);
     let mut tail: VecDeque<(Row, u64)> = VecDeque::new();
     let mut digest = Sha256::new();
     let mut raw = Vec::new();
@@ -125,8 +124,7 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
         }
         last = row.ms;
         let end = last.checked_add(step).ok_or("option: CSV interval end overflow")?;
-        // slots * step is at most a day, or exactly one larger step.
-        overlap_ms = (end - slots * step).max(*first.get_or_insert(last));
+        overlap_ms = (end - span).max(*first.get_or_insert(last));
         while tail.front().is_some_and(|(old, _)| old.ms < overlap_ms) {
             tail.pop_front();
         }
@@ -152,32 +150,84 @@ mod tests {
     }
 
     #[test]
-    fn compare_requires_one_whole_bar_not_just_its_opening() {
+    fn append_daily_checks_ten_places_even_when_the_last_bar_changed() {
+        let day = 86_400_000_i64;
+        let mut csv = HEADER.to_owned();
+        for index in 0..12 {
+            csv.push_str(&format!("{},1,3,1,2,{}\n", index * day, index + 1));
+        }
+        let source = scan(csv.as_bytes(), day, 0).unwrap();
+        assert_eq!(source.overlap_ms, 2 * day);
+        let mut fresh = source.overlap.clone();
+        fresh.last_mut().unwrap().fields[4] = "13".into();
+        let update = source.merge(fresh).unwrap();
+        assert_eq!((update.added, update.changed), (0, 1));
+        assert_eq!(update.rows[9].fields[4], "13");
+    }
+
+    #[test]
+    fn append_requires_a_strict_majority_of_shared_openings() {
+        let source = read(concat!(
+            "0,1,3,1,2,1\n60000,1,3,1,2,2\n120000,1,3,1,2,3\n",
+            "180000,1,3,1,2,4\n240000,1,3,1,2,5\n",
+        )).unwrap();
+        let mut fresh = source.overlap[..4].to_vec();
+        for row in &mut fresh[1..] {
+            row.fields[3] = "3".into();
+        }
+        assert!(source.merge(fresh.clone()).is_err(), "one still minute shared");
+        fresh[1] = source.overlap[1].clone();
+        assert!(source.merge(fresh.clone()).is_err(), "exactly half shared");
+        fresh[2] = source.overlap[2].clone();
+        let update = source.merge(fresh).unwrap();
+        assert_eq!((update.added, update.changed), (0, 1));
+        assert_eq!(update.rows[3].fields[3], "3");
+    }
+
+    #[test]
+    fn append_never_counts_an_omission_or_thinner_answer_as_a_repair() {
+        let source = read(concat!(
+            "0,1,3,1,2,4\n60000,1,3,1,2,5\n120000,1,3,1,2,6\n",
+            "180000,1,3,1,2,7\n",
+        )).unwrap();
+        let mut fresh = source.overlap[..3].to_vec();
+        fresh[1].fields[4] = "4".into();
+        let update = source.merge(fresh).unwrap();
+        assert_eq!((update.added, update.changed), (0, 0));
+        assert_eq!(update.rows, source.overlap);
+    }
+
+    #[test]
+    fn compare_requires_all_five_numbers_not_just_the_opening() {
         let source = read("0,1,3,1,2,4\n60000,1,3,1,2,4\n").unwrap();
         for field in 0..5 {
             let mut fresh = source.overlap.clone();
             for row in &mut fresh {
                 row.fields[field].push_str(".0000000000000000000000000001");
             }
-            let err = source.compare(&fresh).unwrap_err();
+            let err = source.merge(fresh).unwrap_err();
             assert!(err.starts_with("option:") && err.contains("market") && err.contains("size"));
         }
     }
 
     #[test]
-    fn compare_counts_sparse_fills_deletions_and_corrections() {
+    fn merge_counts_sparse_fills_and_corrections_but_never_deletes() {
         let source = read(concat!(
             "0,1,2,1,1,0\n180000,1,2,1,1,0\n",
             "240000,1,2,1,1,0\n60060000,1,2,1,1,0\n",
         )).unwrap();
         let mut fresh = read(concat!(
-            "120000,1,2,1,1,0\n240000,1,2,1,1,8\n",
+            "120000,1,2,1,1,0\n180000,1,2,1,1,0\n240000,1,2,1,1,8\n",
             "300000,1,2,1,1,0\n360000,1,2,1,1,0\n60060000,1.00,2,1,1,0E-2\n",
         )).unwrap().overlap;
-        assert_eq!(source.compare(&fresh).unwrap(), (3, 2));
-        fresh[1].fields[4] = "0".into();
+        let update = source.merge(fresh.clone()).unwrap();
+        assert_eq!((update.added, update.changed), (3, 1));
+        assert_eq!(update.rows[2].fields[4], "8");
+        fresh[2].fields[4] = "0".into();
         fresh.pop();
-        assert_eq!(source.compare(&fresh[1..]).unwrap(), (2, 2));
+        let update = source.merge(fresh[1..].to_vec()).unwrap();
+        assert_eq!((update.added, update.changed), (2, 0));
+        assert_eq!(update.rows.last(), source.overlap.last());
     }
 
     #[test]
@@ -188,18 +238,18 @@ mod tests {
             let fresh: Vec<_> = times.iter().map(|&ms| Row {
                 ms, ..source.overlap[0].clone()
             }).collect();
-            assert!(source.compare(&fresh).is_err(), "{times:?}");
+            assert!(source.merge(fresh).is_err(), "{times:?}");
         }
     }
 
     #[test]
     fn compare_preserves_spelling_and_all_significant_digits() {
-        let source = read("0,1.00,2,1,1,0E-2\n60000,1,2,1,1,9007199254740992\n").unwrap();
-        let fresh = read("0,1,2.00,10e-1,1.0,0\n60000,1,2,1,1,9007199254740993\n").unwrap().overlap;
-        assert_eq!(source.compare(&fresh).unwrap(), (0, 1));
-        assert_eq!(source.compare(&source.overlap).unwrap(), (0, 0));
-        assert_eq!(source.overlap[0].fields[0], "1.00");
-        assert_eq!(fresh[0].fields[1], "2.00");
+        let source = read("0,1.00,2,1,1,0E-2\n60000,1,2,1,1,9007199254740992\n120000,1,2,1,1,3\n").unwrap();
+        let fresh = read("0,1,2.00,10e-1,1.0,0\n60000,1,2,1,1,9007199254740993\n120000,1,2,1,1,3\n").unwrap().overlap;
+        let update = source.merge(fresh).unwrap();
+        assert_eq!((update.added, update.changed), (0, 1));
+        assert_eq!(update.rows[0], source.overlap[0]);
+        assert_eq!(update.rows[1].fields[4], "9007199254740993");
     }
 
     #[test]
@@ -256,13 +306,13 @@ mod tests {
         let got = scan(file.as_bytes(), 10, -7).unwrap();
         assert_eq!((got.overlap_ms, got.overlap.len()), (3, 2));
         assert_eq!(got.prefix_bytes, HEADER.len() as u64);
-        // Three complete seven-hour slots fit; a fourth would reach beyond a day.
+        // Even long intervals retain up to ten places.
         let file = format!("{HEADER}0,1,2,1,1,0\n25200000,1,2,1,1,0\n75600000,1,2,1,1,0\n");
         let got = scan(file.as_bytes(), 25_200_000, 0).unwrap();
-        assert_eq!((got.overlap_ms, got.overlap.len()), (25_200_000, 2));
+        assert_eq!((got.overlap_ms, got.overlap.len()), (0, 3));
         let file = format!("{HEADER}0,1,2,1,1,0\n604800000,1,2,1,1,0\n");
         let got = scan(file.as_bytes(), 604_800_000, 0).unwrap();
-        assert_eq!((got.overlap_ms, got.overlap.len()), (604_800_000, 1));
+        assert_eq!((got.overlap_ms, got.overlap.len()), (0, 2));
     }
 
     #[test]

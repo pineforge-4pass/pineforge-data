@@ -107,9 +107,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--market-file", type=Path, metavar="FILE",
         help="also write the market's price step and size step, for pineforge-backtest --syminfo",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--overwrite", action="store_true", help="replace files of these names that are there"
     )
+    mode.add_argument("--append", action="store_true", help="update the end of a price file")
     parser.add_argument("--json", action="store_true", help="print the result as one line of JSON")
     parser.add_argument(
         "--markets", metavar="EXCHANGE[:TEXT]", help="list the markets whose name has this text"
@@ -443,6 +445,38 @@ def _refuse_file(path: Path, overwrite: bool) -> None:
         raise Refused(f"{path} is there already. Name another file, or add --overwrite.")
 
 
+def _existing_market(path: Path, market: str) -> dict[str, Any] | None:
+    """Accept only the two small market-file shapes this command writes."""
+    if not path.exists():
+        return None
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError
+        return dict(pairs)
+
+    try:
+        with path.open("rb") as stream:
+            data = stream.read(65537)
+            if len(data) > 65536 or os.fstat(stream.fileno()).st_nlink != 1:
+                raise ValueError
+        old = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
+        fields = {"ticker", "type", "timezone", "session", "currency", "basecurrency", "mintick"}
+        if not isinstance(old, dict) or set(old) not in (fields, fields | {"mincontract", "pointvalue"}):
+            raise ValueError
+        if (old["ticker"] != market or old["type"] != "crypto" or old["timezone"] != "UTC"
+                or old["session"] != "24x7" or old.get("pointvalue", 1) != 1
+                or not all(isinstance(old[k], str) and old[k] for k in ("currency", "basecurrency"))):
+            raise ValueError
+        for key in ("mintick", "mincontract", "pointvalue"):
+            value = old.get(key, 1)
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                raise ValueError
+        return old
+    except (ValueError, RecursionError, OverflowError):
+        raise Refused(f"{path} isn't a matching market file for {market}. Name another one.") from None
+
+
 def _write_market(path: Path, facts: Mapping[str, object], overwrite: bool) -> None:
     """Clean up failed writes. Without overwrite, keep a file that arrived in the meantime."""
 
@@ -564,7 +598,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     # A file published just before a stop still needs the downloader to finish its journal.
     journal = f"{output}.fetching.json"
     facts_only = (
-        args.market_file is not None and not args.overwrite
+        args.market_file is not None and not args.overwrite and not args.append
         and args.output.is_file() and not os.path.lexists(journal)
     )
     for path in (args.output, args.market_file):
@@ -577,14 +611,19 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         if not os.access(path.parent, os.W_OK | os.X_OK):
             raise Refused(f"{path} can't be written: Permission denied")
     _refuse_file(args.output, True)
+    old = None
     if args.market_file is not None:
         if _one_name(args.output, args.market_file):
             raise Refused("the price file and the market file need two names")
-        _refuse_file(args.market_file, args.overwrite)
+        _refuse_file(args.market_file, args.overwrite or args.append)
+        if args.append:
+            old = _existing_market(args.market_file, market)
     request = {
         "market": f"{venue}:{market}", "size": size, "start_ms": start, "end_ms": end,
         "output": output, "overwrite": args.overwrite,
     }
+    if args.append:
+        request["append"] = True
     progress = _Progress(start, _now() if end is None else end, show_resume=not args.json)
     try:
         if facts_only:
@@ -621,13 +660,23 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         _error(source.explain(error.code, _why(error, output), market), stays)
         return int(error.exit_code)
     progress.close()
+    if args.append:
+        needed = {"added", "changed", "bars", "first_ms", "last_ms", "sha256"}
+        if not needed.issubset(result):
+            raise Refused("the downloader did not return a complete --append result")
     problem = ""
     if args.market_file is not None:
         try:
             if _one_name(args.output, args.market_file):
                 raise Refused(f"{args.market_file} is another name of the same file.")
             _refuse_file(args.market_file, True)
-            _write_market(args.market_file, _market_facts(result), args.overwrite)
+            steps = _market_facts(result)
+            if old is not None:
+                if (_existing_market(args.market_file, market) != old or old.keys() != steps.keys()
+                        or any(old[k] != steps[k] for k in old if k not in ("mintick", "mincontract"))):
+                    raise Refused(f"{args.market_file} has changed or belongs to another market.")
+            if old != steps:
+                _write_market(args.market_file, steps, args.overwrite or old is not None)
         except Refused as refusal:
             problem = f"error: {output} is ready, but {refusal} The steps stand above."
         except OSError as error:
@@ -643,10 +692,20 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
-        _say(
-            f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
-            "beginning)."
-        )
+        if args.append:
+            if not result["added"] and not result["changed"]:
+                _say(f"{output}: nothing new since {_clock(result['last_ms'])} (UTC).")
+            else:
+                _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
+                     f"of {size} now, {span} (UTC, the last bar's beginning).")
+                _say(f"{_bars(result['changed'])} changed.")
+            if start < result["first_ms"]:
+                _say(f"The file begins on {_clock(result['first_ms'])} (UTC).")
+        else:
+            _say(
+                f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
+                "beginning)."
+            )
     else:
         _say(f"{output}: no bars of {size}, {name}.")
     _say("\n".join(_report(result, facts, size)))
@@ -673,6 +732,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args = build_parser().parse_args(argv)
     try:
+        if args.append and args.markets is not None:
+            raise Refused("--append cannot be used with --markets")
         core = _compiled()
         if args.markets is not None:
             return _list_markets(core, args.markets)

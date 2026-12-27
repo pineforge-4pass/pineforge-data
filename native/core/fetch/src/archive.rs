@@ -100,7 +100,11 @@ pub(crate) fn apply(rows: &mut Vec<Row>, live: Vec<Row>) -> Result<Changes, Stri
 }
 
 #[cfg(any(feature = "python", test))]
-pub(crate) fn record(ranges: &mut Vec<serde_json::Value>, changes: Changes, step: i64) {
+pub(crate) fn record(
+    ranges: &mut Vec<serde_json::Value>,
+    changes: impl IntoIterator<Item = (i64, &'static str)>,
+    step: i64,
+) {
     use serde_json::json;
     const DAY: i64 = 86_400_000;
     for (ms, source) in changes {
@@ -117,6 +121,31 @@ pub(crate) fn record(ranges: &mut Vec<serde_json::Value>, changes: Changes, step
         }
         ranges.push(json!([ms, ms, 1, source]));
     }
+}
+
+/// Compare the winners, not the archive alone. Missing references count in
+/// hours; when an hour is thin we cannot identify which of its bars lost trades.
+#[cfg(any(feature = "python", test))]
+pub(crate) fn audit(
+    mut rows: &[Row], hours: &[Row], a: i64, b: i64, step: i64,
+    doubts: &mut Vec<serde_json::Value>,
+) -> Result<(), String> {
+    for left in (a..b).step_by(HOUR as usize) {
+        let (part, rest) = rows.split_at(rows.partition_point(|row| row.ms < left + HOUR));
+        rows = rest;
+        let Ok(i) = hours.binary_search_by_key(&left, |hour| hour.ms) else {
+            record(doubts, [(left, "uncompared")], HOUR);
+            continue;
+        };
+        let mut volume = bigdecimal::BigDecimal::default();
+        for row in part {
+            volume += value(&row.fields[4])?;
+        }
+        if volume * 100 < value(&hours[i].fields[4])? * 99 {
+            record(doubts, part.iter().map(|row| (row.ms, "thin")), step);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -148,6 +177,26 @@ mod tests {
         hours.pop();
         assert_eq!(windows(&rows, &hours, 0, 21_600_000, 900_000).unwrap(),
                    [(3_600_000, 10_800_000), (14_400_000, 21_600_000)]);
+    }
+
+    #[test]
+    fn audit_reports_strict_shortfalls_and_counts_absent_hours_separately() {
+        let mut rows = month(6, &[]);
+        for (i, row) in rows.iter_mut().enumerate() {
+            row.ms = i as i64 * HOUR / 2;
+            row.fields[4] = "49.5".into();
+        }
+        rows[3].fields[4] = "49.4999999999999999999999".into();
+        let mut hours = vec![rows[0].clone(), rows[2].clone()];
+        for hour in &mut hours {
+            hour.fields[4] = "100".into();
+        }
+        let mut doubts = vec![];
+        audit(&rows, &hours, 0, 3 * HOUR, HOUR / 2, &mut doubts).unwrap();
+        assert_eq!(doubts, [
+            serde_json::json!([HOUR, HOUR + HOUR / 2, 2, "thin"]),
+            serde_json::json!([2 * HOUR, 2 * HOUR, 1, "uncompared"]),
+        ]);
     }
 
     #[test]

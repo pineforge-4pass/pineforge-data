@@ -167,15 +167,15 @@ fn read_row<'data, 'spec>(
     auto_header: bool,
 ) -> Result<Option<Row>, String> {
     let time = cell(spec.columns[0])?;
-    if auto_header && !decimal(time.trim()) {
-        // A short error message is not a header for this layout.
-        for &col in &spec.columns[1..] {
-            cell(col)?;
+    if auto_header && !decimal(&time) {
+        // A damaged timestamp alone does not make a row a header.
+        let mut header = true;
+        for &col in spec.columns[1..].iter().chain(spec.closed.iter().map(|(col, _)| col)) {
+            header &= !decimal(&cell(col)?);
         }
-        if let Some((col, _)) = spec.closed {
-            cell(col)?;
+        if header {
+            return Ok(None);
         }
-        return Ok(None);
     }
     let ms = timestamp(&time, spec.unit)?;
     let mut fields = [String::new(), String::new(), String::new(), String::new(), String::new()];
@@ -284,6 +284,9 @@ fn json_rows(body: &[u8], path: &[Value], spec: &Layout<'_>) -> Result<Vec<Row>,
 }
 
 fn csv_rows(body: &[u8], skip: Option<usize>, spec: &Layout<'_>) -> Result<Vec<Row>, String> {
+    // csv strips a leading UTF-8 BOM before exposing the first field.
+    let marked_time = skip.is_none() && spec.columns[0] == Column::Index(0)
+        && body.starts_with(b"\xef\xbb\xbf");
     let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(body);
     let mut rows = Vec::new();
     for (i, record) in reader.records().enumerate() {
@@ -293,6 +296,9 @@ fn csv_rows(body: &[u8], skip: Option<usize>, spec: &Layout<'_>) -> Result<Vec<R
         }
         spec.check_width(record.len())
             .map_err(|e| format!("CSV record {}: {e}", i + 1))?;
+        if i == 0 && marked_time && record.get(0).is_some_and(decimal) {
+            return Err("CSV record 1: expected an integer timestamp".into());
+        }
         let cell = |col| match col {
             Column::Index(n) => record.get(n).map(Cow::Borrowed)
                 .ok_or_else(|| format!("missing CSV index {n}")),
@@ -454,6 +460,52 @@ mod tests {
             assert!(decode(format!("yes,{t},1,2,1,2,3\n").as_bytes(), &spec).is_err());
         }
         assert!(decode(b"yes,1700000000,1,2,1,2,3\nyes,time,o,h,l,c,v\n", &spec).is_err());
+    }
+
+    #[test]
+    fn csv_auto_rejects_a_damaged_first_time() {
+        let mut spec = layout("csv");
+        spec["skip"] = json!("auto");
+        for time in ["bad", "", " 60000", "60000 "] {
+            let data = format!("{time},1,2,1,2,3\n120000,1,2,1,2,3\n");
+            let err = decode(data.as_bytes(), &spec).unwrap_err();
+            assert_eq!(err, "CSV record 1: expected an integer timestamp");
+        }
+    }
+
+    #[test]
+    fn csv_auto_rejects_a_raw_bom_on_the_first_time() {
+        let mut spec = layout("csv");
+        spec["skip"] = json!("auto");
+        let err = decode("\u{feff}60000,1,2,1,2,3\n".as_bytes(), &spec).unwrap_err();
+        assert_eq!(err, "CSV record 1: expected an integer timestamp");
+        let data = "\u{feff}t,o,h,l,c,v\n60000,1,2,1,2,3\n";
+        assert_eq!(decode(data.as_bytes(), &spec).unwrap()[0].ms, 60000);
+    }
+
+    #[test]
+    fn csv_auto_rejects_a_quoted_bom_on_the_first_time() {
+        let mut spec = layout("csv");
+        spec["skip"] = json!("auto");
+        let err = decode("\"\u{feff}60000\",1,2,1,2,3\n".as_bytes(), &spec).unwrap_err();
+        assert_eq!(err, "CSV record 1: expected an integer timestamp");
+    }
+
+    #[test]
+    fn csv_auto_header_checks_only_selected_cells_including_the_closed_flag() {
+        let spec = json!({"format":"csv", "columns":[2,4,5,3,6,1], "unit":"ms",
+                          "skip":"auto", "closed":[7,"1"]});
+        let data = b"42,v,t,l,o,h,c,done\n43,3,60000,1,1,2,2,1\n";
+        let rows = decode(data, &spec).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ms, 60000);
+        assert_eq!(rows[0].fields, ["1", "2", "1", "2", "3"]);
+        assert_eq!(decode(b"42,v,t,l,o,h,c\n", &spec).unwrap_err(),
+            "CSV record 1: missing CSV index 7");
+        for data in ["42,2.3E-04,t,l,o,h,c,done\n", "42,v,t,l,o,h,c,0\n"] {
+            assert_eq!(decode(data.as_bytes(), &spec).unwrap_err(),
+                "CSV record 1: expected an integer timestamp");
+        }
     }
 
     #[test]

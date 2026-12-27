@@ -142,19 +142,60 @@ fn sync_dir(path: &Path) -> Result<(), String> {
 
 #[cfg(windows)]
 fn claim_writer(path: &Path) -> Result<File, String> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-    // No other handle may open or replace this name. The kernel also
-    // retires it on process death. Never claim or delete a pre-existing file.
-    OpenOptions::new().write(true).create_new(true).share_mode(0)
-        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE).open(path)
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists || e.raw_os_error() == Some(32) {
-                format!("lock: another download is writing this file ({})", path.display())
-            } else {
-                io_error(e)
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_SHARE_DELETE: u32 = 4;
+    const DELETE: u32 = 0x0001_0000;
+    let busy = |e: io::Error| {
+        if e.kind() == io::ErrorKind::AlreadyExists || e.raw_os_error() == Some(32) {
+            format!("lock: another download is writing this file ({})", path.display())
+        } else {
+            io_error(e)
+        }
+    };
+    let flags = FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT;
+    if !regular(path)? {
+        return OpenOptions::new().write(true).create_new(true).share_mode(0)
+            .custom_flags(flags).open(path).map_err(busy);
+    }
+    // A power failure can leave our empty name. Deny data access while
+    // checking it; never open a foreign file with delete-on-close to inspect it.
+    let guard = OpenOptions::new().access_mode(0).share_mode(FILE_SHARE_DELETE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map_err(busy)?;
+    let meta = guard.metadata().map_err(io_error)?;
+    if !meta.is_file() || meta.len() != 0 || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(format!("exists: {} is not an empty lock file", path.display()));
+    }
+    let writer = OpenOptions::new().access_mode(DELETE).share_mode(0)
+        .custom_flags(flags).open(path).map_err(busy)?;
+    drop(guard);
+    Ok(writer)
+}
+
+// A Windows scanner may briefly deny replacement or removal. Only retry
+// the same final file operation, never the writes that precede it.
+fn file_step<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    #[cfg(not(windows))]
+    return operation();
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        let end = Instant::now() + Duration::from_secs(2);
+        loop {
+            match operation() {
+                Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && Instant::now() < end => {
+                    std::thread::sleep(Duration::from_millis(40).min(end.saturating_duration_since(Instant::now())));
+                    #[cfg(feature = "python")]
+                    if pyo3::Python::try_attach(|py| py.check_signals().is_err()) == Some(true) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "download interrupted"));
+                    }
+                }
+                other => return other,
             }
-        })
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -210,12 +251,15 @@ fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File
     {
         // Close the source too. This permits replacement on volumes that
         // cannot rename open files, without a gap in writer exclusion.
-        let temp = temp.into_temp_path();
-        if create {
-            temp.persist_noclobber(path).map_err(|e| claim_error(e.error))?;
-        } else {
-            temp.persist(path).map_err(|e| io_error(e.error))?;
-        }
+        let mut source = Some(temp.into_temp_path());
+        file_step(|| {
+            let temp = source.take().ok_or(io::ErrorKind::NotFound)?;
+            let result = if create { temp.persist_noclobber(path) } else { temp.persist(path) };
+            result.map_err(|e| {
+                source = Some(e.path);
+                e.error
+            })
+        }).map_err(claim_error)?;
         Ok(None)
     }
     #[cfg(not(windows))]
@@ -576,7 +620,11 @@ impl Store {
             self.commit(checkpoint.as_ref(), true)?;
             #[cfg(windows)]
             drop(self.csv);
-            publish(&self.part, &self.output, self.overwrite).map_err(|e| {
+            file_step(|| publish(&self.part, &self.output, self.overwrite)).map_err(|e| {
+                #[cfg(windows)]
+                if e.kind() == io::ErrorKind::Interrupted {
+                    return io_error(e);
+                }
                 #[cfg(windows)]
                 if self.overwrite && matches!(e.raw_os_error(), Some(5 | 32)) && self.output.is_file() {
                     return format!(
@@ -603,7 +651,7 @@ impl Store {
             fs::remove_file(&self.part).map_err(io_error)?;
             sync_dir(&self.output)?;
         }
-        fs::remove_file(&self.journal).map_err(io_error)?;
+        file_step(|| fs::remove_file(&self.journal)).map_err(io_error)?;
         // The output is durable. A lost cleanup merely restores a journal
         // that the next invocation can verify and retire.
         let _ = sync_dir(&self.output);
@@ -753,6 +801,121 @@ mod tests {
         assert!(error.contains("XY 1m"), "{error}");
         let resumed = Store::open(&path, "XY 1m", false).unwrap();
         assert_eq!(resumed.checkpoint(), Some(&gap));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn an_abandoned_empty_lock_resumes_the_exact_prefix() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("power.csv");
+        let lock = dir.path().join("power.csv.fetching.lock");
+        let mut writer = Store::open(&path, "XY", false).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        drop(writer);
+        fs::write(&lock, []).unwrap();
+        let mut resumed = Store::open(&path, "XY", false).unwrap();
+        assert_eq!(resumed.checkpoint(), Some(&json!(1)));
+        resumed.append(&[row(60000)], &json!(2)).unwrap();
+        resumed.finish().unwrap();
+        assert!(!lock.exists());
+        let other = dir.path().join("whole.csv");
+        let mut whole = Store::open(&other, "XY", false).unwrap();
+        whole.append(&[row(0), row(60000)], &json!(2)).unwrap();
+        whole.finish().unwrap();
+        assert_eq!(fs::read(path).unwrap(), fs::read(other).unwrap());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_held_empty_lock_still_excludes_a_second_writer() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("busy.csv");
+        let lock = dir.path().join("busy.csv.fetching.lock");
+        let held = OpenOptions::new().write(true).create_new(true)
+            .share_mode(0).open(&lock).unwrap();
+        let why = Store::open(&path, "XY", true).err().unwrap();
+        assert!(why.starts_with("lock: another download"), "{why}");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        drop(held);
+        assert_eq!(fs::read(lock).unwrap(), b"");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_foreign_lock_is_named_and_left_untouched() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("other.csv");
+        let lock = dir.path().join("other.csv.fetching.lock");
+        fs::write(&lock, b"mine").unwrap();
+        let refused = || {
+            let why = Store::open(&path, "XY", true).err().unwrap();
+            assert!(why.starts_with("exists:") && why.contains("other.csv.fetching.lock"), "{why}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        };
+        refused();
+        assert_eq!(fs::read(&lock).unwrap(), b"mine");
+        fs::remove_file(&lock).unwrap();
+        fs::create_dir(&lock).unwrap();
+        refused();
+        assert!(lock.is_dir());
+    }
+
+    #[cfg(windows)]
+    fn deny_delete(path: &std::path::Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        OpenOptions::new().read(true).share_mode(3).open(path).unwrap()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_short_scanner_hold_allows_checkpoint_and_publication() {
+        use std::time::Duration;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("scan.csv");
+        let journal = dir.path().join("scan.csv.fetching.json");
+        let mut writer = Store::open(&path, "XY", false).unwrap();
+        let release_later = |file| std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(file);
+        });
+        let scanner = release_later(deny_delete(&journal));
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        scanner.join().unwrap();
+        drop(writer);
+        let resumed = Store::open(&path, "XY", false).unwrap();
+        assert_eq!(resumed.checkpoint(), Some(&json!(1)));
+        let part = dir.path().join("scan.csv.fetching");
+        let expected = fs::read(&part).unwrap();
+        let scanner = release_later(deny_delete(&part));
+        resumed.finish().unwrap();
+        scanner.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_long_scanner_hold_is_bounded_and_keeps_the_previous_checkpoint() {
+        use std::time::{Duration, Instant};
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("slow.csv");
+        let journal = dir.path().join("slow.csv.fetching.json");
+        let mut writer = Store::open(&path, "XY", false).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        let scanner = deny_delete(&journal);
+        let start = Instant::now();
+        let why = writer.append(&[row(60000)], &json!(2)).unwrap_err();
+        assert!(why.starts_with("io:"), "{why}");
+        assert!((Duration::from_millis(1800)..Duration::from_secs(5)).contains(&start.elapsed()));
+        drop(scanner);
+        assert!(writer.finish().is_err());
+        assert!(!path.exists());
+        let mut resumed = Store::open(&path, "XY", false).unwrap();
+        assert_eq!(resumed.checkpoint(), Some(&json!(1)));
+        resumed.append(&[row(60000)], &json!(2)).unwrap();
+        resumed.finish().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 3);
     }
 
     #[test]

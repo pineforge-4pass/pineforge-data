@@ -30,7 +30,8 @@ impl Reply {
 
 pub(super) struct Queue {
     client: Client,
-    venue: String,
+    pub venue: String,
+    pub live_progress: bool,
     hosts: Vec<String>,
     clock: Instant,
     pace: Pace,
@@ -59,7 +60,7 @@ enum Problem {
 
 const TRUST: &str = "Cannot verify the HTTPS certificate. Install or update ca-certificates and check SSL_CERT_FILE.";
 
-fn transport_error(error: reqwest::Error) -> Problem {
+fn transport_error(error: reqwest::Error, host: &str) -> Problem {
     // reqwest deliberately omits the underlying TLS cause from Display.
     let mut cause = error.source();
     while let Some(inner) = cause {
@@ -69,7 +70,14 @@ fn transport_error(error: reqwest::Error) -> Problem {
         }
         cause = inner.source();
     }
-    Problem::Retry(error.without_url().to_string(), None, SystemTime::now())
+    let message = if error.is_timeout() && !error.is_connect() {
+        format!("{host} sent nothing for 30 seconds")
+    } else if error.is_connect() || error.is_builder() {
+        format!("No connection to {host}")
+    } else {
+        format!("The connection to {host} broke off")
+    };
+    Problem::Retry(message, None, SystemTime::now())
 }
 
 fn retry_after(headers: &BTreeMap<String, String>) -> Result<(Option<u64>, SystemTime), Problem> {
@@ -83,7 +91,8 @@ fn retry_after(headers: &BTreeMap<String, String>) -> Result<(Option<u64>, Syste
 
 fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Reply, Problem> {
     const LIMIT: usize = 64 * 1024 * 1024;
-    let mut response = client.get(target).send().map_err(transport_error)?;
+    let host = target.host_str().unwrap_or_default().to_owned();
+    let mut response = client.get(target).send().map_err(|e| transport_error(e, &host))?;
     let status = response.status().as_u16();
     let mut headers = BTreeMap::new();
     for (name, value) in response.headers() {
@@ -112,8 +121,18 @@ fn get(client: &Client, target: Url, cancel: &mpsc::Receiver<()>) -> Result<Repl
             Ok(n) if body.len() + n > LIMIT => return Err(Problem::TooLarge),
             Ok(n) => body.extend_from_slice(&buf[..n]),
             Err(e) => {
-                let (wait, now) = retry_after(&headers)?;
-                return Err(Problem::Retry(e.to_string(), wait, now));
+                // A malformed hint must not hide the failed read. A usable
+                // deadline still applies even when the body was cut short.
+                let (wait, now) = retry_after(&headers).unwrap_or_else(|_| (None, SystemTime::now()));
+                let timeout = e.kind() == std::io::ErrorKind::TimedOut
+                    || e.get_ref().and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+                        .is_some_and(reqwest::Error::is_timeout);
+                let message = if timeout {
+                    format!("{host} sent nothing for 30 seconds")
+                } else {
+                    format!("The connection to {host} broke off")
+                };
+                return Err(Problem::Retry(message, wait, now));
             }
         }
     }
@@ -163,7 +182,8 @@ impl Queue {
         if hosts.is_empty() || facts.get_item("concurrency")?.extract::<u32>()? == 0 {
             return Err(failure(py, "format", "Missing hosts or concurrency", None));
         }
-        let venue = facts.get_item("name").and_then(|v| v.extract::<String>())
+        let venue = facts.get_item("title").and_then(|v| v.extract::<String>())
+            .or_else(|_| facts.get_item("name").and_then(|v| v.extract::<String>()))
             .unwrap_or_else(|_| "The exchange".to_string());
         let client = py.detach(|| Client::builder()
             .https_only(true)
@@ -172,11 +192,12 @@ impl Queue {
             .user_agent("PineForge-data")
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))
-            .build()).map_err(|e| match transport_error(e) {
+            .build()).map_err(|e| match transport_error(e, "the exchange") {
                 Problem::Trust => failure(py, "io", TRUST, None),
                 _ => failure(py, "io", "Could not start the HTTPS client", None),
             })?;
-        Ok(Self { client, venue, hosts, clock: Instant::now(), pace, requests: 0, first_clock: None })
+        Ok(Self { client, venue, hosts, clock: Instant::now(), pace, requests: 0,
+                  first_clock: None, live_progress: false })
     }
 
     fn now(&self) -> u64 {
@@ -207,10 +228,10 @@ impl Queue {
             self.requests += 1;
             let reply = interruptible(py, self.client.clone(), target.clone())?;
             self.pace.completed(self.now()).map_err(retry_error)?;
-            let (why, instructed, reference) = match reply {
+            let (why, instructed, reference, restart) = match reply {
                 Err(Problem::Retry(message, wait, reference)) => {
                     throttles = 0;
-                    (message, wait, reference)
+                    (message, wait, reference, None)
                 }
                 Err(Problem::Invalid(message)) => return Err(failure(py, "format", &message, range)),
                 Err(Problem::Trust) => return Err(failure(py, "io", TRUST, range)),
@@ -229,7 +250,9 @@ impl Queue {
                                 let local = received.duration_since(SystemTime::UNIX_EPOCH).ok()
                                     .and_then(|d| i64::try_from(d.as_millis()).ok())
                                     .ok_or_else(|| failure(py, "option", "Invalid clock", None))?;
-                                let date = reply.date().map_err(|e| failure(py, "format", &e, range))?;
+                                // This first (catalogue) clock is optional.
+                                // Price pages still validate their own Date.
+                                let date = reply.date().ok().flatten();
                                 self.first_clock = Some(Clock::new(local, date));
                             }
                             return Ok(reply);
@@ -242,13 +265,15 @@ impl Queue {
                     }
                     let (server, reference) = retry_after(&reply.headers)
                         .map_err(|_| retry_error("Invalid Retry-After".into()))?;
-                    let adapter = if decision.contains("seconds")? {
-                        let ms = decision.get_item("seconds")?.extract::<u64>().ok()
-                            .and_then(|s| s.checked_mul(1000));
-                        Some(ms.ok_or_else(|| retry_error("Invalid retry duration".into()))?)
-                    } else {
-                        None
+                    let duration = |key: &str| -> PyResult<Option<u64>> {
+                        if !decision.contains(key)? {
+                            return Ok(None);
+                        }
+                        decision.get_item(key)?.extract::<u64>().ok()
+                            .and_then(|s| s.checked_mul(1000)).map(Some)
+                            .ok_or_else(|| retry_error("Invalid retry duration".into()))
                     };
+                    let adapter = duration("seconds")?;
                     let wait = if kind == "wait" {
                         let value = cooldown(server, adapter, throttles);
                         throttles += 1;
@@ -257,10 +282,14 @@ impl Queue {
                         throttles = 0;
                         server.max(adapter)
                     };
-                    (why, wait, reference)
+                    (why, wait, reference, duration("restart_seconds")?)
                 }
             };
-            if let Some(ms) = instructed.filter(|ms| *ms > 300_000 || (attempt >= 3 && *ms > 0)) {
+            // A minimum for starting the command again applies only when
+            // handing control back, never to the retries inside this run.
+            let suspending = attempt >= 3 || instructed.is_some_and(|ms| ms > 300_000);
+            let why = why.trim_end().trim_end_matches(['.', ':', ';']);
+            if let Some(ms) = instructed.max(restart).filter(|ms| suspending && *ms > 0) {
                 // Keep the wait and its UTC deadline on the same clock, even
                 // when the server sent only headers and an incomplete body.
                 let deadline = reference.checked_add(Duration::from_millis(ms))
@@ -270,7 +299,7 @@ impl Queue {
                     .ok_or_else(|| retry_error("Retry time is outside the calendar".into()))?;
                 let at = SystemTime::UNIX_EPOCH + Duration::from_secs(deadline);
                 let utc = httpdate::fmt_http_date(at).replace("GMT", "UTC");
-                let error = retry_error(format!("{why}: wait until {utc}"));
+                let error = retry_error(format!("{why}: wait until {utc}."));
                 error.value(py).getattr("details")?.set_item("retry_at_ms", deadline * 1000)?;
                 return Err(error);
             }
@@ -282,6 +311,9 @@ impl Queue {
                                      self.venue);
                 let stderr = py.import("sys")?.getattr("stderr")?;
                 if !stderr.is_none() {
+                    if std::mem::take(&mut self.live_progress) {
+                        stderr.call_method1("write", ("\n",))?;
+                    }
                     stderr.call_method1("write", (notice,))?;
                     stderr.call_method0("flush")?;
                 }

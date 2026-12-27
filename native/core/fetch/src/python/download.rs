@@ -7,8 +7,8 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::Path;
 
-// Version 4 changes the winner when the sources agree only on volume.
-const ARCHIVE_POLICY: u32 = 4;
+// Older prefixes can have incomplete direct comparisons and no volume report.
+const ARCHIVE_POLICY: u32 = 5;
 
 fn json_of(obj: &Bound<'_, PyAny>) -> PyResult<Value> {
     let py = obj.py();
@@ -79,21 +79,40 @@ impl<'py> Download<'py> {
     }
 
     fn direct(&mut self, questions: &Bound<'py, PyAny>, a: i64, b: i64, step: i64, anchor: i64) -> PyResult<Vec<Row>> {
-        let mut cursor = a;
         let mut rows = Vec::new();
-        for question in questions.try_iter()? {
-            let q = question?;
-            let end = Self::bounds(&q, cursor, b, step)?;
-            if q.contains("checksum_url")? || q.contains("fallback")? {
-                return Err(failure(q.py(), "format", "Expected direct pages", Some((cursor,end))));
+        let mut pending = std::collections::VecDeque::new();
+        let mut plan = questions.clone();
+        let (mut cursor, mut stop) = (a, b);
+        loop {
+            for question in plan.try_iter()? {
+                let q = question?;
+                let end = Self::bounds(&q, cursor, stop, step)?;
+                if q.contains("checksum_url")? || q.contains("fallback")? {
+                    return Err(failure(q.py(), "format", "Expected direct pages", Some((cursor,end))));
+                }
+                let page = self.read(&q, cursor, end, step, anchor, true)?
+                    .ok_or_else(|| failure(q.py(), "format", "Expected direct candles", Some((cursor,end))))?;
+                // A venue may cap a valid answer below its advertised limit.
+                // Follow only the as-yet unseen suffix of this planned page.
+                // Empty replies stop; every queued suffix is strictly shorter.
+                if let Some(last) = page.last() {
+                    let next = last.ms + step;
+                    if next < end {
+                        pending.push_back((next, end));
+                    }
+                }
+                rows.extend(page);
+                cursor = end;
             }
-            let page = self.read(&q, cursor, end, step, anchor, true)?;
-            rows.extend(page.ok_or_else(|| failure(q.py(), "format", "Expected direct candles", Some((cursor,end))))?);
-            cursor = end;
+            if cursor != stop {
+                return Err(failure(questions.py(), "format", "Incomplete direct plan", Some((cursor,stop))));
+            }
+            let Some(range) = pending.pop_front() else { break };
+            (cursor, stop) = range;
+            let size = if step == self.step { self.size.as_str() } else { "1h" };
+            plan = self.house.call_method1("questions", (&self.item, size, cursor, stop, true))?;
         }
-        if cursor != b {
-            return Err(failure(questions.py(), "format", "Incomplete direct plan", Some((cursor,b))));
-        }
+        rows.sort_unstable_by_key(|row| row.ms);
         Ok(rows)
     }
 
@@ -140,15 +159,19 @@ impl<'py> Download<'py> {
         crate::checked_page(raw, archive, a, b, step, anchor, date).map_err(bad)
     }
 
-    fn comparison(&mut self, rows: &[Row], a: i64, b: i64) -> PyResult<Vec<Row>> {
+    fn compare(&mut self, rows: &mut Vec<Row>, a: i64, b: i64, state: &mut Value) -> PyResult<()> {
         use archive::HOUR;
+        let py = self.house.py();
+        let bad = |s: String| failure(py, "format", &s, Some((a,b)));
+        let mut reference = None;
         let windows = if self.step < HOUR && HOUR % self.step == 0
             && a % HOUR == 0 && b % HOUR == 0
         {
             let plan = self.house.call_method1("questions", (&self.item, "1h", a, b, true))?;
             let hours = self.direct(&plan, a, b, HOUR, 0)?;
-            archive::windows(rows, &hours, a, b, self.step)
-                .map_err(|s| failure(self.house.py(), "format", &s, Some((a,b))))?
+            let windows = archive::windows(rows, &hours, a, b, self.step).map_err(bad)?;
+            reference = Some(hours);
+            windows
         } else {
             // At or above one hour (or without complete UTC hours), compare
             // the requested bars directly. Never subdivide a larger bar.
@@ -159,18 +182,28 @@ impl<'py> Download<'py> {
             let plan = self.questions(left, right, true)?;
             fresh.extend(self.direct(&plan, left, right, self.step, self.anchor)?);
         }
-        Ok(fresh)
+        let compared = fresh.len();
+        let changes = archive::apply(rows, fresh).map_err(bad)?;
+        archive::record(state["mended"].as_array_mut().unwrap(), changes, self.step);
+        if let Some(hours) = reference {
+            let doubts = state["doubtful"].as_array_mut().unwrap();
+            archive::audit(rows, &hours, a, b, self.step, doubts).map_err(bad)?;
+        } else {
+            // After apply, the rows are the union of distinct openings.
+            // A direct-only addition is compared; only archive-only rows lack a peer.
+            let previous = state["uncompared_bars"].as_u64().unwrap();
+            state["uncompared_bars"] = json!(previous + (rows.len() - compared) as u64);
+        }
+        Ok(())
     }
 
-    fn page(&mut self, q: &Bound<'py, PyAny>, a: i64, b: i64, ranges: &mut Vec<Value>) -> PyResult<crate::Coverage> {
+    fn page(&mut self, q: &Bound<'py, PyAny>, a: i64, b: i64, state: &mut Value) -> PyResult<crate::Coverage> {
         let bad = |s: String| failure(q.py(), "format", &s, Some((a,b)));
         let mut rows = match self.read(q, a, b, self.step, self.anchor, false)? {
             Some(mut rows) if q.contains("checksum_url")? => {
                 // Every incomplete hour was queried at the requested size,
                 // so remaining holes already have two independent answers.
-                let fresh = self.comparison(&rows, a, b)?;
-                let changes = archive::apply(&mut rows, fresh).map_err(bad)?;
-                archive::record(ranges, changes, self.step);
+                self.compare(&mut rows, a, b, state)?;
                 return ordered(rows, a, b, self.step, self.anchor, b).map_err(bad);
             }
             Some(rows) => rows,
@@ -260,6 +293,23 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
         after = b + step;
     }
     let mut repairs = ranges.iter().peekable();
+    let mut after = first;
+    for range in state["doubtful"].as_array().ok_or(INVALID)? {
+        let a = range[0].as_i64().ok_or(INVALID)?;
+        let b = range[1].as_i64().ok_or(INVALID)?;
+        let stride = match range[3].as_str() {
+            Some("uncompared") => archive::HOUR,
+            Some("thin") => step,
+            _ => return Err(INVALID.into()),
+        };
+        if !range.as_array().is_some_and(|v| v.len() == 4) || a < after || b < a
+            || b > cursor - stride || a % stride != 0 || (b-a) % stride != 0
+            || range[2] != (b-a)/stride + 1 || a / 86_400_000 != b / 86_400_000
+        {
+            return Err(INVALID.into());
+        }
+        after = b + stride;
+    }
     store.visit_openings(|ms| {
         if ms < next || ms >= cursor || (ms-next) % step != 0 || !check_gap(next, ms, "empty") {
             return false;
@@ -300,6 +350,10 @@ fn run<'py>(
     let size = req["size"].as_str().ok_or_else(|| option("Missing size"))?;
     let output = req["output"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| option("Missing output"))?;
     let io = |s: String| {
+        #[cfg(windows)]
+        if s == "io: download interrupted" {
+            return pyo3::exceptions::PyKeyboardInterrupt::new_err(());
+        }
         if !s.starts_with("io: ") && s.contains(": ") {
             return file_error(py, s);
         }
@@ -321,8 +375,14 @@ fn run<'py>(
     if !facts["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name.0)) {
         return Err(option("Market does not match the selected venue"));
     }
-    let step = facts["sizes"][size].as_i64().filter(|&n| n > 0)
-        .ok_or_else(|| option(&format!("Unknown size {size}: {}", facts["sizes"])))?;
+    let unavailable = |sizes: Vec<String>| {
+        option(&format!("{} has no {size}. It has {}", name.1, sizes.join(", ")))
+    };
+    let Some(step) = facts["sizes"][size].as_i64().filter(|&n| n > 0) else {
+        let sizes = description.get_item("sizes")?.try_iter()?
+            .map(|entry| entry?.extract::<String>()).collect::<PyResult<_>>()?;
+        return Err(unavailable(sizes));
+    };
     let anchor = facts["anchor_ms"][size].as_i64().unwrap_or(0);
     let aligned = |n: i64| n.rem_euclid(step) == anchor.rem_euclid(step);
     let start = req["start_ms"].as_i64().ok_or_else(|| option("Expected integer start_ms"))?;
@@ -339,12 +399,12 @@ fn run<'py>(
     let clock = queue.first_clock.as_ref().ok_or_else(|| option("Missing catalogue clock"))?;
     let now = clock.now();
     let end = clock.end(start, requested, step, anchor, size).map_err(|s| option(&s))?;
-    let note = clock.note(facts["name"].as_str().unwrap_or(name.0));
+    let note = clock.note(&queue.venue);
     let listings = json_of(&catalogue)?;
     let items = listings.as_array().ok_or_else(|| option("Missing catalogue"))?;
     let listing = market::select(items, name.1).map_err(|s| failure(py, "market", &s, None))?;
-    if listing["sizes"].as_array().is_some_and(|v| !v.iter().any(|k| k == size)) {
-        return Err(option(&format!("Size unavailable for this market: {}", listing["sizes"])));
+    if let Some(sizes) = listing["sizes"].as_array().filter(|v| !v.iter().any(|k| k == size)) {
+        return Err(unavailable(sizes.iter().filter_map(|k| k.as_str().map(String::from)).collect()));
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
     let first = first_opening(house, &item, size, &mut queue)?.unwrap_or(start).max(start);
@@ -361,6 +421,7 @@ fn run<'py>(
         prior.clone()
     } else {
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
+            "doubtful":[], "uncompared_bars":0,
             "first_ms":null,"last_ms":null,"requests":0,"next_ms":first,"stop_ms":last,
             "end_ms":end,"notes":facts["notes"],"terms":facts["terms"],
             "price_step":listing["price_step"],"size_step":listing["size_step"],
@@ -387,7 +448,9 @@ fn run<'py>(
         || previous > i64::MAX as u64 {
         return Err(io("inconsistent download checkpoint".into()));
     }
-    if store.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY || !state["mended"].is_array()) {
+    if store.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY
+        || !state["mended"].is_array() || !state["doubtful"].is_array()
+        || !state["uncompared_bars"].as_u64().is_some_and(|n| n <= state["bars"].as_u64().unwrap())) {
         return Err(io("checkpoint predates archive checks".into()));
     }
     if store.checkpoint().is_some() {
@@ -406,8 +469,7 @@ fn run<'py>(
             if b == last && plan.next().transpose()?.is_some() {
                 return Err(failure(py, "format", "Extra page after requested end", Some((cursor,last))));
             }
-            let ranges = state["mended"].as_array_mut().ok_or_else(|| io("invalid checkpoint ranges".into()))?;
-            let (rows, holes) = download.page(&q, cursor, b, ranges)?;
+            let (rows, holes) = download.page(&q, cursor, b, &mut state)?;
             for (a, b) in holes {
                 gap(&mut state, a, b, step, "empty");
             }
@@ -431,6 +493,8 @@ fn run<'py>(
                 update.set_item("requests", state["requests"].as_u64())?;
                 update.set_item("remaining_seconds", py.None())?;
                 callback.call1((update,))?;
+                download.queue.live_progress = callback.getattr("live")
+                    .and_then(|live| live.extract::<bool>()).unwrap_or(false);
             }
             py.check_signals()?;
         }

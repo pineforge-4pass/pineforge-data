@@ -43,7 +43,7 @@ command says that it isn't there.
 | | |
 |---|---|
 | the market | exchange and name as a TradingView chart writes them, `BINANCE:BTCUSDT` for the spot market, `BINANCE:BTCUSDT.P` for the perpetual. The exchange's own name works as well |
-| the size of a bar | `1m` to `1w`, depending on the exchange. `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood |
+| the size of a bar | `1m` to `1d`, depending on the exchange, and `1w` at [Binance](#binance). `1s` for Binance spot and [OKX](#okx). `5`, `60` and `D` from the chart are understood. [Longer bars](#bars-longer-than-a-day) are made of days |
 | the first day | such as `2021-01-01`, in UTC |
 | the day behind the last one | not in the file any more. Leave it out for everything up to the last finished bar |
 
@@ -99,8 +99,7 @@ pineforge-check btc.csv
 ```
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
-with both currencies. When volume counts coins, the file also gives the size step and
-sets `pointvalue` to 1.
+with the size step, both currencies and the point value.
 
 If you already have a `btc.csv`, use a new name for this example and put that name
 in `btc-bars.json` below.
@@ -117,6 +116,12 @@ installed and running:
 echo '{"path": "btc.csv"}' > btc-bars.json
 pineforge-backtest --pine strategy.pine --provider csv --provider-config btc-bars.json --venue BINANCE --symbol BTCUSDT.P --timeframe 1h --start 2025-01-01T00:00:00Z --end 2026-01-01T00:00:00Z --syminfo btc.json --output report.json
 ```
+
+### Bars longer than a day
+
+For bars of two or three days, or of a week, load `1d` and give the backtest `--timeframe 1d`
+together with `--script-timeframe 3D` (or `2D`, `1W`). It joins the days as a TradingView chart
+does: two- and three-day bars begin anew each 1 January, weeks on Monday.
 
 ## Binance
 
@@ -164,8 +169,12 @@ and whether you may pass them on.**
 and whether you may pass them on.**
 [OKX's terms](https://www.okx.com/help/terms-of-service)
 
-- **Markets:** spot, such as `OKX:BTCUSDT`, and linear perpetuals, such as
-  `OKX:BTCUSDT.P`. These include contracts against USDT and USDC.
-- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `2d`, `3d` and `1w`;
-  for `1s`, OKX advertises three months of history. Older bars may also be available.
+- **Markets:** spot, such as `OKX:BTCUSDT`, and the perpetuals against USDT and USDC, such as
+  `OKX:BTCUSDT.P`.
+- **Sizes:** `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h` and `1d`; for `1s`,
+  OKX advertises three months of history. Older bars may also be available. OKX's own longer
+  bars can hold a wrong volume before 20 March 2020, so the command leaves them out:
+  [make them of days](#bars-longer-than-a-day).
+- **Bars of six hours and longer** are cut by UTC. OKX's own chart can also show them by the
+  clock of Hong Kong; then the numbers differ.
 - **The volume** counts coins, for the perpetuals too.

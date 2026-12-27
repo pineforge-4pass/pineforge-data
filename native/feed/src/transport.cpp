@@ -364,16 +364,19 @@ void WebSocketPump::run() {
         unsigned int failures = 0;
         // A venue can answer on every connection and still never send a price. From the third such connection in
         // a row on, and after a minute at the latest, that is an error; the feed goes on trying.
+        const auto patience = std::chrono::seconds(config_.allow_insecure ? 5 : 60);
         auto last_data_at = std::chrono::steady_clock::now();
+        bool told = false;
         const auto seconds_without_data = [&] {
             return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_data_at).count();
         };
+        const auto tell = [&] {
+            told = true;
+            log("error", "source_gives_no_data", Json::object({{"connections", Json::number(std::to_string(source_health().connections_without_data))},
+                {"seconds", Json::number(std::to_string(seconds_without_data()))}}));
+        };
         const auto brought_nothing = [&] {
-            const auto connections = ++source_health().connections_without_data;
-            const auto seconds = seconds_without_data();
-            if (connections >= 3 || seconds >= 60)
-                log("error", "source_gives_no_data", Json::object({{"connections", Json::number(std::to_string(connections))},
-                    {"seconds", Json::number(std::to_string(seconds))}}));
+            if (++source_health().connections_without_data >= 3 || std::chrono::steady_clock::now() - last_data_at >= patience) tell();
         };
         // Reconnect backoff doubles from 2 units up to 30; loopback test origins use 50 ms units.
         const auto unit = std::chrono::milliseconds(config_.allow_insecure ? 50 : 1000);
@@ -423,6 +426,7 @@ void WebSocketPump::run() {
                 const auto now = std::chrono::steady_clock::now();
                 if (now - birth >= std::chrono::seconds(config_.reconnect_seconds)) { reason = "planned"; break; }
                 if (assembling && now - message_birth > std::chrono::seconds(30)) { reason = "a message never ended"; break; }
+                if (!told && source_health().connections_without_data && now - last_data_at >= patience) tell();
                 // Keepalive replies are control messages: they cannot hide a silent data stream. A venue with a
                 // probe proves the connection and its subscriptions instead of paying a reconnect; completeness
                 // never rests on the connection (chain IDs, watermarks and the reconnect overlap prove it).
@@ -478,6 +482,7 @@ void WebSocketPump::run() {
                 probing = false;
                 if (kind == Frame::Data) {
                     fed = true;
+                    told = false;
                     last_data_at = now;
                     source_health().connections_without_data = 0;
                     source_health().last_data_ms = std::chrono::duration_cast<std::chrono::milliseconds>(

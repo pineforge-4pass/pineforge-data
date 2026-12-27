@@ -2809,6 +2809,16 @@ class FeedMockTests(unittest.TestCase):
         self.assertEqual({record["level"] for record in errors}, {"error"})
         self.assertTrue(all(record["seconds"] >= 0 for record in errors))
 
+    def test_the_error_comes_by_the_clock_while_a_connection_stands(self):
+        """One connection has ended without a price, and the next one says nothing either."""
+        script = [[self.GOODBYE], [("pause", 7), okx_candle(120000)]]
+        server = self.server(script, "okx")
+        output, result = self.run_feed(server, extra=["--max-messages", "1"])
+        self.assertEqual(self.minutes(output), [120000])
+        errors = self.said(result, "source_gives_no_data")
+        self.assertEqual([record["connections"] for record in errors], [1])
+        self.assertGreaterEqual(errors[0]["seconds"], 5)
+
     def test_news_on_connections_that_break_is_no_data(self):
         shutdown = retirement()
         news = {"stream": "!venueNotice", "data": {"e": "venueNotice", "E": 1}}

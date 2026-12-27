@@ -58,11 +58,11 @@ public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 
-**If you run a strategy live at OKX with `pineforge-feed`: it gets no prices any
-more, and nothing stops.** OKX is retiring port 8443 and says so on every new
-connection; the feed takes that for the end of the connection, connects anew
-every five seconds, and no bar and no trade comes. The log repeats
-`source_retiring_reconnect`. Start the feed anew with
+**If you run a strategy live at OKX with the `pineforge-feed` of 2.0.0 or 2.0.2:
+it gets no prices any more, and nothing stops.** OKX is retiring port 8443 and
+says so on every new connection; that feed takes it for the end of the
+connection, connects anew every five seconds, and no bar and no trade comes. The
+log repeats `source_retiring_reconnect`. Start it anew with
 `--ws-url wss://ws.okx.com:443`, with a new folder behind `--state-dir` and
 without `--resume`, for the old folder belongs to the old port and is refused
 (`resume source identity changed`): then bars and trades came at once in our
@@ -70,6 +70,8 @@ test. A run that has waited in the meantime holds its position without a price,
 so look at your account first. Then begin by step 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810):
 what the feed brings sends its orders now, the bars that were missed as well.
+Built from this page, the feed uses port 443 and goes on with `--resume` in the
+old folder.
 
 **Don't let `pineforge-live` 2.0.0 or 2.0.2 send real orders from closed bars
 (`--mode bars`): every market order leaves one chart bar late,** on an hourly
@@ -312,7 +314,8 @@ the healed prefix. Ticks never come from the aggregated `trades` channel: a
 push on it, or any print carrying `count`, stops with 23. The feed sends text
 `ping` every `--keepalive-seconds` (default 20, at most 25: OKX closes a
 connection after 30 seconds without traffic) and treats `pong` as control,
-never data; a `notice` event (service upgrade) reconnects with overlap. Every
+never data. The `notice` with code 64008 (service upgrade: this connection will
+be closed) reconnects with overlap; any other notice is news and ends nothing. Every
 connection re-reads the instrument and re-runs every instrument check: a changed
 `ctVal x ctMult` stops with 21, since quantities already emitted were converted
 with the old one, and an instrument that is no longer `live` (a suspension)
@@ -379,7 +382,7 @@ alive, so a quiet symbol no longer pays a reconnect and its REST overlap every
 seconds reconnects; it is never taken for market data). This is safe because
 completeness never rests on the connection: every print is chained by ID, every
 minute behind a confirmed watermark, and every reconnect re-verifies its overlap.
-Reconnect also occurs on `serverShutdown` or an OKX `notice`, transport loss, or
+Reconnect also occurs on `serverShutdown` or OKX's notice 64008, transport loss, or
 at 23h55 (before the 24-hour Binance limit). The reader buffers during REST
 healing; if a long outage keeps the session healing until the reader's bounded
 queue (`--max-queue-bytes`) is full, the reader drops its connection instead of
@@ -421,6 +424,20 @@ access. TLS verification is always enabled; redirects, URL credentials, and
 non-origin overrides are refused. Explicit insecure overrides are
 **loopback-only**, for tests.
 
+### When a source gives nothing
+
+The log is one JSON line for each event on standard error. These tell you that no
+price comes, or why:
+
+| `event` | `level` | What it means |
+|---|---|---|
+| `source_gives_no_data` | `error` | The feed connects again and again and gets no price: from the third connection in a row on, and after a minute at the latest. `connections` and `seconds` say how many and how long. The feed goes on trying. A strategy that holds a position holds it without a price in the meantime, so look at your account. |
+| `source_silent` | `warn` | The connection stood, and nothing came for `seconds`: a quiet market, or a source that has stopped. |
+| `websocket_connect_failed` | `warn` | No connection, with the reason, such as a port that is shut or a wrong certificate. The eighth in a row stops with 20. |
+| `source_notice` | `warn` | News from the source in its own words, such as a port that it will shut. |
+| `rest_retry` | `warn` | A list from the source broke off or failed, and is asked for again. |
+| `source_address_changed` | `warn` | `--resume` at another address or port than before. The feed goes on; if the prices there differ from the journal's, it stops with 21. |
+
 ## Durability and restart
 
 One producer owns a state directory via `flock`. The normalized log is a
@@ -433,7 +450,7 @@ every event made ready by the source messages already queued (up to 1024 source
 messages, or 4096 events) is appended to the open segment in one write and
 fsynced once, then `cursor.json` is atomically replaced once and its directory
 fsynced, and only **then** are those lines published (stdout for `run`, clients
-for `serve`), one event per line. The cursor binds source origins,
+for `serve`), one event per line. The cursor names the source's addresses and binds
 symbol/mode/units, random stream epoch, initial/verified cut, venue ID, emitted
 sequence, message index, byte count, the open segment, predecessor,
 closed-minute proofs, SHA-256 prefix chain, last-message hash, and fixed message
@@ -594,7 +611,8 @@ boundaries, and therefore the runner's `--from-input` count, are the journal's.
 
 - `GET /v1/status`: `epoch`, `source` (venue, market, symbol, mode, origins,
   start, quantity multiplier), `retained` (`first_index`, `next_index`), `last`
-  (sequence, verified cut, last tick time, last bar), `clients` and the limits.
+  (sequence, verified cut, last tick time, last bar), `input` (connections in a
+  row that brought no data, and when the last data came), `clients` and the limits.
 - `GET /v1/snapshot`: the complete committed prefix from index 0 as JSONL, the
   only HTTP shape the runner accepts (it starts every snapshot at index 0 and
   refuses more than 4 MiB). Once that prefix exceeds 4 MiB the endpoint answers

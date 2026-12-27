@@ -107,6 +107,54 @@ def test_a_request_needs_at_least_one_covered_interval() -> None:
         coverage.month_coverage([], timeframe_ms=MINUTE_MS)
 
 
+@pytest.mark.parametrize(("kind", "gaps", "duration"), [
+    ("spot", (180,), "3 hours"),
+    ("stock", (3 * DAY, 10 * DAY, 2 * DAY), "10 days"),
+    ("stock", (3 * DAY,), None),
+    ("spot", (180, 180), None),
+    ("spot", (180, 90), None),
+    ("spot", (89, 180), "3 hours"),
+])
+def test_holes_inside_a_month(kind: str, gaps: tuple[int, ...], duration: str | None) -> None:
+    times = [0]
+    for gap in gaps:
+        times.append(times[-1] + 1 + gap)
+    minutes = tuple(times)
+    stop = times[-1] + 1
+    part = _month(0, stop, minutes, kind)
+    joined = coverage.month_coverage([part], timeframe_ms=MINUTE_MS, closes=kind == "stock")
+    if duration:
+        assert joined.warning and f"for {duration} in the middle" in joined.warning
+    else:
+        assert joined.warning is None
+    assert joined == _whole(0, stop, minutes, closes=kind == "stock")
+    assert part["warning"] == joined.warning
+
+
+@pytest.mark.parametrize("other", [0, 90, 180])
+def test_one_hole_spans_two_months(other: int) -> None:
+    left = (FEB - 91,)
+    right = (FEB + 90, FEB + 91 + other)
+    parts = [_month(left[0], FEB, left), _month(FEB, right[-1] + 1, right)]
+    result = coverage.month_coverage(parts, timeframe_ms=MINUTE_MS)
+    assert result.longest_gap_after_ms == left[0] * MINUTE_MS
+    assert result.longest_gap_bars == 180
+    if other:
+        assert result.warning is None
+    else:
+        assert result.warning and "in the middle" in result.warning
+    assert result == _whole(left[0], right[-1] + 1, left + right)
+
+
+def test_old_month_without_gaps_keeps_end_warning_only() -> None:
+    part = _month(0, 700, (0, 181))
+    assert "in the middle" in str(part["warning"])
+    del part["gaps"]
+    result = coverage.month_coverage([part], timeframe_ms=MINUTE_MS)
+    assert result.warning and "the last" in result.warning and "middle" not in result.warning
+    assert result.longest_gap_bars == 180
+
+
 @pytest.mark.parametrize("step", [0, -MINUTE_MS, True])
 def test_invalid_bar_size(step: int) -> None:
     with pytest.raises(ValueError):

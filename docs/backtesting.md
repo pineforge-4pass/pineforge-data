@@ -61,7 +61,7 @@ the disk is full.
 `--start` and `--end` accept Unix milliseconds or timezone-aware ISO-8601. The
 end is exclusive. `--engine-timeframe` defaults to a Pine-compatible conversion
 of the provider timeframe, and `--script-timeframe` defaults to the engine
-timeframe.
+timeframe. Both read `4h` or `3d` as well as Pine's own `240` or `3D`.
 
 ### What the run knows of your market
 

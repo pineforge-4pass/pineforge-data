@@ -188,6 +188,10 @@ def run(a):
     name = a.output or f"{a.symbol.split(':')[-1]}_{frame}_{first:%Y-%m-%d}_{last:%Y-%m-%d}.csv"
     if os.path.exists(name) and not a.force:
         raise Stop(f"{name} is there already. Take another name with -o, or --overwrite to write over it.")
+    wait = 30 - int((datetime.now(timezone.utc) - today).total_seconds())
+    if last == today and wait > 0:
+        print(f"Waiting {wait} second{'s' * (wait > 1)}: Binance can still add trades to yesterday's last bars.", file=sys.stderr)
+        time.sleep(wait)
     step, count, holes, hole, begin, before, digest, size = MINUTES[frame] * 60_000, 0, 0, None, None, None, hashlib.sha256(), 0
     part = f"{name}.fetch_bars.part"  # a name that nobody else uses: bars.csv.part can be a browser's
     try:

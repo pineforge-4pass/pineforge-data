@@ -33,10 +33,10 @@ def received(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, 
     return calls
 
 
-def run() -> int:
+def run(*more: str) -> int:
     args = "--provider csv --venue file --symbol X --timeframe 1m --start 0 --end 60000"
     return backtest.main([
-        *args.split(), "--output", "report.json",
+        *args.split(), *more, "--output", "report.json",
         *(word for option, (name, _) in FILES.items() for word in (option, name)),
     ])
 
@@ -66,6 +66,31 @@ def test_one_read_per_input(
     assert call["syminfo"].get("syminfo", call["syminfo"])["mintick"] == 0.125
     for name, _ in FILES.values():
         assert opened.count(name) == 1
+
+
+@pytest.mark.parametrize("option", ["--script-timeframe", "--engine-timeframe"])
+@pytest.mark.parametrize(("typed", "pine"), [
+    ("8h", "480"), ("7m", "7"), ("4h", "240"), ("4H", "240"), ("1d", "1D"), ("1w", "1W"),
+    ("10s", "10S"), ("480", "480"), ("3D", "3D"), ("D", "D"), ("1W", "1W"), ("1M", "1M"),
+    ("30S", "30S"),
+])
+def test_a_timeframe_is_read_as_people_type_it(
+    received: list[dict[str, Any]], option: str, typed: str, pine: str
+) -> None:
+    assert run(option, typed) == 0
+    options = received[0]["options"]
+    assert options.script_timeframe == pine
+    assert options.input_timeframe == (pine if option == "--engine-timeframe" else "1")
+
+
+@pytest.mark.parametrize("typed", ["8x", "4 h", "h", "0h", "1.5h", "8hours", "H", " "])
+def test_a_timeframe_that_nobody_knows_is_refused_before_the_run(
+    received: list[dict[str, Any]], capsys: pytest.CaptureFixture[str], typed: str
+) -> None:
+    with pytest.raises(SystemExit) as caught:
+        run("--script-timeframe", typed)
+    assert (caught.value.code, received) == (2, [])
+    assert "expected a timeframe such as 4h, 240 or 3D" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("option", FILES)

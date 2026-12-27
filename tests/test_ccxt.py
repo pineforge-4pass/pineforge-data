@@ -111,7 +111,7 @@ class FakeCcxtExchange:
         }
 
     def milliseconds(self) -> int:
-        return START + 3 * MINUTE
+        return START + 3 * MINUTE + 30_000
 
     def parse_timeframe(self, timeframe: str) -> float:
         assert timeframe == "1m"
@@ -283,7 +283,7 @@ def test_a_request_within_the_first_day_of_1970_begins_at_zero() -> None:
 
     exchange = FakeCcxtExchange()
     exchange.ohlcv = [[minute * MINUTE, 10.0, 12.0, 9.0, 11.0, 5.0] for minute in range(4)]
-    exchange.milliseconds = lambda: 4 * MINUTE
+    exchange.milliseconds = lambda: 4 * MINUTE + 30_000
     request = BarRequest(Instrument("BTC/USDT", venue="fake"), "1m", 0, 4 * MINUTE)
 
     bars = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
@@ -362,9 +362,118 @@ def test_fetch_bars_goes_on_when_an_answer_holds_only_older_bars() -> None:
 def test_fetch_bars_asks_for_nothing_behind_the_present() -> None:
     exchange = PausingExchange([0, 1], now=1_000)
 
-    with pytest.warns(IncompleteBarsWarning, match="last 17 hours before 1970-01-02 16:40"):
+    with pytest.warns(IncompleteBarsWarning, match="last 17 hours before 1970-01-02 16:39"):
         assert fetch_minutes(exchange, 1_000_000) == [0, 1]
     assert max(exchange.asked) < START + 1_000 * MINUTE
+
+
+class StillTrading(FakeCcxtExchange):
+    """Adds trades to a bar until eleven seconds behind its end, as Binance does to its newest."""
+
+    def __init__(self, now: int) -> None:
+        super().__init__()
+        self.now = now
+
+    def milliseconds(self) -> int:
+        return self.now
+
+    async def fetch_ohlcv(
+        self,
+        symbol: str,
+        timeframe: str,
+        since: int | None,
+        limit: int | None,
+        params: Mapping[str, object],
+    ) -> Sequence[Sequence[object]]:
+        final, early = [10.0, 12.0, 9.0, 11.0, 5.0], [10.0, 10.5, 9.0, 10.5, 1.0]
+        rows = [
+            [time, *(final if self.now >= time + MINUTE + 11_000 else early)]
+            for time in range(START, self.now, MINUTE)
+            if time >= (since or 0)
+        ]
+        return rows if limit is None else rows[:limit]
+
+
+@pytest.mark.parametrize("asked_until", [3, 10])
+@pytest.mark.parametrize(
+    ("seconds", "bars"), [(0, 2), (1, 2), (11, 2), (29, 2), (30, 3), (59, 3)]
+)
+def test_a_bar_counts_from_half_a_minute_behind_its_end(
+    seconds: int, bars: int, asked_until: int
+) -> None:
+    """The third minute is over, but the exchange can still add trades to it."""
+
+    exchange = StillTrading(START + 3 * MINUTE + seconds * 1_000)
+    provider = CcxtProvider("fake", exchange=exchange)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + asked_until * MINUTE)
+
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        got = asyncio.run(provider.fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START + bar * MINUTE for bar in range(bars)]
+    assert {bar.volume for bar in got} == {5.0}
+    waiting = max(0, 30 - seconds)
+    assert provider.seconds_until_final(request) == waiting
+    assert [str(warning.message) for warning in said] == [
+        "ccxt:fake BTC/USDT 1m: the bar that has just ended isn't among these bars, because the "
+        f"exchange can still add trades to it. Ask again in {waiting} second{'s' * (waiting > 1)}."
+    ] * (waiting > 0)
+
+
+@pytest.mark.parametrize(("timeframe", "minutes", "ends"), [
+    ("4h", 240, "2026-12-28T04:00"),
+    ("1d", 1_440, "2026-12-28T00:00"),
+    ("1w", 10_080, "2026-12-28T00:00"),  # a Monday
+    ("1M", 43_200, "2027-01-01T00:00"),
+])
+def test_the_newest_end_of_longer_bars(timeframe: str, minutes: int, ends: str) -> None:
+    ended = int(datetime.fromisoformat(f"{ends}+00:00").timestamp()) * 1_000
+    exchange = StillTrading(0)
+    exchange.parse_timeframe = lambda _: 60.0 * minutes
+    provider = CcxtProvider("fake", exchange=exchange)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    for behind, waiting in ((-1, 0), (0, 30), (29, 1), (30, 0), (3_600, 0)):
+        exchange.now = ended + behind * 1_000
+        for end in (exchange.now, ended + 90 * 86_400_000):
+            request = BarRequest(instrument, timeframe, ended - 90 * 86_400_000, end)
+            assert provider.seconds_until_final(request) == waiting, (behind, end)
+        if behind >= 0:  # a request that begins within this bar doesn't have it
+            request = BarRequest(instrument, timeframe, ended - 60_000, ended + 86_400_000)
+            assert provider.seconds_until_final(request) == 0
+
+
+def test_a_limit_that_ends_earlier_leaves_nothing_to_say() -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + 3 * MINUTE, limit=2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START, START + MINUTE]
+
+
+@pytest.mark.parametrize("seconds", [1, 15, 30])
+def test_bars_shorter_than_half_a_minute_are_never_waited_for(seconds: int) -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    exchange.parse_timeframe = lambda _: float(seconds)
+    request = BarRequest(
+        Instrument("BTC/USDT", venue="fake"), f"{seconds}s", START, START + 9 * MINUTE
+    )
+    assert CcxtProvider("fake", exchange=exchange).seconds_until_final(request) == 0
+
+
+def test_an_end_that_lies_further_back_is_kept() -> None:
+    exchange = StillTrading(START + 3 * MINUTE + 1_000)
+    instrument = Instrument("BTC/USDT", venue="fake")
+    request = BarRequest(instrument, "1m", START, START + 2 * MINUTE)
+
+    got = asyncio.run(CcxtProvider("fake", exchange=exchange).fetch_bars(request))
+
+    assert [bar.timestamp_ms for bar in got] == [START, START + MINUTE]
 
 
 def test_fetch_bars_limit_counts_bars_across_pauses() -> None:

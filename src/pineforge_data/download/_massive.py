@@ -21,6 +21,9 @@ _STEPS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "1h": 3_600_000}
 _PER_MINUTE = 5
 _LIMIT = 50_000
 _WINDOW = 28 * DAY
+# Massive adds late trades to a share's minute for a quarter of an hour after its end.
+# It names no such time for coins, so their bars wait just as long.
+_LATE = 15 * 60_000
 
 
 def _step(kind: str, symbol: str, timeframe: str) -> int:
@@ -171,9 +174,15 @@ class Massive:
         base = f"{_ROOT}/v2/aggs/ticker/{symbol}/range/{span}"
         width = period_ms(timeframe, from_ms, end) if calendar else step
         result = Month(from_ms, width, None)
+
+        def boundary(moment: int) -> int:
+            # Weeks start on Monday, not at a multiple of seven epoch days.
+            return from_ms + (moment - from_ms) // width * width
+
         # A later page can give an earlier cutoff. Keep at most a month of
         # original rows until the final boundary is known, even for empty pages.
         rows: list[_Bar] = []
+        settled = end
         uncertain = False
         for start in range(from_ms, end, _WINDOW):
             if start >= end:
@@ -188,10 +197,12 @@ class Massive:
                 queries = reply.get("queryCount")
                 if type(queries) is not int or (queries >= _LIMIT and "next_url" not in reply):
                     raise Refusal("bad_response")
-                if source_time is not None and source_time < stop:
-                    # Weeks start on Monday, not at a multiple of seven epoch days.
-                    complete = from_ms + (source_time - from_ms) // width * width
-                    end = min(end, complete)
+                clock = now if source_time is None else source_time
+                if clock - DAY < stop:
+                    # Corrections come until the day's end, so the caller reads these again.
+                    settled = min(settled, boundary(clock - DAY))
+                if source_time is not None and source_time - _LATE < stop:
+                    end = min(end, boundary(source_time - _LATE))
                 if (source_time is None or reply["status"] == "DELAYED") and stop > now - DAY:
                     uncertain = True
                 page_start = int(page_url.partition("?")[0].rsplit("/", 2)[1])
@@ -206,10 +217,10 @@ class Massive:
         if uncertain:
             # Only an actual later opening proves the preceding bars are over.
             # A quiet tail, even on a separate page, proves nothing by itself.
-            witness = max(now - DAY, rows[-1][0] if rows else from_ms)
-            end = min(end, from_ms + (witness - from_ms) // width * width)
+            witness = max(now - DAY, rows[-1][0] - _LATE if rows else from_ms)
+            end = min(end, boundary(witness))
         if end <= from_ms:
-            raise Refusal("delayed" if uncertain else "invalid_request")
+            raise Refusal("delayed")
         while rows and rows[-1][0] >= end:
             rows.pop()
         facts: dict[str, object] = {
@@ -233,4 +244,4 @@ class Massive:
                 volume_unit="shares",
                 market={"timezone": "America/New_York", "session": None, "mintick": None},
             )
-        return result.finish(end, facts)
+        return result.finish(end, settled, facts)

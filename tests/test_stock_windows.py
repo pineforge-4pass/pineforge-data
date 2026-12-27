@@ -124,7 +124,7 @@ def test_no_period_old_enough_has_its_own_reason(monkeypatch, frame, days):
     assert request.await_count == len(pages)
     assert error.value.code == "delayed"
     assert str(error.value) == (
-        "The newest bar may not be over yet. Ask for a longer range, or again later."
+        "The newest bars can still change. Ask for a longer range, or again later."
     )
 
 
@@ -151,5 +151,6 @@ def test_a_delayed_window_exactly_one_day_old_can_precede_a_quiet_window(
     request = AsyncMock(side_effect=[_page(split - MINUTE, status="DELAYED"), recent])
     source = provider("massive", request=request)
     _, facts = asyncio.run(source.month(*STOCK, START, end))
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == end
-    assert facts["gaps"] == [[START, split - MINUTE], [split, end]]
+    assert facts["covered_through_ms"] == end - 15 * MINUTE
+    assert facts["settled_through_ms"] == split
+    assert facts["gaps"] == [[START, split - MINUTE], [split, end - 15 * MINUTE]]

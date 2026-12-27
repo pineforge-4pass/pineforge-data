@@ -40,8 +40,10 @@ def test_thin_pair_empty_continuation(monkeypatch, status):
              reply(status=status)]
     data, facts = read(monkeypatch, pages, end, end)
     assert data.splitlines()[1:] == [f"{START},7,9,4,8,5".encode()]
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == last
-    assert facts["gaps"] == [[START + MINUTE, last]]
+    # Late trades change a bar for a quarter of an hour, and its day until the end.
+    assert facts["covered_through_ms"] == last - 15 * MINUTE
+    assert facts["settled_through_ms"] == end - DAY
+    assert facts["gaps"] == [[START + MINUTE, last - 15 * MINUTE]]
 
 
 @pytest.mark.parametrize("times", [(), (START,)])
@@ -60,7 +62,7 @@ def test_no_evidence_no_coverage(monkeypatch):
         read(monkeypatch, [reply(START)], end, end)
     assert error.value.code == "delayed"
     assert str(error.value) == (
-        "The newest bar may not be over yet. Ask for a longer range, or again later."
+        "The newest bars can still change. Ask for a longer range, or again later."
     )
 
 

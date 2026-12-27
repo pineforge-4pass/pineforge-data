@@ -11,6 +11,7 @@ import pytest
 from pineforge_data.page import Refusal, provider
 
 MINUTE = 60_000
+QUARTER = 15 * MINUTE  # late trades still change a bar for this long
 DAY = 1440 * MINUTE
 JAN = 1735689600000
 MONDAY = JAN + 5 * DAY
@@ -36,7 +37,7 @@ def _reply(symbol, date, *times, **extra):
 @pytest.mark.parametrize("traded", [True, False])
 def test_source_clock_closes_the_bar(monkeypatch, kind, symbol, frame, start, step, traded):
     end = start + step
-    monkeypatch.setattr(time, "time_ns", lambda: (end + 90_000) * 1_000_000)
+    monkeypatch.setattr(time, "time_ns", lambda: (end + QUARTER + 90_000) * 1_000_000)
 
     def read(date):
         pages = [_reply(symbol, date, *([start] if traded else []))]
@@ -45,11 +46,13 @@ def test_source_clock_closes_the_bar(monkeypatch, kind, symbol, frame, start, st
         source = provider("massive", request=AsyncMock(side_effect=pages))
         return asyncio.run(source.month(kind, symbol, frame, start, end))
 
-    with pytest.raises(Refusal) as error:
-        read(end - 30_000)
-    assert error.value.code == "invalid_request"
-    data, facts = read(end)
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == end
+    for early in (end - 30_000, end + QUARTER - 1000):
+        with pytest.raises(Refusal) as error:
+            read(early)
+        assert error.value.code == "delayed"
+    data, facts = read(end + QUARTER)
+    assert facts["covered_through_ms"] == end
+    assert facts["settled_through_ms"] == start + (end + QUARTER - DAY - start) // step * step
     assert data.splitlines()[1:] == ([f"{start},7,13,6,8,21".encode()] if traded else [])
     assert facts["gaps"] == ([] if traded else [[start, end]])
 
@@ -57,8 +60,9 @@ def test_source_clock_closes_the_bar(monkeypatch, kind, symbol, frame, start, st
 @pytest.mark.parametrize("early_page", [0, 1])
 def test_earlier_clock_on_either_page_cuts_rows_and_gaps(monkeypatch, early_page):
     end = MONDAY + 4 * MINUTE
-    monkeypatch.setattr(time, "time_ns", lambda: end * 1_000_000)
-    dates = [end, end]
+    now = end + QUARTER
+    monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000)
+    dates = [now, now]
     dates[early_page] -= 90_000
     path = "https://api.massive.com/v2/aggs/ticker/XMPL/range/1/minute"
     request = AsyncMock(side_effect=[
@@ -71,7 +75,8 @@ def test_earlier_clock_on_either_page_cuts_rows_and_gaps(monkeypatch, early_page
     assert data.splitlines()[1:] == [f"{MONDAY},7,13,6,8,21".encode()]
     assert request.await_count == 2
     assert facts["gaps"] == [[MONDAY + MINUTE, MONDAY + 2 * MINUTE]]
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == MONDAY + 2 * MINUTE
+    assert facts["covered_through_ms"] == MONDAY + 2 * MINUTE
+    assert facts["settled_through_ms"] == MONDAY + 2 * MINUTE + QUARTER - DAY
 
 
 @pytest.mark.parametrize("age", [DAY - 1, DAY])
@@ -85,15 +90,16 @@ def test_delayed_last_bar_ages_by_the_caller_clock(monkeypatch, age):
     if age == DAY:
         expected.append(f"{end - MINUTE},7,13,6,8,21".encode())
     assert data.splitlines()[1:] == expected
-    cutoff = end if age == DAY else end - MINUTE
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == cutoff
+    assert facts["covered_through_ms"] == (end if age == DAY else end - MINUTE)
+    # The source's own clock lacks 90 seconds of the day.
+    assert facts["settled_through_ms"] == end - 2 * MINUTE
     assert facts["rows"] == len(expected)
     assert facts["gaps"] == [[MONDAY + MINUTE, end - MINUTE]]
 
 
 @pytest.mark.parametrize("headers", [{}, {"date": "not a date"}, {"date": "123"}])
 @pytest.mark.parametrize("status", ["OK", "DELAYED"])
-def test_no_source_clock_keeps_through_last_observed_opening(monkeypatch, headers, status):
+def test_no_source_clock_keeps_a_quarter_behind_the_last_opening(monkeypatch, headers, status):
     end = MONDAY + DAY + 2 * MINUTE
     monkeypatch.setattr(time, "time_ns", lambda: end * 1_000_000)
     _, _, body = _reply("XMPL", None, MONDAY, end - MINUTE, status=status)
@@ -101,8 +107,9 @@ def test_no_source_clock_keeps_through_last_observed_opening(monkeypatch, header
     data, facts = asyncio.run(provider("massive", request=request).month(
         "stock", "XMPL", "1m", MONDAY, end))
     assert data.splitlines()[1:] == [f"{MONDAY},7,13,6,8,21".encode()]
-    assert facts["gaps"] == [[MONDAY + MINUTE, end - MINUTE]]
-    assert facts["covered_through_ms"] == facts["settled_through_ms"] == end - MINUTE
+    assert facts["gaps"] == [[MONDAY + MINUTE, end - MINUTE - QUARTER]]
+    assert facts["covered_through_ms"] == end - MINUTE - QUARTER
+    assert facts["settled_through_ms"] == end - DAY
 
 
 def test_no_date_and_no_completed_period(monkeypatch):

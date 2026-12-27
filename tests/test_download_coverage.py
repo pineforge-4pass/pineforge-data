@@ -21,7 +21,7 @@ def _month(
     month = Month(start * MINUTE_MS, MINUTE_MS, None)
     for minute in minutes:
         month.add(minute * MINUTE_MS, Decimal(2), Decimal(3), Decimal(1), Decimal(2), Decimal(5))
-    _, facts = month.finish(stop * MINUTE_MS, {
+    _, facts = month.finish(stop * MINUTE_MS, stop * MINUTE_MS, {
         "source": "example", "kind": kind, "symbol": "ABC", "timeframe": "1m",
         "from_ms": start * MINUTE_MS, "to_ms": stop * MINUTE_MS,
     })

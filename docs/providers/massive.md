@@ -124,6 +124,9 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 | bars | `1m`, `5m`, `15m`, `1h` | the same, and `1d`, `1w`, `1M` |
 | prices | adjusted for splits | as traded |
 
+`markets` finds the common shares of US companies. A fund such as SPY or a foreign company's receipt such as TSM isn't in
+that list; give its symbol to `month` yourself.
+
 `await source.coin("BTC/USD", historical=True)` finds a pair that isn't traded any more, too. Use the symbol exactly as
 it comes back.
 
@@ -136,11 +139,15 @@ at five a minute. An answer in several pages takes extra questions. Let all your
 
 ## A month that isn't over yet
 
-`facts["covered_through_ms"]` says how far the bars reach. Go on from there the next time.
+`facts["covered_through_ms"]` says how far the bars reach. The newest day can still change at Massive, for late and
+cancelled trades come in until its end. So go on from `facts["settled_through_ms"]` the next time, and put the new bars
+in place of the old ones from there on. On the first day of a month that moment lies in the month before: ask for the
+rest of that month once more, too.
 
-The newest bar may still be going on. A header `date` in the answer tells the time at Massive, and then only bars that
-are over count. In a browser that header can't be seen, and the prices of some plans come with a delay. Then the last
-bar is left out until a later one has come or a day has passed.
+A bar counts from a quarter of an hour after its end, because until then Massive can still add late trades to it. It
+says so of shares; of coins it says nothing, and they wait just as long. A header `date` in the answer tells the time at
+Massive. In a browser that header can't be seen, and the prices of some plans come with a delay. Then a bar counts once
+a later one has begun at least a quarter of an hour after its end, or once a day has passed.
 
 To check the minute bars from the example, continue with:
 
@@ -171,7 +178,7 @@ has a message for people and a `code` for programs:
 |---|---|
 | `key` | Massive didn't accept the key, or it can't be one |
 | `plan` | your plan doesn't have these data |
-| `delayed` | nothing you asked for is surely over yet |
+| `delayed` | every bar you asked for can still change |
 | `rate_limit` | too many questions; `wait_until_ms` says when to go on |
 | `unavailable` | no answer, or one that says that something went wrong at Massive |
 | `bad_response`, `quality` | the answer was cut off, or its bars can't be right |

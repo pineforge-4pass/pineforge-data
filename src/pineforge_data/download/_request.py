@@ -13,7 +13,7 @@ Request = Callable[[str, str, dict[str, str], bytes | None], Awaitable[Reply]]
 _MESSAGES = {
     "key": "The source did not accept the key.",
     "plan": "The requested data is not available on this plan.",
-    "delayed": "The newest bar may not be over yet. Ask for a longer range, or again later.",
+    "delayed": "The newest bars can still change. Ask for a longer range, or again later.",
     "invalid_request": "Check the market, bar size and UTC dates.",
     "unknown_market": "This market is not in the list of tradeable markets.",
     "ambiguous_market": "More than one pair matches. Specify both currencies, separated by /.",

@@ -61,7 +61,13 @@ class Month:
         line = f"{at},{opening:f},{high:f},{low:f},{close:f},{volume:f}\n"
         self.csv.write(line.encode("ascii"))
 
-    def finish(self, stop: int, facts: dict[str, object]) -> tuple[bytes, dict[str, object]]:
+    def finish(
+        self, stop: int, settled: int, facts: dict[str, object]
+    ) -> tuple[bytes, dict[str, object]]:
+        """End the month at ``stop``. Bars from ``settled`` on can still change.
+
+        ``settled`` may lie before the month: on its first day, nothing in it has settled.
+        """
         self._gap(stop)
         coverage = _coverage(
             rows=self.rows, first_ms=self.first, last_ms=self.last,
@@ -78,6 +84,6 @@ class Month:
             "longest_gap_after_ms": coverage.longest_gap_after_ms,
             "warning": coverage.warning,
             "covered_through_ms": stop,
-            "settled_through_ms": stop,
+            "settled_through_ms": min(settled, stop),
             "gaps": self.gaps,
         }

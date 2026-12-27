@@ -10,6 +10,7 @@ from typing import NoReturn
 from urllib.parse import parse_qs, urlencode
 
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
+from ._words import location, page, retry_message, unreadable, wait_message
 
 NAME = "OKX"
 TITLE = "OKX"
@@ -58,7 +59,7 @@ def notes(size: str) -> list[str]:
 
 
 def _bad(message: str) -> NoReturn:
-    raise FetchError("form", f"OKX: {message}")
+    raise FetchError("form", unreadable(TITLE, message[:1].lower() + message[1:].rstrip(".")))
 
 
 def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -102,7 +103,7 @@ def _wait_sentence(body: bytes) -> str:
     with suppress(AssertionError, ValueError):
         page.feed(body[:32768].decode(errors="replace"))
     sentence = " ".join(" ".join(page.text or page.title).split())
-    return sentence[:512] or "Please wait before asking OKX again."
+    return sentence[:512]
 
 
 def _data(status: int, headers: dict[str, str], body: bytes) -> list[object]:
@@ -117,27 +118,31 @@ def _data(status: int, headers: dict[str, str], body: bytes) -> list[object]:
     envelope = response if isinstance(response, dict) else {}
     code = envelope.get("code")
     detail = envelope.get("msg", "")
-    message = f"OKX HTTP {status}: {code or 'invalid response'} {detail}".strip()
+    words = " ".join(detail.split())[:512] if isinstance(detail, str) else ""
+    reason = f"{code}: {words}" if words and code and code != "0" else words
     if status == 451 or code in ("50051", "51024", "51773"):
-        if status == 451 and not detail:
-            message = f"OKX HTTP 451: {body.decode('utf-8', errors='replace')}"
-        raise FetchError("country", message)
+        if response is None:
+            words = _wait_sentence(body)
+        raise FetchError("country", location(TITLE, words))
     if status == 429 or code in ("50011", "50040"):
-        if status == 429 and not detail:
-            reason = _wait_sentence(body) if response is None else "Please wait before retrying."
-            message = f"OKX HTTP 429: {reason}"
-        raise FetchError("wait", message, wait=retry_after(headers, "OKX"))
+        if status == 429 and response is None:
+            reason = _wait_sentence(body)
+        raise FetchError("wait", wait_message(TITLE, reason), wait=retry_after(headers, TITLE))
     if code == "51001":
-        raise FetchError("market", message)
+        raise FetchError("market", f"{TITLE}: {reason or 'unknown market'}")
     if (
         status in (408, 425)
         or 500 <= status < 600
         or code in ("50001", "50004", "50013", "50026", "50046")
     ):
-        raise FetchError("retry", message)
+        raise FetchError("retry", retry_message(TITLE, status, reason))
     rows = envelope.get("data")
     if status != 200 or code != "0" or not isinstance(detail, str) or not isinstance(rows, list):
-        raise FetchError("form", message)
+        if body[:512].removeprefix(b"\xef\xbb\xbf").lstrip().startswith(b"<"):
+            raise FetchError("form", page(TITLE))
+        if response is None:
+            _bad("broken JSON")
+        raise FetchError("form", unreadable(TITLE, reason or "expected a list in data"))
     return rows
 
 
@@ -153,7 +158,7 @@ def market_urls() -> list[str]:
 def _step(row: dict[str, object], key: str) -> str:
     value = row.get(key)
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value):
-        _bad(f"Invalid {key}.")
+        _bad(f"{key} is missing" if key not in row else f"{key} isn't a number")
     if Decimal(value) <= 0:
         _bad(f"Expected a positive {key}.")
     return value

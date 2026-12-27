@@ -197,7 +197,7 @@ def test_long_wait_is_not_shortened(status: int, body: bytes) -> None:
      "Please wait & try later."),
     (b"<title>Just a moment...</title><style>hidden</style><script>hidden</script>",
      "Just a moment..."),
-    (b"<body><script>hidden</script></body>", "Please wait"),
+    (b"<body><script>hidden</script></body>", "OKX asked us to wait."),
     (reply(code="50011", msg="Pause for a while."), "Pause for a while."),
 ])
 def test_challenge_is_a_wait_with_the_exchange_explanation(body: bytes, sentence: str) -> None:

@@ -111,7 +111,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument(
         "--overwrite", action="store_true", help="replace files of these names that are there"
     )
-    mode.add_argument("--append", action="store_true", help="update the end of a price file")
+    mode.add_argument(
+        "--append", action="store_true",
+        help="add what is new to the end of the file; if there is none yet, load it whole",
+    )
     parser.add_argument("--json", action="store_true", help="print the result as one line of JSON")
     parser.add_argument(
         "--markets", metavar="EXCHANGE[:TEXT]", help="list the markets whose name has this text"
@@ -175,11 +178,6 @@ def _whole_bars(
     last = None if end is None else end - (end - anchor) % step
     if last is not None and first >= last:
         raise Refused(f"no whole bar of {size} lies between these days")
-    if first != start:
-        print(
-            f"note: bars of {size} begin on {_clock(first)} (UTC); the days before belong to a bar "
-            "that began earlier", file=sys.stderr,
-        )
     return first, last
 
 
@@ -187,7 +185,7 @@ class _Progress:
     """How far it is: one line that renews itself, or a line now and then for a log."""
 
     def __init__(self, start: int, end: int, *, show_resume: bool, silent: bool = False) -> None:
-        self.start, self.whole, self.begun = start, end - start, monotonic()
+        self.start, self.end, self.begun = start, end, monotonic()
         self.silent = silent
         self.show_resume = show_resume and not silent
         self.said = self.begun - 10
@@ -211,8 +209,11 @@ class _Progress:
             return
         self.said = now
         words = f"{_clock(step['next_ms'])[:10]}: {_bars(step['bars'])}"
-        if self.whole > 0:  # Without a last day it hangs on this computer's clock.
-            share = min(1.0, max(0.0, (step["next_ms"] - self.start) / self.whole))
+        # The exchange can shorten either end of the requested span.
+        start = step.get("asked_from_ms", self.start)
+        stop = step.get("stop_ms", self.end)
+        if stop > start:
+            share = min(1.0, max(0.0, (step["next_ms"] - start) / (stop - start)))
             percent = round(share * 100)
             words += f", {percent} %"
             self.found = self.found or (now, share)
@@ -224,7 +225,7 @@ class _Progress:
               file=sys.stderr, flush=True)
 
     def close(self) -> None:
-        if self.live:
+        if self.live and self.said >= self.begun:
             print("\r\x1b[K", end="", file=sys.stderr, flush=True)
 
 
@@ -461,7 +462,7 @@ def _existing_market(path: Path, market: str) -> dict[str, Any] | None:
     try:
         with path.open("rb") as stream:
             data = stream.read(65537)
-            if len(data) > 65536 or os.fstat(stream.fileno()).st_nlink != 1:
+            if len(data) > 65536:
                 raise ValueError
         old = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
         fields = {"ticker", "type", "timezone", "session", "currency", "basecurrency", "mintick"}
@@ -516,7 +517,8 @@ def _saved_command(words: str) -> str:
     try:
         request = json.loads(words.removeprefix("download started by "))["request"]
         start, end = bound(request["start_ms"]), bound(request["end_ms"])
-        return f"{request['market']} {request['size']}, {start} to {end}"
+        option = next((f" --{k}" for k in ("append", "overwrite") if request.get(k)), "")
+        return f"{request['market']} {request['size']}, {start} to {end}{option}"
     except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
         return "the saved command cannot be read"
 
@@ -593,6 +595,14 @@ def _download(core: Any, args: argparse.Namespace) -> int:
     title = facts.get("title", venue)
     size = _size(args.size, facts["sizes"], title, source, market)
     start, end = _whole_bars(args.start, args.end, facts, size)
+    alignment = ""
+    if start != args.start:
+        alignment = (
+            f"note: bars of {size} begin on {_clock(start)} (UTC); the days before belong to a bar "
+            "that began earlier"
+        )
+        if not args.append:
+            _say(alignment, error=True)
     if args.output is None:
         days = "-".join(
             _clock(ms).removesuffix(" 00:00").replace(" ", "T").replace(":", "")
@@ -669,9 +679,11 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         return int(error.exit_code)
     progress.close()
     if args.append:
-        needed = {"added", "changed", "bars", "first_ms", "last_ms", "sha256"}
+        needed = {"added", "changed", "bars", "first_ms", "last_ms", "sha256", "asked_from_ms"}
         if not needed.issubset(result):
             raise Refused("the downloader did not return a complete --append result")
+    updating = args.append and result.get("append_start_ms") is not None
+    changes: list[str] = []
     problem = ""
     if args.market_file is not None:
         try:
@@ -686,32 +698,52 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 raise Refused(f"{args.market_file} has changed or belongs to another market.")
             if old != steps:
                 _write_market(args.market_file, steps, args.overwrite or old is not None)
+                if old is not None:
+                    for key, label in (("mintick", "price"), ("mincontract", "size")):
+                        if old.get(key) != steps.get(key):
+                            changes.append(
+                                f"{args.market_file} has {title}'s new {label} step, "
+                                f"{steps[key]} in place of {old[key]}."
+                            )
         except Refused as refusal:
-            problem = f"error: {output} is ready, but {refusal} The steps stand above."
+            problem = f"error: {output} is ready, but {refusal}"
         except OSError as error:
             problem = (
                 f"error: {output} is ready, but {args.market_file} can't be written: "
-                f"{error.strerror or error}. The steps stand above."
+                f"{error.strerror or error}."
             )
+        if problem and not updating:
+            problem += " The steps stand above."
     if args.json:
-        print(json.dumps(result, separators=(",", ":")))
+        public = {k: v for k, v in result.items() if k != "append_start_ms"}
+        print(json.dumps(public, separators=(",", ":")))
         if problem:
             _say(problem, error=True)
         return 2 if problem else 0
-    details = []
+    details = [alignment] if alignment and args.append and not updating else []
     name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
+    unchanged = updating and not result["added"] and not result["changed"]
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
-        if args.append:
-            if not result["added"] and not result["changed"]:
-                _say(f"{output}: nothing new since {_clock(result['last_ms'])} (UTC).")
-            else:
-                _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
-                     f"of {size} now, {span} (UTC, the last bar's beginning).")
-                if result["changed"]:
-                    details.append(f"{_bars(result['changed'])} changed.")
+        if unchanged:
+            _say(f"{output}: nothing new since {_clock(result['last_ms'])} (UTC).")
+        elif updating:
+            _say(f"{output}: {_bars(result['added'])} added. It has {_bars(result['bars'])} "
+                 f"of {size} now, {span} (UTC, the last bar's beginning).")
+            if changed := result["changed"]:
+                if changed == 1:
+                    verb, noun = "was there is", "one"
+                else:
+                    verb, noun = "were there are", "ones"
+                details.append(
+                    f"{_bars(changed)} that {verb} different at {title} now, "
+                    f"and the file has the new {noun}."
+                )
             if start < result["first_ms"]:
-                details.append(f"The file begins on {_clock(result['first_ms'])} (UTC).")
+                details.append(
+                    f"{output} begins on {_clock(result['first_ms'])} (UTC). --append adds only "
+                    "at its end; for older bars load it anew with --overwrite."
+                )
         else:
             _say(
                 f"{output}: {_bars(result['bars'])} of {size}, {name}, {span} (UTC, the last bar's "
@@ -719,33 +751,27 @@ def _download(core: Any, args: argparse.Namespace) -> int:
             )
     else:
         _say(f"{output}: no bars of {size}, {name}.")
-    if scheduled:
-        if count := result["missing_bars"]:
-            details.append(f"{_bars(count)} missing in the requested update.")
-        if result.get("doubtful") or result.get("empty_runs") or result.get("mended"):
-            details.append("See --json for details of the affected bars.")
-        details.extend(result["notes"])
-        if details:
-            _say(" ".join(details))
-        if problem:
-            _say(problem.removesuffix(" The steps stand above."), error=True)
-        return 2 if problem else 0
-    for detail in details:
-        _say(detail)
-    _say("\n".join(_report(result, facts, size)))
-    if args.market_file is not None and not problem:
-        _say(
-            f"{args.market_file} has the steps of this market for a backtest: "
-            f"--syminfo {args.market_file}"
-        )
-    else:
-        print(
-            f"Price step {result['price_step']}, size step {result['size_step']}. A backtest "
-            "of this file has to know both (--syminfo); with --market-file NAME.json this "
-            "command writes them down for it."
-        )
-    _say(f"{title}'s terms say what you may do with these prices: {result['terms']}")
-    print(f"sha256 {result['sha256']}")
+    details.extend(changes)
+    if not unchanged:
+        details.extend(_report(result, facts, size))
+        if not updating:
+            if args.market_file is not None and not problem:
+                details.append(
+                    f"{args.market_file} has the steps of this market for a backtest: "
+                    f"--syminfo {args.market_file}"
+                )
+            else:
+                details.append(
+                    f"Price step {result['price_step']}, size step {result['size_step']}. "
+                    "A backtest of this file has to know both (--syminfo); with --market-file "
+                    "NAME.json this command writes them down for it."
+                )
+            details.append(
+                f"{title}'s terms say what you may do with these prices: {result['terms']}"
+            )
+        details.append(f"sha256 {result['sha256']}")
+    if details:
+        _say(" ".join(line.strip() for line in details) if scheduled else "\n".join(details))
     if problem:
         _say(problem, error=True)
     return 2 if problem else 0

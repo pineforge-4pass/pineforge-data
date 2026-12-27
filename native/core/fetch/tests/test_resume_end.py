@@ -33,6 +33,7 @@ def origin(monkeypatch):
 
 @pytest.mark.parametrize("case", [
     "append", "resume", "stale", "wrong", "half", "shorter", "alias", "flags",
+    "added", "changed", "torn", "grid",
 ])
 def test_append(monkeypatch, tmp_path, origin, case):
     core, loopback = origin
@@ -52,10 +53,15 @@ def test_append(monkeypatch, tmp_path, origin, case):
         return OLD + i * hour
 
     def line(i, close=4):
-        return f"{stamp(i)},2,5,1,{close},{i+1}\n".encode()
+        return f"{stamp(i)},2,5,1,{close},{0 if i in (0, 32) else i+1}\n".encode()
 
     prefix = header + line(0) + line(22) + line(23)
-    old = prefix + b"".join(line(i, 3 if i == 47 else 4) for i in range(24, 48) if i != 30)
+    old = prefix + b"".join(line(i, 3 if i == 47 else 4)
+                           for i in range(24, 48) if i not in (30, 41))
+    if case == "torn":
+        old = old[:-1]
+    if case == "grid":
+        old = old.replace(str(stamp(22)).encode(), str(stamp(22) + MINUTE).encode())
     path.write_bytes(old)
     req = dict(market="COINBASE:MISTUSD", size="1h", start_ms=stamp(-500),
                end_ms=stamp(47 if case == "shorter" else 355), output=str(path),
@@ -64,22 +70,29 @@ def test_append(monkeypatch, tmp_path, origin, case):
     for a, b in [(24, 48), (48, 347), (347, 355)]:
         url = urlsplit(source._url("MIST-USD", hour, stamp(a), stamp(b)))
         urls.append(url.path + "?" + url.query)
-        # The venue omitted 31, filled 30, revised 47 and now has less volume at 32.
-        # Of 22 common bars the half case matches only 11 (36 through 46).
+        # The venue omitted 31, filled 30, revised 47 and has less volume at 33.
+        # The half case matches only 10 (36 through 46 except 41) of 21 shared bars.
         replies[urls[-1]] = (200, [
             [stamp(i) // 1000, 1, 5, 2, 2 if case == "wrong" or (case == "half" and i < 36)
-             else 4, 1 if i == 32 else i + 1]
-            for i in range(a, b) if i not in (31, 100)
+             else 4, 1 if i == 33 else 0 if i == 32 else i + 1]
+            for i in range(a, b) if i not in (31, 41, 100)
         ])
     with loopback.server(replies) as calls:
-        if case in ("flags", "shorter", "wrong", "half"):
+        if case in ("flags", "shorter", "wrong", "half", "torn", "grid"):
             with pytest.raises(core.FetchError) as bad:
                 core.fetch(req, adapter)
             assert bad.value.exit_code == 2 and path.read_bytes() == old
             assert calls == ([] if case == "flags" else ["/products"] + (
                 [urls[0], urls[0]] if case in ("wrong", "half") else []))
             if case in ("wrong", "half"):
-                assert "matches" in str(bad.value)
+                assert "doesn't look like COINBASE:MISTUSD in 1h" in str(bad.value)
+                assert f"only {10 if case == 'half' else 0} of its last 22 bars" in str(bad.value)
+            if case == "torn":
+                assert "its last line has no line end, so it may be cut off" in str(bad.value)
+            if case == "grid":
+                assert "line 3 begins at 2025-02-01 22:01, and no bar of 1h does" in str(bad.value)
+            if case == "shorter":
+                assert "goes to 2025-02-02 23:00 (UTC) already" in str(bad.value)
             # An unaccepted market must not claim this file against the
             # corrected command or leave a half download behind.
             assert list(tmp_path.iterdir()) == [path]
@@ -93,26 +106,42 @@ def test_append(monkeypatch, tmp_path, origin, case):
             assert path.read_bytes() == old
             assert calls == ["/products", urls[0], urls[0], urls[1], urls[1]]
             calls.clear()
-            if case in ("stale", "alias"):
+            if case in ("stale", "alias", "added", "changed"):
                 part = tmp_path / "daily.csv.fetching"
+                note = tmp_path / "daily.csv.fetching.json"
                 if case == "alias":
                     part.rename(tmp_path / "saved")
                     part.hardlink_to(path)
-                else:
+                elif case == "stale":
                     path.write_bytes(old.replace(b",2,5,", b",3,5,", 1))
-                saved = path.read_bytes(), part.read_bytes()
-                with pytest.raises(core.FetchError):
+                else:
+                    envelope = json.loads(note.read_bytes())
+                    record = envelope["fetch_v1"]
+                    record["checkpoint"][case] = 2**64 - 1
+                    body = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+                    envelope["sha256"] = sha256(body).hexdigest()
+                    note.write_text(json.dumps(envelope))
+                saved = path.read_bytes(), part.read_bytes(), note.read_bytes()
+                with pytest.raises(core.FetchError) as bad:
                     core.fetch(req, adapter)
-                assert calls == ["/products"] and (path.read_bytes(), part.read_bytes()) == saved
+                if case != "alias":
+                    assert f"Move {part} and {note} away" in str(bad.value)
+                assert calls == ["/products"]
+                assert (path.read_bytes(), part.read_bytes(), note.read_bytes()) == saved
                 return
-        result = core.fetch(req, adapter)
+        updates = []
+        result = core.fetch(req, adapter, updates.append)
         assert calls == (["/products", urls[2]] if case == "resume" else
                          ["/products", urls[0], urls[0], urls[1], urls[1], urls[2]])
-        expected = prefix + b"".join(line(i) for i in range(24, 355) if i != 100)
+        expected = prefix + b"".join(line(i) for i in range(24, 355) if i not in (41, 100))
         assert path.read_bytes() == expected and result["sha256"] == sha256(expected).hexdigest()
-        assert (result["added"], result["changed"], result["bars"]) == (307, 1, 333)
+        assert (result["added"], result["changed"], result["bars"]) == (307, 1, 332)
         assert result["first_ms"] == OLD and result["last_ms"] == stamp(354)
+        assert result["empty_bars"] == 0 and result["empty_runs"] == []
         assert result["missing_bars"] == 1 and result["gaps"] == []
+        assert result["asked_from_ms"] == stamp(24) and result["append_start_ms"] == stamp(48)
+        assert updates and all(u["asked_from_ms"] == stamp(24) and u["stop_ms"] == stamp(355)
+                               for u in updates)
 
 
 @pytest.mark.parametrize("case", [

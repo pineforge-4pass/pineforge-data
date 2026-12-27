@@ -49,7 +49,7 @@ fn regular(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn check_download(owner: &str, identity: &str) -> Result<(), String> {
+fn check_download(owner: &str, identity: &str, first_download: bool) -> Result<(), String> {
     if owner == identity {
         return Ok(());
     }
@@ -57,7 +57,11 @@ fn check_download(owner: &str, identity: &str) -> Result<(), String> {
     // Older journals include it in the serialized request.
     let normalize = |text: &str| -> Option<serde_json::Map<String, Value>> {
         let mut command: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
-        command.get_mut("request")?.as_object_mut()?.remove("overwrite");
+        let request = command.get_mut("request")?.as_object_mut()?;
+        request.remove("overwrite");
+        if first_download {
+            request.remove("append");
+        }
         Some(command)
     };
     if let (Some(mut saved), Some(mut current)) = (normalize(owner), normalize(identity)) {
@@ -263,7 +267,7 @@ fn disposable_stage(file: &mut File, identity: &str) -> bool {
     }
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(envelope) => envelope["fetch_v1"]["identity"].as_str()
-            .is_some_and(|owner| check_download(owner, identity).is_ok()),
+            .is_some_and(|owner| check_download(owner, identity, false).is_ok()),
         Err(e) => e.is_eof() && bytes.starts_with(BEGIN),
     }
 }
@@ -435,16 +439,23 @@ pub(crate) struct Pending<'a> {
     writer: File,
 }
 
+#[cfg(feature = "python")]
+pub(crate) struct Original {
+    pub(crate) history: Option<crate::append::Source>,
+    pub(crate) digest: String,
+    _lock: File,
+}
+
 impl Pending<'_> {
     #[cfg(feature = "python")]
-    pub(crate) fn source(&self, step: i64, anchor: i64) -> Result<Option<(crate::append::Source, File)>, String> {
+    pub(crate) fn source(&self, step: i64, anchor: i64) -> Result<Option<Original>, String> {
         let record = self.saved.as_ref().map(|(_, record)| record);
         if record.is_some_and(|r| r["publishing"] == true) && !regular(&self.part)? {
             return Ok(None); // start() verifies the installed file against the final digest.
         }
         if !regular(&self.output)? {
             if record.is_some_and(|r| r.get("append_source").is_some()) {
-                return Err("option: original CSV is missing".into());
+                return Err("io: original missing since append checkpoint".into());
             }
             return Ok(None);
         }
@@ -453,15 +464,34 @@ impl Pending<'_> {
         }
         // Exclude competing appends while checking the overlap, before a
         // journal exists. Windows already holds the sibling writer lock.
-        let file = File::open(&self.output).map_err(io_error)?;
+        let mut file = File::open(&self.output).map_err(io_error)?;
         lock_named(&file, &self.output)?;
-        let source = crate::append::scan(io::BufReader::new(&file), step, anchor)?;
+        // A completed download with no trades has a header but no window
+        // to verify. Retain its lock and digest until atomic publication.
+        let len = file.metadata().map_err(io_error)?.len();
+        let mut header = [0; HEADER.len()];
+        let (history, digest) = if len == HEADER.len() as u64
+            && { file.read_exact(&mut header).map_err(io_error)?; header == HEADER }
+        {
+            (None, format!("{:x}", Sha256::digest(header)))
+        } else {
+            file.rewind().map_err(io_error)?;
+            let scanned = crate::append::scan(io::BufReader::new(&file), step, anchor);
+            let source = match scanned {
+                Err(e) if record.is_some() && e.starts_with("option: ") => {
+                    return Err("io: original changed since append checkpoint".into());
+                }
+                other => other?,
+            };
+            let digest = source.sha256.clone();
+            (Some(source), digest)
+        };
         if let Some(saved) = record {
-            if saved["append_source"][1] != source.sha256 {
-                return Err("option: original CSV changed since this download began".into());
+            if saved["append_source"][1] != digest || saved["append_source"][0] != len {
+                return Err("io: original changed since append checkpoint".into());
             }
         }
-        Ok(Some((source, file)))
+        Ok(Some(Original { history, digest, _lock: file }))
     }
 
     #[cfg(feature = "python")]
@@ -489,7 +519,8 @@ impl Store {
         let saved = if regular(&journal)? {
             let mut file = open_journal(&journal)?;
             let record = read_journal(&mut file)?;
-            check_download(record["identity"].as_str().ok_or("io: missing command")?, identity)?;
+            let first_download = record.get("append_source").is_none() && !regular(&output)?;
+            check_download(record["identity"].as_str().ok_or("io: missing command")?, identity, first_download)?;
             Some((file, record))
         } else {
             None
@@ -753,6 +784,10 @@ impl Store {
     /// Count the actual deduplicated file once, including any resumed prefix.
     /// A missing opening interrupts a run but is not a zero-volume candle.
     pub fn volume_summary(&mut self, step: i64, requested: i64) -> Result<VolumeSummary, String> {
+        self.volume_since(step, requested, 0)
+    }
+
+    pub(crate) fn volume_since(&mut self, step: i64, requested: i64, since: i64) -> Result<VolumeSummary, String> {
         use std::io::{BufRead, BufReader};
         if self.failed || step <= 0 || requested <= 0 {
             return Err("io: cannot count incomplete rows".into());
@@ -778,6 +813,9 @@ impl Store {
                 let (time, rest) = line.split_once(',').ok_or("io: incomplete CSV row")?;
                 let (_, volume) = rest.rsplit_once(',').ok_or("io: missing volume")?;
                 let ms = time.parse::<i64>().map_err(io_error)?;
+                if ms < since {
+                    continue;
+                }
                 // Tokens were validated before append. Ignore exponent digits:
                 // 0e9 is zero, while 1e-400 is still a trade.
                 crate::archive::zero(volume).then_some(ms)

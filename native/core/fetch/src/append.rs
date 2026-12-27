@@ -5,6 +5,17 @@ use std::collections::VecDeque;
 use std::io::{BufRead, Read};
 
 const HEADER: &str = "timestamp,open,high,low,close,volume\n";
+const BAD_HEADER: &str = "option: its first line isn't timestamp,open,high,low,close,volume";
+
+fn grouped(count: u64) -> String {
+    let mut digits = count.to_string();
+    let mut position = digits.len();
+    while position > 3 {
+        position -= 3;
+        digits.insert(position, ',');
+    }
+    digits
+}
 
 #[derive(Debug)]
 pub(crate) struct Source {
@@ -27,7 +38,9 @@ pub(crate) struct Update {
 impl Source {
     /// Keep both sets of openings, but only after verifying the market on
     /// the openings they have in common. Absences are not disagreements.
-    pub(crate) fn merge(&self, fresh: Vec<Row>) -> Result<Update, String> {
+    pub(crate) fn merge(
+        &self, fresh: Vec<Row>, market: &str, size: &str, title: &str, output: &str,
+    ) -> Result<Update, String> {
         let mut previous = None;
         for row in &fresh {
             if !(self.overlap_ms..=self.last).contains(&row.ms) {
@@ -47,8 +60,12 @@ impl Source {
         let common = received - added;
         let same = received - changes.len();
         if same <= common / 2 {
+            let total = grouped(self.overlap.len() as u64);
+            let same = grouped(same as u64);
             return Err(format!(
-                "option: {same} matches among {common} shared bars; check the market or bar size"
+                "option: {output} doesn't look like {market} in {size}: only {same} of its last \
+                 {total} bars are what {title} has. It stays as it is. Name another file, or \
+                 load this one anew with --overwrite."
             ));
         }
         let direct = changes.iter().filter(|(_, side)| *side == "interface").count();
@@ -56,28 +73,31 @@ impl Source {
     }
 }
 
-fn parse_row(line: &str) -> Result<Row, String> {
-    let mut parts = line.split(',');
-    let opening = parts.next().ok_or("missing opening")?;
+fn parse_row(line: &[u8]) -> Option<Row> {
+    let mut parts = std::str::from_utf8(line).ok()?.split(',');
+    let opening = parts.next()?;
     if !opening.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("expected a nonnegative integer opening".into());
+        return None;
     }
-    let ms = opening.parse::<i64>().map_err(|_| "invalid opening")?;
+    let ms = opening.parse::<i64>().ok()?;
+    if ms >= crate::clock::CALENDAR_END {
+        return None;
+    }
     let mut fields = [const { String::new() }; 5];
     for field in &mut fields {
-        let text = parts.next().ok_or("expected six columns")?;
-        crate::value(text)?;
+        let text = parts.next()?;
+        crate::value(text).ok()?;
         field.push_str(text);
     }
     if parts.next().is_some() {
-        return Err("expected six columns".into());
+        return None;
     }
-    Ok(Row { ms, fields })
+    Some(Row { ms, fields })
 }
 
 pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<Source, String> {
     if step <= 0 {
-        return Err("option: expected a positive grid interval".into());
+        return Err("option: expected a positive bar interval".into());
     }
     let slots = (86_400_000 / step).clamp(10, 1000);
     let span = slots.saturating_mul(step);
@@ -92,47 +112,64 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
     loop {
         raw.clear();
         let n = (&mut input).take(2048).read_until(b'\n', &mut raw)
-            .map_err(|e| format!("io: reading existing CSV: {e}"))?;
+            .map_err(|e| format!("io: reading the existing file: {e}"))?;
         if n == 0 {
             break;
         }
+        // The header is line 1, and bars counts only complete preceding rows.
+        let number = || grouped(bars + 2);
+        let invalid = || format!("option: line {} isn't a time and five numbers", number());
         if n == 2048 {
-            return Err("option: existing CSV line is too long".into());
+            return Err(if offset == 0 { BAD_HEADER.into() } else { invalid() });
         }
         if raw.ends_with(b"\r\n") {
-            return Err("option: existing CSV has CRLF line endings; expected LF".into());
+            return Err("option: another program has saved it with Windows' line ends".into());
         }
-        let line = raw.strip_suffix(b"\n").ok_or("option: incomplete line in existing CSV")?;
+        let line = raw.strip_suffix(b"\n")
+            .ok_or("option: its last line has no line end, so it may be cut off")?;
         let start = offset;
         // SHA-256 encodes the length in bits, not bytes.
         offset = offset.checked_add(n as u64).filter(|&len| len <= u64::MAX / 8)
-            .ok_or("option: CSV length overflow")?;
+            .ok_or("option: the file is too large")?;
         digest.update(&raw);
         if start == 0 {
             if raw != HEADER.as_bytes() {
-                return Err("option: existing CSV has the wrong header".into());
+                return Err(BAD_HEADER.into());
             }
             continue;
         }
-        let line = std::str::from_utf8(line).map_err(|_| "option: invalid text in existing CSV")?;
-        let row = parse_row(line).map_err(|e| format!("option: existing CSV at byte {start}: {e}"))?;
+        let row = parse_row(line).ok_or_else(invalid)?;
         if row.ms.rem_euclid(step) != anchor.rem_euclid(step) {
-            return Err(format!("option: existing CSV opening {} is off-grid", row.ms));
+            let opening = crate::clock::opening_utc(row.ms);
+            let mut time = opening.trim_end_matches(" (UTC)").to_owned();
+            if row.ms % 1000 != 0 {
+                // opening_utc omits zero seconds; keep the offending fraction.
+                if row.ms / 1000 % 60 == 0 {
+                    time.push_str(":00");
+                }
+                time.push_str(&format!(".{:03}", row.ms % 1000));
+            }
+            return Err(format!(
+                "option: line {} begins at {time}, and no bar of {{size}} does", number()
+            ));
         }
         if bars != 0 && row.ms <= last {
-            return Err("option: existing CSV openings must be strictly increasing".into());
+            return Err(format!("option: line {} isn't later than the line before it", number()));
         }
         last = row.ms;
-        let end = last.checked_add(step).ok_or("option: CSV interval end overflow")?;
+        let end = last.checked_add(step).ok_or_else(invalid)?;
         overlap_ms = (end - span).max(*first.get_or_insert(last));
         while tail.front().is_some_and(|(old, _)| old.ms < overlap_ms) {
             tail.pop_front();
         }
         tail.push_back((row, start));
-        bars = bars.checked_add(1).ok_or("option: CSV row count overflow")?;
+        bars += 1; // Bounded by the checked file length.
     }
-    let first = first.ok_or("option: existing CSV contains no bars")?;
-    let prefix_bytes = tail.front().ok_or("option: missing CSV overlap")?.1;
+    if offset == 0 {
+        return Err(BAD_HEADER.into());
+    }
+    let first = first.ok_or("option: the file has no bars")?;
+    let prefix_bytes = tail.front().ok_or("option: the file has no bars")?.1;
     Ok(Source {
         first, last, bars, prefix_bytes, overlap_ms,
         overlap: tail.into_iter().map(|(row, _)| row).collect(),
@@ -149,6 +186,46 @@ mod tests {
         scan(format!("{HEADER}{body}").as_bytes(), 60_000, 0)
     }
 
+    fn merge(source: &Source, fresh: Vec<Row>) -> Result<Update, String> {
+        source.merge(fresh, "OKX:XY", "1m", "OKX", "sample.csv")
+    }
+
+    #[test]
+    fn reports_the_editor_line_and_actual_opening() {
+        use std::fmt::Write;
+        let mut prefix = HEADER.to_owned();
+        for index in 0..1232_i64 {
+            writeln!(prefix, "{},1,2,1,1,0", index * 3_600_000).unwrap();
+        }
+        for (last, reason) in [
+            ("0,1,2,1,1,0\n", "line 1,234 isn't later than the line before it"),
+            ("not a bar\n", "line 1,234 isn't a time and five numbers"),
+            ("4627020000,1,2,1,1,0\n", "line 1,234 begins at 1970-02-23 13:17, and no bar of {size} does"),
+        ] {
+            let file = format!("{prefix}{last}");
+            assert_eq!(scan(file.as_bytes(), 3_600_000, 0).unwrap_err(), format!("option: {reason}"));
+        }
+    }
+
+    #[test]
+    fn refusal_counts_the_files_last_bars_even_if_some_are_missing_today() {
+        use std::fmt::Write;
+        let mut body = String::new();
+        for index in 0..1232_i64 {
+            writeln!(body, "{},1,2,1,1,0", index * 60_000).unwrap();
+        }
+        let source = read(&body).unwrap();
+        let mut fresh = source.overlap[..8].to_vec();
+        for row in &mut fresh[3..] {
+            row.fields[4] = "5".into();
+        }
+        let err = source.merge(fresh, "BYBIT:XY.P", "1m", "Bybit", "hourly.csv").unwrap_err();
+        assert_eq!(err, concat!(
+            "option: hourly.csv doesn't look like BYBIT:XY.P in 1m: only 3 of its last 1,000 bars ",
+            "are what Bybit has. It stays as it is. Name another file, or load this one anew with --overwrite.",
+        ));
+    }
+
     #[test]
     fn append_daily_checks_ten_places_even_when_the_last_bar_changed() {
         let day = 86_400_000_i64;
@@ -160,7 +237,7 @@ mod tests {
         assert_eq!(source.overlap_ms, 2 * day);
         let mut fresh = source.overlap.clone();
         fresh.last_mut().unwrap().fields[4] = "13".into();
-        let update = source.merge(fresh).unwrap();
+        let update = source.merge(fresh, "BYBIT:XY", "1d", "Bybit", "daily.csv").unwrap();
         assert_eq!((update.added, update.changed), (0, 1));
         assert_eq!(update.rows[9].fields[4], "13");
     }
@@ -175,11 +252,11 @@ mod tests {
         for row in &mut fresh[1..] {
             row.fields[3] = "3".into();
         }
-        assert!(source.merge(fresh.clone()).is_err(), "one still minute shared");
+        assert!(merge(&source, fresh.clone()).is_err(), "one still minute shared");
         fresh[1] = source.overlap[1].clone();
-        assert!(source.merge(fresh.clone()).is_err(), "exactly half shared");
+        assert!(merge(&source, fresh.clone()).is_err(), "exactly half shared");
         fresh[2] = source.overlap[2].clone();
-        let update = source.merge(fresh).unwrap();
+        let update = merge(&source, fresh).unwrap();
         assert_eq!((update.added, update.changed), (0, 1));
         assert_eq!(update.rows[3].fields[3], "3");
     }
@@ -192,7 +269,7 @@ mod tests {
         )).unwrap();
         let mut fresh = source.overlap[..3].to_vec();
         fresh[1].fields[4] = "4".into();
-        let update = source.merge(fresh).unwrap();
+        let update = merge(&source, fresh).unwrap();
         assert_eq!((update.added, update.changed), (0, 0));
         assert_eq!(update.rows, source.overlap);
     }
@@ -205,8 +282,11 @@ mod tests {
             for row in &mut fresh {
                 row.fields[field].push_str(".0000000000000000000000000001");
             }
-            let err = source.merge(fresh).unwrap_err();
-            assert!(err.starts_with("option:") && err.contains("market") && err.contains("size"));
+            let err = merge(&source, fresh).unwrap_err();
+            assert_eq!(err, concat!(
+                "option: sample.csv doesn't look like OKX:XY in 1m: only 0 of its last 2 bars ",
+                "are what OKX has. It stays as it is. Name another file, or load this one anew with --overwrite.",
+            ));
         }
     }
 
@@ -220,12 +300,12 @@ mod tests {
             "120000,1,2,1,1,0\n180000,1,2,1,1,0\n240000,1,2,1,1,8\n",
             "300000,1,2,1,1,0\n360000,1,2,1,1,0\n60060000,1.00,2,1,1,0E-2\n",
         )).unwrap().overlap;
-        let update = source.merge(fresh.clone()).unwrap();
+        let update = merge(&source, fresh.clone()).unwrap();
         assert_eq!((update.added, update.changed), (3, 1));
         assert_eq!(update.rows[2].fields[4], "8");
         fresh[2].fields[4] = "0".into();
         fresh.pop();
-        let update = source.merge(fresh[1..].to_vec()).unwrap();
+        let update = merge(&source, fresh[1..].to_vec()).unwrap();
         assert_eq!((update.added, update.changed), (2, 0));
         assert_eq!(update.rows.last(), source.overlap.last());
     }
@@ -238,7 +318,7 @@ mod tests {
             let fresh: Vec<_> = times.iter().map(|&ms| Row {
                 ms, ..source.overlap[0].clone()
             }).collect();
-            assert!(source.merge(fresh).is_err(), "{times:?}");
+            assert!(merge(&source, fresh).is_err(), "{times:?}");
         }
     }
 
@@ -246,7 +326,7 @@ mod tests {
     fn compare_preserves_spelling_and_all_significant_digits() {
         let source = read("0,1.00,2,1,1,0E-2\n60000,1,2,1,1,9007199254740992\n120000,1,2,1,1,3\n").unwrap();
         let fresh = read("0,1,2.00,10e-1,1.0,0\n60000,1,2,1,1,9007199254740993\n120000,1,2,1,1,3\n").unwrap().overlap;
-        let update = source.merge(fresh).unwrap();
+        let update = merge(&source, fresh).unwrap();
         assert_eq!((update.added, update.changed), (0, 1));
         assert_eq!(update.rows[0], source.overlap[0]);
         assert_eq!(update.rows[1].fields[4], "9007199254740993");
@@ -255,7 +335,7 @@ mod tests {
     #[test]
     fn dropped_or_extra_field() {
         for line in ["0,1,2,1,1\n", "0,1,2,1,1,0,3\n"] {
-            assert!(read(line).unwrap_err().contains("six"));
+            assert_eq!(read(line).unwrap_err(), "option: line 2 isn't a time and five numbers");
         }
     }
 
@@ -263,18 +343,23 @@ mod tests {
     fn doubled_or_decreasing_opening() {
         for ms in [60_000, 0] {
             let body = format!("60000,1,2,1,1,0\n{ms},1,2,1,1,0\n");
-            assert!(read(&body).unwrap_err().contains("increasing"));
+            assert_eq!(read(&body).unwrap_err(), "option: line 3 isn't later than the line before it");
         }
     }
 
     #[test]
     fn torn_last_line() {
-        assert!(read("0,1,2,1,1,0").unwrap_err().contains("incomplete"));
+        assert_eq!(read("0,1,2,1,1,0").unwrap_err(), "option: its last line has no line end, so it may be cut off");
     }
 
     #[test]
     fn wrong_grid_even_in_prefix() {
-        assert!(read("1,1,2,1,1,0\n90000000,1,2,1,1,0\n").unwrap_err().contains("grid"));
+        for (ms, time) in [(1000, "00:00:01"), (1, "00:00:00.001"), (5040, "00:00:05.040")] {
+            let body = format!("{ms},1,2,1,1,0\n90000000,1,2,1,1,0\n");
+            assert_eq!(read(&body).unwrap_err(), format!(
+                "option: line 2 begins at 1970-01-01 {time}, and no bar of {{size}} does"
+            ));
+        }
     }
 
     #[test]
@@ -282,7 +367,7 @@ mod tests {
         let body = format!("{HEADER}0,1,2,1,1,{}", "0".repeat(8192));
         let mut bytes = body.as_bytes();
         let error = scan(&mut bytes, 60_000, 0).expect_err("oversized line accepted");
-        assert!(error.contains("too long"), "{error}");
+        assert_eq!(error, "option: line 2 isn't a time and five numbers");
         assert!(bytes.len() >= 6144);
     }
 
@@ -330,17 +415,22 @@ mod tests {
 
     #[test]
     fn bad_headers_endings_and_numeric_fields() {
-        for file in ["", HEADER, "time,o,h,l,c,v\n0,1,2,1,1,0\n"] {
-            assert!(scan(file.as_bytes(), 1, 0).unwrap_err().starts_with("option:"));
+        for file in ["", "time,o,h,l,c,v\n0,1,2,1,1,0\n"] {
+            assert_eq!(scan(file.as_bytes(), 1, 0).unwrap_err(),
+                       "option: its first line isn't timestamp,open,high,low,close,volume");
         }
+        assert!(scan(HEADER.as_bytes(), 1, 0).is_err());
         let windows = HEADER.replace('\n', "\r\n");
-        assert!(scan(windows.as_bytes(), 1, 0).unwrap_err().contains("CRLF"));
-        assert!(read("0,1,2,1,1,0\r\n").unwrap_err().contains("CRLF"));
+        let reason = "option: another program has saved it with Windows' line ends";
+        assert_eq!(scan(windows.as_bytes(), 1, 0).unwrap_err(), reason);
+        assert_eq!(read("0,1,2,1,1,0\r\n").unwrap_err(), reason);
         for bad in ["NaN", "1e1025", "1e-1025", "1_0", "", " 1", &"1".repeat(257)] {
-            assert!(read(&format!("0,1,2,1,1,{bad}\n")).unwrap_err().contains("decimal"));
+            assert_eq!(read(&format!("0,1,2,1,1,{bad}\n")).unwrap_err(),
+                       "option: line 2 isn't a time and five numbers");
         }
-        for bad in ["-1", "+0", "0.0", "", "9223372036854775808"] {
-            assert!(read(&format!("{bad},1,2,1,1,0\n")).unwrap_err().contains("opening"));
+        for bad in ["-1", "+0", "0.0", "", "9223372036854775808", "9223372036854775807"] {
+            assert_eq!(read(&format!("{bad},1,2,1,1,0\n")).unwrap_err(),
+                       "option: line 2 isn't a time and five numbers");
         }
     }
 
@@ -353,6 +443,7 @@ mod tests {
         let got = scan(file.as_bytes(), i64::MAX, 0).unwrap();
         assert_eq!((got.first, got.last, got.overlap_ms), (0, 0, 0));
         let file = format!("{HEADER}{},1,2,1,1,0\n", i64::MAX);
-        assert!(scan(file.as_bytes(), 1, i64::MIN).unwrap_err().contains("overflow"));
+        assert_eq!(scan(file.as_bytes(), 1, i64::MIN).unwrap_err(),
+                   "option: line 2 isn't a time and five numbers");
     }
 }

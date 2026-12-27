@@ -163,6 +163,7 @@ def trial():
             run(head, 2, "names another first bar")
         unchanged()
         for path, reply, status, reason in (
+            (SPOT, (200, catalogue(base="MIS", quote="TUSD")), 2, "currency has changed"),
             (SPOT, (200, missing), 2, "tickSize"),
             (last, (409, tail), 1, "HTTP 409"),
             (last, (200, {"code": -1121, "msg": "unknown MISTUSD"}), 2, "unknown MISTUSD"),

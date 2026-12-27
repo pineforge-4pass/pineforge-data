@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from pineforge_data import fetch
+from pineforge_data.cli import backtest
 from pineforge_data.cli import fetch as command
 
 DAY = 86_400_000
@@ -316,7 +317,7 @@ def test_a_house_that_we_do_not_have(
     monkeypatch.setattr(command, "_compiled", Core)
     assert run("KRAKEN:BTCUSD 1m 2021-01-01") == 2
     assert capsys.readouterr().err == (
-        "error: Unknown venue: KRAKEN. This version has BINANCE.\n"
+        "error: Unknown venue: KRAKEN. This version has BINANCE, OKX.\n"
     )
 
 
@@ -544,12 +545,66 @@ def test_a_market_that_writes_no_bar_without_a_trade_says_so(
     ) in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("unit", ["base", "contracts"])
+def test_fetch_guide_market_facts_reach_the_backtest(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unit: str,
+) -> None:
+    """Play both printed commands with synthetic candles and the image's missing-fact warning."""
+    guide = (Path(__file__).parents[1] / "docs/fetch.md").read_text(encoding="utf-8").splitlines()
+    download, = [s for s in guide if s.startswith("pineforge-fetch ") and "--market-file" in s]
+    strategy, = [s for s in guide if s.startswith("pineforge-backtest ")]
+    monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
+    monkeypatch.setattr(command, "house", fetch.house)
+
+    def candles(request, source, progress):
+        step = source.describe()["sizes"][request["size"]]
+        times = range(request["start_ms"], request["end_ms"], step)
+        path = Path(request["output"])
+        with path.open("w", encoding="ascii") as stream:
+            stream.write("timestamp,open,high,low,close,volume\n")
+            for i, stamp in enumerate(times):
+                price = 10 + i % 3
+                stream.write(f"{stamp},{price},{price + 1},{price - 1},{price},2\n")
+        return {
+            **core.result, "file": str(path),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "bars": len(times), "first_ms": times[0], "last_ms": times[-1], "volume_unit": unit,
+        }
+
+    def image(self, pine, bars, *, instrument, syminfo, **kwargs):
+        facts = backtest.market_record(instrument, syminfo)["syminfo"]
+        warnings = []
+        if "pointvalue" not in facts:
+            warnings.append({
+                "code": "symbol_facts_by_default", "args": {"facts": {"pointvalue": 1}},
+            })
+        return {"runtime": {}, "backtest": {"diagnostics": {"warnings": warnings}}}
+
+    monkeypatch.setattr(core, "fetch", candles)
+    monkeypatch.setattr(backtest.DockerBacktestRuntime, "run", image)
+    assert command.main(download.split()[1:]) == 0
+    Path("btc-bars.json").write_text(json.dumps({"path": "btc.csv"}))
+    Path("strategy.pine").write_text('//@version=6\nstrategy("Steps")\n')
+    assert backtest.main(strategy.split()[1:]) == 0
+    data = json.loads(Path("report.json").read_text())["data"]
+    assert data["bars"] == 8760
+    assert data["syminfo"]["ticker"] == "BTCUSDT.P"
+    screen = capsys.readouterr()
+    if unit == "base":
+        assert "symbol_facts_by_default" not in screen.err + screen.out
+        assert data["syminfo"]["pointvalue"] == 1
+    else:
+        assert "pointvalue 1 (symbol_facts_by_default)" in screen.err
+        assert "pointvalue" not in data["syminfo"]
+
+
 def test_the_market_file_for_a_backtest(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
     line = "BINANCE:BTCUSDT.P 1m 2021-01-01 2021-01-03 -o btc.csv --market-file btc.json"
     assert run(line) == 0
     assert json.loads(Path("btc.json").read_text()) == {
         "ticker": "BTCUSDT.P", "type": "crypto", "timezone": "UTC", "session": "24x7",
         "currency": "USDT", "basecurrency": "BTC", "mintick": 0.1, "mincontract": 0.001,
+        "pointvalue": 1,
     }
     assert "btc.json has the steps of this market for a backtest: --syminfo btc.json\n" in (
         capsys.readouterr().out
@@ -880,9 +935,25 @@ def test_the_command_is_installed_with_the_package() -> None:
 
 
 def test_the_exchanges_are_those_whose_module_is_in_the_package() -> None:
-    assert fetch.houses() == ["BINANCE"]
+    assert fetch.houses() == ["BINANCE", "OKX"]
     assert fetch.house("BINANCE").describe()["title"] == "Binance"
     for name in fetch.houses():
         assert fetch.house(name.lower()).describe()["name"] == name
     with pytest.raises(fetch.FetchError, match="Unknown venue: _house"):
         fetch.house("_house")
+
+
+def test_help_and_guide_describe_the_installed_exchanges() -> None:
+    root = Path(__file__).parents[1]
+    guide = (root / "docs/fetch.md").read_text(encoding="utf-8")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    help_text = " ".join(command.build_parser().format_help().split())
+    for name in fetch.houses():
+        facts = fetch.house(name).describe()
+        title = facts["title"]
+        assert title in readme.split("## Download years of candles\n")[1].split("\n## ")[0]
+        assert name in help_text and title in help_text
+        section = guide.split(f"## {title}\n")[1].split("\n## ")[0]
+        assert facts["terms"] in section
+        sizes = section.split("**Sizes:**")[1].split("\n- ")[0]
+        assert set(sizes.split("`")[1::2]) == set(facts["sizes"])

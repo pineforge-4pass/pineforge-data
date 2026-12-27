@@ -426,6 +426,32 @@ fn run<'py>(
     if let Some(sizes) = listing["sizes"].as_array().filter(|v| !v.iter().any(|k| k == size)) {
         return Err(unavailable(sizes.iter().filter_map(|k| k.as_str().map(String::from)).collect()));
     }
+    // Notes describe this request. A previous run may have used an older
+    // adapter that applied a restriction to every bar size.
+    let notes = if house.hasattr("notes")? {
+        let notes = house.call_method1("notes", (size,))?;
+        json!(notes.cast::<PyList>()?.extract::<Vec<String>>()?)
+    } else {
+        facts["notes"].clone()
+    };
+    let identity = json!({"request":req, "id":listing["id"], "kind":listing["kind"],
+                          "step":step, "anchor":anchor}).to_string();
+    let pending = Store::prepare(Path::new(output), &identity, overwrite).map_err(io)?;
+    // Even oldest() may ask for a candle. Check what the saved rows measure
+    // before that call, while the journal is locked and the CSV is untouched.
+    if let Some(prior) = pending.checkpoint() {
+        for (field, label) in [("base", "base currency"), ("quote", "quote currency"),
+                               ("kind", "market kind"), ("volume_unit", "volume unit")] {
+            if !listing[field].as_str().is_some_and(|s| !s.trim().is_empty())
+                || prior["market"][field] != listing[field]
+                || (field == "volume_unit" && prior[field] != listing[field])
+            {
+                return Err(option(&format!(
+                    "The {label} has changed or is missing. Name another file."
+                )));
+            }
+        }
+    }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
     let opening = first_opening(house, &item, size, &mut queue)?;
     let first = opening.unwrap_or(start).max(start);
@@ -444,25 +470,23 @@ fn run<'py>(
         return Err(option("No complete bars within the known listing range"));
     }
     let quiet = facts["quiet"] == true;
+    // Before this field existed only the clipped prefix can be checked below.
+    if pending.checkpoint().and_then(|prior| prior.get("opening_ms")).is_some_and(|v| *v != json!(opening)) {
+        return Err(option(&format!(
+            "{title} now names another first bar for this market than when this download began. \
+             Start again with another file name; what has come stays where it is"
+        )));
+    }
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
-    let identity = json!({"request":req, "id":listing["id"], "kind":listing["kind"],
-                          "step":step, "anchor":anchor}).to_string();
-    let mut store = Store::open(Path::new(output), &identity, overwrite).map_err(io)?;
+    let mut store = Store::start(pending).map_err(io)?;
     let mut state = if let Some(prior) = store.checkpoint() {
-        // Before this field existed only the clipped prefix can be checked below.
-        if prior.get("opening_ms").is_some_and(|v| *v != json!(opening)) {
-            return Err(option(&format!(
-                "{title} now names another first bar for this market than when this download began. \
-                 Start again with another file name; what has come stays where it is"
-            )));
-        }
         prior.clone()
     } else {
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
             "doubtful":[], "uncompared_bars":0,
             "first_ms":null,"last_ms":null,"requests":0,"next_ms":first,"stop_ms":last,
-            "end_ms":end,"notes":facts["notes"],"terms":facts["terms"]});
+            "end_ms":end,"terms":facts["terms"]});
         gap(&mut initial, start, first, step, "outside");
         initial
     };
@@ -470,6 +494,8 @@ fn run<'py>(
         return Err(io("invalid checkpoint".into()));
     }
     state["opening_ms"] = json!(opening);
+    state["notes"] = notes;
+    // Steps describe the current market, not the units of historical rows.
     state["market"] = listing.clone();
     for field in ["price_step", "size_step", "volume_unit"] {
         state[field] = listing[field].clone();

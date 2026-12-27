@@ -45,16 +45,29 @@ fn regular(path: &Path) -> Result<bool, String> {
     }
 }
 
-fn same_download(owner: &str, identity: &str) -> bool {
+fn check_download(owner: &str, identity: &str) -> Result<(), String> {
+    if owner == identity {
+        return Ok(());
+    }
     // Overwrite is permission for this invocation, not part of the data.
     // Older journals include it in the serialized request.
-    let normalize = |text: &str| -> Option<Value> {
-        let mut command: Value = serde_json::from_str(text).ok()?;
+    let normalize = |text: &str| -> Option<serde_json::Map<String, Value>> {
+        let mut command: serde_json::Map<String, Value> = serde_json::from_str(text).ok()?;
         command.get_mut("request")?.as_object_mut()?.remove("overwrite");
         Some(command)
     };
-    owner == identity
-        || matches!((normalize(owner), normalize(identity)), (Some(a), Some(b)) if a == b)
+    if let (Some(mut saved), Some(mut current)) = (normalize(owner), normalize(identity)) {
+        if saved == current {
+            return Ok(());
+        }
+        // Only name a changed listing when the command and instrument match.
+        saved.remove("kind");
+        current.remove("kind");
+        if saved == current {
+            return Err("lock: The market kind has changed or is missing. Name another file.".into());
+        }
+    }
+    Err(format!("conflict: download started by {owner}"))
 }
 
 fn same_file(part: &Path, output: &Path) -> Result<bool, String> {
@@ -350,8 +363,32 @@ fn verify(csv: &mut File, len: u64, expected: &str) -> Result<Sha256, String> {
     Ok(hash)
 }
 
+// Keep the saved journal locked while the caller checks its listing. A
+// refused resume must not repair a header or discard an uncommitted tail.
+pub(crate) struct Pending<'a> {
+    output: PathBuf,
+    part: PathBuf,
+    journal: PathBuf,
+    identity: &'a str,
+    overwrite: bool,
+    saved: Option<(File, Value)>,
+    #[cfg(windows)]
+    writer: File,
+}
+
+impl Pending<'_> {
+    #[cfg(feature = "python")]
+    pub(crate) fn checkpoint(&self) -> Option<&Value> {
+        self.saved.as_ref()?.1.get("checkpoint")
+    }
+}
+
 impl Store {
     pub fn open(path: &Path, identity: &str, overwrite: bool) -> Result<Self, String> {
+        Self::start(Self::prepare(path, identity, overwrite)?)
+    }
+
+    pub(crate) fn prepare<'a>(path: &Path, identity: &'a str, overwrite: bool) -> Result<Pending<'a>, String> {
         let output = std::path::absolute(path).map_err(io_error)?;
         let sidecar = |suffix: &str| {
             let mut name = output.as_os_str().to_owned();
@@ -362,10 +399,29 @@ impl Store {
         let journal = sidecar(".fetching.json");
         #[cfg(windows)]
         let writer = claim_writer(&sidecar(".fetching.lock"))?;
-        let exists = || format!("exists: {} already exists", output.display());
-        let (lock, mut record) = if regular(&journal)? {
+        let saved = if regular(&journal)? {
             let mut file = open_journal(&journal)?;
             let record = read_journal(&mut file)?;
+            check_download(record["identity"].as_str().ok_or("io: missing command")?, identity)?;
+            Some((file, record))
+        } else {
+            None
+        };
+        Ok(Pending {
+            output, part, journal, identity, overwrite, saved,
+            #[cfg(windows)]
+            writer,
+        })
+    }
+
+    pub(crate) fn start(pending: Pending<'_>) -> Result<Self, String> {
+        let Pending {
+            output, part, journal, identity, overwrite, saved,
+            #[cfg(windows)]
+            writer,
+        } = pending;
+        let exists = || format!("exists: {} already exists", output.display());
+        let (lock, mut record) = if let Some((file, record)) = saved {
             (Some(file), record)
         } else {
             if regular(&output)? && !overwrite {
@@ -381,10 +437,6 @@ impl Store {
         };
         #[cfg(windows)]
         drop(lock);
-        let owner = record["identity"].as_str().ok_or("io: missing command")?;
-        if !same_download(owner, identity) {
-            return Err(format!("conflict: download started by {owner}"));
-        }
         let len = record["len"].as_u64().ok_or("io: missing CSV length")?;
         let has_part = regular(&part)?;
         let has_output = regular(&output)?;
@@ -969,6 +1021,22 @@ mod tests {
         assert!(error.starts_with("exists:"), "{error}");
         assert!(error.contains("All bars") && error.contains("prices.fetching"), "{error}");
         assert_eq!(fs::read(path).unwrap(), b"another file");
+    }
+
+    #[test]
+    fn a_market_kind_change_is_distinct_from_a_different_command() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let command = |name: &str, kind: &str| {
+            json!({"request":{"market":name}, "id":"XY", "kind":kind}).to_string()
+        };
+        let mut writer = Store::open(&path, &command("XY", "spot"), false).unwrap();
+        writer.append(&[row(0)], &json!({"market":{"kind":"spot"}})).unwrap();
+        drop(writer);
+        let different = Store::open(&path, &command("ZY", "swap"), false).err().unwrap();
+        assert!(different.starts_with("conflict:") && different.contains("XY"));
+        let changed = Store::open(&path, &command("XY", "swap"), false).err().unwrap();
+        assert!(changed.contains("market kind") && !changed.contains('{'), "{changed}");
     }
 
     #[test]

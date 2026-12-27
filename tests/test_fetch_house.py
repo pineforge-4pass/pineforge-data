@@ -74,6 +74,7 @@ def test_paged_market_facts_and_independent_descriptions(source):
     }
     description["sizes"].clear()
     assert provider.describe()["sizes"]["1m"] == 60000
+    assert provider.notes("1m") == ["Native sizes only."]
     question, = provider.markets()
     assert question["url"] == ORIGIN + "/list"
     body = json.dumps({"rows": [listing(stop_ms=600000)], "cursor": "new"}).encode()

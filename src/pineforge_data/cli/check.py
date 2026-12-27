@@ -9,11 +9,12 @@ import re
 import shlex
 import sys
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from itertools import chain
 from math import isclose
 from pathlib import Path
+from shutil import which
 from subprocess import list2cmdline
 from typing import BinaryIO, TextIO
 
@@ -454,10 +455,29 @@ def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
     return f"The columns were read like this: {words}."
 
 
+def _started() -> str:
+    """This command as it was started, or its name alone where a shell finds it by that."""
+    name, path = "pineforge-check", sys.argv[0]
+    if Path(path).stem != name:
+        return name  # python -m, or a program of somebody's own
+
+    def place(script: str) -> str:
+        return os.path.normcase(os.path.realpath(script)).removesuffix(".exe")
+
+    found = which(name)
+    if found and place(found) == place(path):
+        return name
+    if os.name == "nt":  # its starter names the whole path, however it was typed
+        with suppress(ValueError):  # another drive
+            path = min(path, os.path.join(".", os.path.relpath(path)), key=len)
+    return path
+
+
 def _day_question(argv: Sequence[str], reader: _Reader) -> str:
     """What stands on top when a file of days leaves open which end of the day its times mark."""
     write = list2cmdline if os.name == "nt" else shlex.join
-    said = [write(["pineforge-check", *argv, "--day-stamp", answer])
+    end = argv.index("--") if "--" in argv else len(argv)  # behind it only the file's name counts
+    said = [write([_started(), *argv[:end], "--day-stamp", answer, *argv[end:]])
             for answer in ("beginning", "end")]
     question = "Does the time on each daily bar mark the beginning or the end of that day?"
     if reader.midnight or reader.mark:
@@ -531,6 +551,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Write the report, or the help when asked, to standard output and return the exit status."""
+    try:
+        return _check(argv)
+    except KeyboardInterrupt:
+        print("stopped.", file=sys.stderr)
+        return 130  # what a shell sees when Ctrl-C ends a program
+
+
+def _check(argv: list[str] | None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     start, end = args.asked_from, args.asked_to

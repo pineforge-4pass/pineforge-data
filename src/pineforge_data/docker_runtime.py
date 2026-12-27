@@ -76,6 +76,7 @@ class DockerBacktestRuntime:
     pull_policy: PullPolicy = "missing"
     timeout_seconds: float = 300.0
     _running: set[Path] = field(default_factory=set, init=False, repr=False, compare=False)
+    _stopped: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.image.strip():
@@ -181,8 +182,9 @@ class DockerBacktestRuntime:
             )
 
     def stop(self) -> None:
-        """Remove the containers of runs that go on in other threads, so that these runs end."""
+        """End the runs that go on in other threads with their containers, and start none again."""
 
+        self._stopped = True  # First: whoever enters itself below from now on sees it.
         for cid_path in tuple(self._running):
             until = time.monotonic() + 10  # Docker names a container a moment after it has begun.
             while cid_path in self._running and not _container_id(cid_path):
@@ -249,6 +251,8 @@ class DockerBacktestRuntime:
             command.append(image)
             self._running.add(cid_path)
             try:
+                if self._stopped:
+                    raise DockerExecutionError("this runtime was stopped")
                 completed = subprocess.run(
                     command,
                     text=True,

@@ -27,7 +27,7 @@ from pineforge_data import (
 from pineforge_data.backtest import BacktestOptions
 from pineforge_data.cli.backtest import main
 from pineforge_data.coverage import bar_coverage
-from pineforge_data.market_facts import run_warnings
+from pineforge_data.market_facts import read_json_file, run_warnings
 from pineforge_data.release_contract import write_release_inputs
 from pineforge_data.server_client import BacktestServerError, FastApiBacktestClient
 
@@ -418,6 +418,14 @@ def test_what_the_run_says_stands_on_the_screen(
         'warning: {"bars": 7} (something_new)',
         "warning: {} (bare)",
     ]
+
+
+def test_a_file_whose_name_begins_with_a_brace_is_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("{mine}.json").write_text('{"Length": 14}')
+    assert read_json_file("--strategy-params", Path("{mine}.json")) == {"Length": 14}
 
 
 @pytest.mark.parametrize(("facts", "words"), [

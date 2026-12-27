@@ -24,10 +24,11 @@ QUIET = False
 WARNING = ""
 _DAY = 86_400_000
 SIZES = {
+    # No 3d: Binance counts those bars from each market's own first day, on no common grid.
     "1s": 1000,  # Spot only. Calendar months (1M) have no fixed duration.
     **{f"{m}m": m * 60_000 for m in (1, 3, 5, 15, 30)},
     **{f"{h}h": h * 3_600_000 for h in (1, 2, 4, 6, 8, 12)},
-    "1d": _DAY, "3d": 3 * _DAY, "1w": 7 * _DAY,
+    "1d": _DAY, "1w": 7 * _DAY,
 }
 HOSTS = ["data-api.binance.vision", "fapi.binance.com", "data.binance.vision"]
 _SPOT = f"https://{HOSTS[0]}/api/v3/"

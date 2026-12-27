@@ -18,9 +18,9 @@ from pineforge_data import _core
 from pineforge_data.cli import fetch
 from pineforge_data.fetch import binance
 
-# Three-day bars use Binance REST directly. 1,001 bars need two pages.
-STEP = 3 * 86_400_000
-END = date(1970, 1, 1) + timedelta(days=3 * 1003)
+# Weekly bars use Binance REST directly. 1,001 bars need two pages.
+STEP, MONDAY = 7 * 86_400_000, 4 * 86_400_000  # Weeks begin on Monday, the first on 1970-01-05.
+END = date(1970, 1, 5) + timedelta(weeks=1003)
 SPOT, PERP = "/api/v3/exchangeInfo", "/fapi/v1/exchangeInfo"
 PRICES, FACTS = Path("bars.csv"), Path("market.json")
 PREFIX, JOURNAL = Path("bars.csv.fetching"), Path("bars.csv.fetching.json")
@@ -44,28 +44,32 @@ def values(i):
             f"{3 * i + 7}.400{zeros}", f"{4 * i + 14}.005{zeros}")
 
 
+def at(i):
+    return MONDAY + i * STEP
+
+
 def page(start, stop):
-    path = (f"/api/v3/klines?symbol=MISTUSD&interval=3d&startTime={start * STEP}"
-            f"&endTime={stop * STEP - 1}&limit={stop - start}")
+    path = (f"/api/v3/klines?symbol=MISTUSD&interval=1w&startTime={at(start)}"
+            f"&endTime={at(stop) - 1}&limit={stop - start}")
     rows = []
     for i in range(start, stop):
         fields = values(i)
         close, volume = fields[3:]
         quote = str(Decimal(close) * Decimal(volume))
-        rows.append([i * STEP, *fields, (i + 1) * STEP - 1, quote, 1, "1", close, "0"])
+        rows.append([at(i), *fields, at(i + 1) - 1, quote, 1, "1", close, "0"])
     return path, rows
 
 
 def trial():
-    probe = "/api/v3/klines?symbol=MISTUSD&interval=3d&startTime=0&limit=1"
+    probe = "/api/v3/klines?symbol=MISTUSD&interval=1w&startTime=0&limit=1"
     first, rows = page(2, 1002)
     last, tail = page(1002, 1003)
     replies = {SPOT: (200, catalogue()), PERP: (200, catalogue(spot=False)),
                probe: (200, page(0, 1)[1]), first: (200, rows), last: (200, tail)}
-    expected_rows = [f"{i * STEP},{','.join(values(i))}\n".encode() for i in range(2, 1003)]
+    expected_rows = [f"{at(i)},{','.join(values(i))}\n".encode() for i in range(2, 1003)]
     prefix = b"timestamp,open,high,low,close,volume\n" + b"".join(expected_rows[:-1])
     complete = prefix + expected_rows[-1]
-    args = ["BINANCE:MISTUSD", "3d", "1970-01-07", END.isoformat(), "-o", str(PRICES), "--json"]
+    args = ["BINANCE:MISTUSD", "1w", "1970-01-19", END.isoformat(), "-o", str(PRICES), "--json"]
 
     def run(expected, status=0, message="", *, overwrite=True, market=True):
         calls.clear()
@@ -126,8 +130,8 @@ def trial():
         journal = json.loads(saved)
         (version,) = journal.keys() & {"fetch_v1", "fetch_v2"}
         state = journal[version]["checkpoint"]
-        assert state["bars"] == 1000 and state["next_ms"] == 1002 * STEP
-        assert state["opening_ms"] == 0
+        assert state["bars"] == 1000 and state["next_ms"] == at(1002)
+        assert state["opening_ms"] == at(0)
         assert (state["price_step"], state["size_step"]) == ("0.01", "0.001")
 
         def unchanged():

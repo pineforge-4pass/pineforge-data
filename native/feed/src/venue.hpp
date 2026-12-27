@@ -14,8 +14,15 @@ struct VenueEvent {
 };
 // How the WebSocket reader treats one complete text message. Control messages (subscription
 // acknowledgements, keepalive and probe replies) prove liveness but are not queued; Retire queues the
-// message, then reconnects; Stale (a probe reply without the subscriptions) reconnects without queuing.
-enum class Frame { Data, Control, Retire, Stale };
+// message, then reconnects; Stale (a probe reply without the subscriptions) reconnects without queuing;
+// News (an event that nobody asked for) is queued like data, but it proves no price.
+enum class Frame { Data, Control, Retire, Stale, News };
+// A field's text, or nothing if the venue left it out or sent something else there.
+std::string text_or_empty(const Json& object, const std::string& key);
+// News from the venue that is no market data: the log gets its words, or all of it if it has none that we
+// know, and the connection stays.
+void source_notice(const std::string& code, const std::string& words, const std::string& whole);
+
 struct Connection {
     std::string path;                    // appended to the WebSocket origin
     std::vector<std::string> subscribe;  // text frames sent after every handshake

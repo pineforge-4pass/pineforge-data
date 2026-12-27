@@ -273,6 +273,8 @@ std::string HttpClient::body(const std::string& path, unsigned int weight, std::
         }
         if (status == 404) throw Error(20, "public history is unavailable");
         if (code != CURLE_OK || status >= 500) {
+            log("warn", "rest_retry", Json::object({{"attempt", Json::number(std::to_string(attempt + 1))},
+                {"reason", Json::string(code != CURLE_OK ? curl_easy_strerror(code) : "HTTP status " + std::to_string(status))}}));
             next_request_ = std::chrono::steady_clock::now() + std::chrono::seconds(1U << attempt);
             continue;
         }
@@ -345,9 +347,47 @@ SourceMessage WebSocketPump::take() {
     return message;
 }
 
+SourceHealth& source_health() {
+    static SourceHealth health;
+    return health;
+}
+std::string text_or_empty(const Json& object, const std::string& key) {
+    const auto* value = object.find(key);
+    return value && (value->kind == Json::Kind::String || value->kind == Json::Kind::Number) ? value->text() : std::string();
+}
+void source_notice(const std::string& code, const std::string& words, const std::string& whole) {
+    log("warn", "source_notice", Json::object({{"code", Json::string(code.substr(0, 64))},
+        {"message", Json::string((words.empty() ? whole : words).substr(0, 300))}}));
+}
+
 void WebSocketPump::run() {
     try {
         unsigned int failures = 0;
+        // A venue can answer on every connection and still never send a price. From the third such connection in
+        // a row on, and after a minute at the latest, that is an error; the feed goes on trying.
+        const auto patience = std::chrono::seconds(config_.allow_insecure ? 5 : 60);
+        auto last_data_at = std::chrono::steady_clock::now();
+        bool told = false;
+        const auto seconds_without_data = [&] {
+            return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - last_data_at).count();
+        };
+        const auto tell = [&] {
+            told = true;
+            log("error", "source_gives_no_data", Json::object({{"connections", Json::number(std::to_string(source_health().connections_without_data))},
+                {"seconds", Json::number(std::to_string(seconds_without_data()))}}));
+        };
+        // A connection that stood in silence was open to data: a quiet market, or a source that has stopped.
+        // Told once more each time that the silence has doubled.
+        std::int64_t silence_told = 0;
+        const auto tell_silence = [&] {
+            const auto seconds = static_cast<std::int64_t>(seconds_without_data());
+            if (seconds < static_cast<std::int64_t>(config_.silence_seconds) || seconds < 2 * silence_told) return;
+            silence_told = seconds;
+            log("warn", "source_silent", Json::object({{"seconds", Json::number(std::to_string(seconds))}}));
+        };
+        const auto brought_nothing = [&] {
+            if (++source_health().connections_without_data >= 3 || std::chrono::steady_clock::now() - last_data_at >= patience) tell();
+        };
         // Reconnect backoff doubles from 2 units up to 30; loopback test origins use 50 ms units.
         const auto unit = std::chrono::milliseconds(config_.allow_insecure ? 50 : 1000);
         auto next_attempt = std::chrono::steady_clock::now();
@@ -367,7 +407,11 @@ void WebSocketPump::run() {
             if (status == 401 || status == 403 || status == 418 || status == 451 || (status >= 300 && status < 400))
                 throw Error(23, "public WebSocket access denied or redirected");
             if (handshake != CURLE_OK || status != 101) {
-                if (++failures >= 8) throw Error(20, "public WebSocket reconnect attempts exhausted");
+                ++failures;
+                log("warn", "websocket_connect_failed", Json::object({{"attempt", Json::number(std::to_string(failures))},
+                    {"reason", Json::string(handshake != CURLE_OK ? curl_easy_strerror(handshake) : "HTTP status " + std::to_string(status))}}));
+                brought_nothing();
+                if (failures >= 8) throw Error(20, "public WebSocket reconnect attempts exhausted");
                 const auto deadline = std::chrono::steady_clock::now() + unit * std::min(30U, 1U << failures);
                 while (!stopped() && std::chrono::steady_clock::now() < deadline) std::this_thread::sleep_for(std::chrono::milliseconds(50));
                 continue;
@@ -385,22 +429,26 @@ void WebSocketPump::run() {
             const auto birth = std::chrono::steady_clock::now();
             auto last_data = birth, message_birth = birth, last_ping = birth, probe_sent = birth;
             std::string message;
-            bool assembling = false, heard = false, probing = false, backpressure = false;
+            bool assembling = false, heard = false, fed = false, probing = false, backpressure = false;
+            const char* reason = subscribed ? "the source ended the connection" : "the subscription could not be sent";
             std::uint64_t frame_offset = 0;
             while (subscribed && !stopped()) {
                 const auto now = std::chrono::steady_clock::now();
-                if (now - birth >= std::chrono::seconds(config_.reconnect_seconds) || (assembling && now - message_birth > std::chrono::seconds(30))) break;
+                if (now - birth >= std::chrono::seconds(config_.reconnect_seconds)) { reason = "planned"; break; }
+                if (assembling && now - message_birth > std::chrono::seconds(30)) { reason = "a message never ended"; break; }
+                if (!told && source_health().connections_without_data && now - last_data_at >= patience) tell();
                 // Keepalive replies are control messages: they cannot hide a silent data stream. A venue with a
                 // probe proves the connection and its subscriptions instead of paying a reconnect; completeness
                 // never rests on the connection (chain IDs, watermarks and the reconnect overlap prove it).
                 if (now - last_data > std::chrono::seconds(config_.silence_seconds)) {
-                    if (connection_.probe.empty()) break;
+                    if (connection_.probe.empty()) { reason = "silence"; break; }
                     if (!probing) {
                         if (!send_text(handle.get(), socket, connection_.probe)) break;
                         probing = true;
                         probe_sent = now;
                     } else if (now - probe_sent > std::chrono::seconds(10)) {
                         log("warn", "source_probe_unanswered");
+                        reason = "silence";
                         break;
                     }
                 }
@@ -433,20 +481,29 @@ void WebSocketPump::run() {
                 assembling = false;
                 // A connection counts as established only once the venue answers on it.
                 if (!heard) { heard = true; failures = 0; }
-                if (kind == Frame::Stale) { log("warn", "source_subscription_lost"); break; }
+                if (kind == Frame::Stale) { log("warn", "source_subscription_lost"); reason = "the subscription was lost"; break; }
                 if (kind == Frame::Control) {
                     // A probe reply restarts the silence clock: the connection and subscriptions are alive.
-                    if (probing) { probing = false; last_data = now; log("info", "source_probe_answered"); }
+                    if (probing) { probing = false; last_data = now; log("info", "source_probe_answered"); tell_silence(); }
                     message.clear();
                     continue;
                 }
                 last_data = now;
                 probing = false;
+                if (kind == Frame::Data) {
+                    fed = true;
+                    told = false;
+                    silence_told = 0;
+                    last_data_at = now;
+                    source_health().connections_without_data = 0;
+                    source_health().last_data_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch()).count();
+                }
                 // A full queue (the session is busy healing a long outage) drops this connection instead of
                 // stopping: everything from here on is healed from REST after the reconnect's overlap check.
                 if (!push({false, std::move(message)})) { backpressure = true; break; }
                 message.clear();
-                if (kind == Frame::Retire) { log("info", "source_retiring_reconnect"); break; }
+                if (kind == Frame::Retire) { log("info", "source_retiring_reconnect"); reason = "the source retires it"; break; }
             }
             if (backpressure && !stopped()) {
                 log("warn", "websocket_backpressure_reconnect", Json::object({{"max_queue_bytes", Json::number(std::to_string(config_.max_queue_bytes))}}));
@@ -456,7 +513,9 @@ void WebSocketPump::run() {
                 continue;
             }
             if (!stopped()) {
-                log("warn", "websocket_reconnect");
+                log("warn", "websocket_reconnect", Json::object({{"reason", Json::string(reason)}}));
+                if (!fed && std::chrono::steady_clock::now() - birth < std::chrono::seconds(config_.silence_seconds)) brought_nothing();
+                else tell_silence();
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 // Accepted, then closed or refused before any frame: that spends the reconnect budget too.
                 if (!heard) {

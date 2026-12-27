@@ -115,6 +115,8 @@ int status_page(mg_connection* connection, void* data) {
         std::lock_guard<std::mutex> guard(hub.mutex);
         auto document = parse_json(hub.status);
         document.members["clients"] = number(hub.connected);
+        document.members["input"] = Json::object({{"connections_without_data", number(source_health().connections_without_data)},
+            {"last_data_ms", Json::number(std::to_string(source_health().last_data_ms))}});
         document.members["limits"] = Json::object({{"replay_bytes", number(hub.config.replay_bytes)},
             {"replay_age_seconds", number(static_cast<std::uint64_t>(hub.config.replay_age_ms / 1000))},
             {"client_queue_bytes", number(hub.config.client_queue_bytes)}, {"max_clients", number(hub.config.max_clients)}});

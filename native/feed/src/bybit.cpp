@@ -69,12 +69,12 @@ std::vector<Kline> bybit_rows(const Json& list, std::int64_t start, std::size_t 
 Frame bybit_frame(const std::string& message) {
     try {
         const auto envelope = parse_json(message);
-        const auto* operation = envelope.find("op");
-        if (!operation) return Frame::Data;
-        if (operation->text() == "subscribe") {
+        if (envelope.find("topic")) return Frame::Data;
+        const auto name = text_or_empty(envelope, "op");
+        if (name == "subscribe") {
             const auto* success = envelope.find("success");
             if (!success || success->kind != Json::Kind::Bool || success->value != "true") throw Error(23, "Bybit rejected the subscription");
-        }
+        } else if (name != "ping" && name != "pong") source_notice(name, text_or_empty(envelope, "ret_msg"), message);
         return Frame::Control;
     } catch (const Error&) { throw; }
     catch (const std::exception&) { throw Error(23, "invalid Bybit WebSocket JSON"); }

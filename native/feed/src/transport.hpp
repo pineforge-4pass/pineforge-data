@@ -48,6 +48,12 @@ public:
     std::string body(const std::string& path, unsigned int weight, std::size_t limit = 1024 * 1024);
     Json get(const std::string& path, unsigned int weight);
 };
+// What the WebSocket has brought lately, for the log and for the status page of serve.
+struct SourceHealth {
+    std::atomic<unsigned int> connections_without_data{0};  // in a row, each ended early
+    std::atomic<std::int64_t> last_data_ms{0};              // Unix time; 0 before the first data
+};
+SourceHealth& source_health();
 struct SourceMessage {
     bool connected = false;
     std::string text;

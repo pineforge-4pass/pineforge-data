@@ -88,8 +88,9 @@ Frame binance_frame(const std::string& message, const std::vector<std::string>& 
         if (envelope.find("result")) throw Error(23, "unexpected public stream reply");
         const auto* wrapped = envelope.find("data");
         const auto& data = wrapped ? *wrapped : envelope;
-        const auto* event = data.find("e");
-        return event && event->kind == Json::Kind::String && event->text() == "serverShutdown" ? Frame::Retire : Frame::Data;
+        const auto event = text_or_empty(data, "e");
+        if (event == "serverShutdown") return Frame::Retire;
+        return event.empty() || event == "trade" || event == "aggTrade" || event == "kline" ? Frame::Data : Frame::News;
     } catch (const std::exception&) { throw Error(23, "invalid public WebSocket JSON"); }
 }
 

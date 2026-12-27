@@ -57,9 +57,8 @@ def test_each_size_keeps_its_own_early_bars(
         if step == 3600:
             rows[:0] = hours
         elif step < 3600:
-            # A harder case than the observed hours: even the stretch
-            # before the first such hour can contain a smaller candle.
-            rows[:0] = [(start + step, 11), (hours[-1][0] + step, 13)]
+            # A harder case than the observed hours: smaller candles in them.
+            rows[:0] = [(hours[0][0], 11), (hours[-1][0] + step, 13)]
     if symbol == "PYUSD-USD" and step < DAY:
         rows.insert(0, (day, 0))
     trace = []
@@ -98,10 +97,10 @@ def test_each_size_keeps_its_own_early_bars(
     if step < 3600:
         assert calls[1] == probe and len(calls) == len(trace) + 2
         assert trace.pop(0) == (DAY, start, day)
-        # For DOT the first 300 hours already disprove the bound. Do not
+        # For DOT the first 300 hours hold the first candle of all. Do not
         # probe a second page just to find the other stray hour.
         assert trace.pop(0) == (3600, start, min(day, start + 300 * 3600))
-        first = start if hours else day
+        first = hours[0][0] if hours else day
     else:
         assert probe not in calls and len(calls) == len(trace) + 1
         first = start

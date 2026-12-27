@@ -87,16 +87,37 @@ def test_hours_follow_days_from_the_first_partial_hour(size, hours, minutes):
 
 
 @pytest.mark.parametrize("page", [b"[{}]", b"null", b"false", b"0", b"[] trailing", b"{"])
-def test_an_hour_or_bad_page_cancels_the_skip_at_once(page):
+def test_a_bad_page_of_hours_cancels_the_skip_at_once(page):
     start = TRADE_DAY - 601 * HOUR
     assert witness(start, b"[]", hours=[page]) is None
     assert witness(start, b"[]", hours=[b"[]", page]) is None
 
 
-def test_hour_on_a_day_without_a_daily_bar_cancels_the_skip():
+@pytest.mark.parametrize("size", ["1m", "5m", "15m"])
+def test_minutes_begin_at_the_first_hour_that_has_a_candle(size):
+    # Most products have one at 00:00 of the month and of the Monday of trade one.
     start = TRADE_DAY - 601 * HOUR
-    assert witness(start, b"[]", hours=[body(day_row(start))]) is None
-    assert witness(start, b"[]", hours=[b"[]", body(day_row(start + 300 * HOUR))]) is None
+    month, week = start + 7 * HOUR, start + 290 * HOUR
+    both = body(day_row(week), day_row(month))
+    assert witness(start, b"[]", size=size, hours=[both]) == month
+    assert witness(start, b"[]", size=size, hours=[body(day_row(start))]) == start
+    late = start + 300 * HOUR
+    assert witness(start, b"[]", size=size, hours=[b"[]", body(day_row(late))]) == late
+    # A first day in the middle of that hour leaves nothing out either.
+    assert witness(start + 45 * 60_000, b"[]", size=size, hours=[body(day_row(start))]) == start
+
+
+@pytest.mark.parametrize("rows", [
+    [day_row(TRADE_DAY - 500 * HOUR), day_row(TRADE_DAY - 400 * HOUR)],
+    [day_row(TRADE_DAY - 500 * HOUR)] * 2,
+    [day_row(TRADE_DAY - 500 * HOUR + 1000)],
+    [day_row(TRADE_DAY - 602 * HOUR)],
+    [day_row(TRADE_DAY - 301 * HOUR)],
+    [day_row(TRADE_DAY - 500 * HOUR)[:-1]],
+    [day_row(TRADE_DAY - 400 * HOUR), None],
+])
+def test_hours_in_disorder_leave_nothing_out(rows):
+    assert witness(TRADE_DAY - 601 * HOUR, b"[]", hours=[body(*rows)]) is None
 
 
 def test_only_matching_hour_questions_may_fall_back():

@@ -7,6 +7,11 @@ by itself. You hand it a function, here called `request`, that sends one questio
 says which address to ask, checks every answer, and refuses one that isn't whole. How fast you ask, what happens after a
 failure and where the bars are kept is up to your program.
 
+Before you download, read Massive's own terms: they say what you may use the data for, whether you may pass them on, and
+what has to happen with the files when your plan ends. They are here
+[for market data](https://massive.com/legal/market-data-terms-of-service) and here
+[for individuals](https://massive.com/legal/individuals-terms-of-service).
+
 This example asks nobody. Its answer is made up:
 
 ```python
@@ -36,6 +41,36 @@ print(data.decode(), end="")
 ```
 
 It prints the line of names and one bar.
+
+## Before you test with a share
+
+- **Hours.** An hour of a share begins on the full hour at Massive. The bar of 9:00 holds half an hour from before the
+  opening, and TradingView's ordinary chart begins at 9:30. So for a chart of hours take `15m` or `1m`, and let the run
+  make the hours.
+- **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A run keeps every bar that its
+  file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
+  `regular_day` below. To keep them all, name the hours `0400-2000` and set `session_kind` to `extended`.
+- **Splits.** Prices are adjusted for every split up to today. A new split changes all older prices, so load all months
+  anew after it: those that you had no longer fit the new ones.
+
+```python
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+
+def regular_day(data):
+    """Only the bars from 9:30 to 16:00 in New York."""
+    names, *rows = data.decode().splitlines(keepends=True)
+    new_york = ZoneInfo("America/New_York")
+
+    def is_regular(row):
+        opening = datetime.fromtimestamp(int(row.split(",")[0]) / 1000, new_york)
+        return 9 * 60 + 30 <= opening.hour * 60 + opening.minute < 16 * 60
+
+    return "".join([names, *filter(is_regular, rows)]).encode()
+```
+
+On the few days that close at 13:00 it leaves the bars from 13:00 to 16:00 in; take those out by hand.
 
 ## Your key
 
@@ -101,41 +136,6 @@ bar is left out until a later one has come or a day has passed.
 
 To see over many months whether something is missing, hand their facts, in order and with those of the empty months, to
 `pineforge_data.coverage.month_coverage(parts, timeframe_ms=60_000, closes=True)`. For coins say `closes=False`.
-
-## Before you test with a share
-
-- **Hours.** An hour of a share begins on the full hour at Massive. The bar of 9:00 holds half an hour from before the
-  opening, and TradingView's ordinary chart begins at 9:30. So for a chart of hours take `15m` or `1m`, and let the run
-  make the hours.
-- **Early and late trading.** Minutes of a share reach from 4:00 to 20:00 in New York. A run keeps every bar that its
-  file has, also if you name the hours 9:30 to 16:00. For the regular day alone, take the others out first, with
-  `regular_day` below. To keep them all, name the hours `0400-2000` and set `session_kind` to `extended`.
-- **Splits.** Prices are adjusted for every split up to today. A new split changes all older prices, so load all months
-  anew after it: those that you had no longer fit the new ones.
-
-```python
-from datetime import datetime
-from zoneinfo import ZoneInfo
-
-
-def regular_day(data):
-    """Only the bars from 9:30 to 16:00 in New York."""
-    names, *rows = data.decode().splitlines(keepends=True)
-    new_york = ZoneInfo("America/New_York")
-
-    def is_regular(row):
-        opening = datetime.fromtimestamp(int(row.split(",")[0]) / 1000, new_york)
-        return 9 * 60 + 30 <= opening.hour * 60 + opening.minute < 16 * 60
-
-    return "".join([names, *filter(is_regular, rows)]).encode()
-```
-
-On the few days that close at 13:00 it leaves the bars from 13:00 to 16:00 in; take those out by hand.
-
-## What you may do with the bars
-
-That stands in Massive's own terms, [for market data](https://massive.com/legal/market-data-terms-of-service) and
-[for individuals](https://massive.com/legal/individuals-terms-of-service). Read them before you keep bars or hand them on.
 
 ## When it refuses
 

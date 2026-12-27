@@ -50,6 +50,10 @@ class House:
     def size_label(self, size: str) -> str:
         return str(getattr(self.source, "SIZE_LABELS", {}).get(size, size))
 
+    def first_trade_ms(self, body: bytes) -> int | None:
+        stamp: int | None = self.source.first_trade_ms(body)
+        return stamp
+
     def spot_only(self, size: str) -> bool:
         return size in getattr(self.source, "SPOT_ONLY", ())
 

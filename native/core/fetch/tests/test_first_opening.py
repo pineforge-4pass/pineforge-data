@@ -2,7 +2,7 @@
 import importlib.util
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -74,7 +74,11 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
 
     def serve(handler):
         url = urlsplit(handler.path)
-        if url.path == "/products/MIST-USD/candles":
+        if handler.path == "/products/MIST-USD/trades?limit=1&after=2":
+            trace.append(("trade", opening))
+            stamp = datetime.fromtimestamp(opening // 1000 + 6, UTC).isoformat()
+            replies[handler.path] = (200, [{"time": stamp, "trade_id": 1}])
+        elif url.path == "/products/MIST-USD/candles":
             query = dict(parse_qsl(url.query))
             interval = query["granularity"]
             a = int(datetime.fromisoformat(query["start"]).timestamp()) * 1000
@@ -128,17 +132,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
     def check_probes(probes):
         assert 1 <= len(probes) <= 32
         if venue == "COINBASE":
-            midnight = start // DAY * DAY
-            assert probes[0] == (day, midnight - 299 * DAY, midnight)
-            if start > FIRST:
-                assert len(probes) == 1
-                return
-            days = [(day, t, t + 299 * DAY)
-                    for t in range(1_420_070_400_000, FEB + 1, 299 * DAY)]
-            earliest_hour = FEB - 2 * HOUR
-            fine = [(minute, t, t + width)
-                    for t in range(earliest_hour - DAY, opening + 1, width)]
-            assert probes[1:] == [*days, (hour, FEB - 12 * DAY, FEB), *fine]
+            assert probes == [("trade", opening)]
             return
         assert probes[0] == (minute, None, start, 1)
         if start > FIRST:
@@ -172,7 +166,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             with pytest.raises(core.FetchError, match=refusal) as exc:
                 core.fetch(req, adapter)
             assert exc.value.code == "option" and exc.value.exit_code == 2
-            assert "Its first one is of 2025-01-31 08:08 (UTC)" in str(exc.value)
+            reason = "Its first trade was at" if venue == "COINBASE" else "Its first one is of"
+            assert f"{reason} 2025-01-31 08:08 (UTC)" in str(exc.value)
             assert not path.exists() and not part.exists() and not journal.exists()
             check_probes(trace)
             return
@@ -195,7 +190,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy)
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(req, adapter, cut)
         checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-        assert checkpoint["opening_ms"] == (FIRST if after_launch == legacy else None)
+        known = after_launch == legacy or (venue == "COINBASE" and not legacy)
+        assert checkpoint["opening_ms"] == (FIRST if known else None)
         assert checkpoint["next_ms"] == first + width < END
         assert not path.exists() and part.read_bytes() == expected(first + width)
         if legacy and not after_launch:

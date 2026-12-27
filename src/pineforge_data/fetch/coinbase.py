@@ -2,13 +2,12 @@
 
 import json
 import re
-import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
-from ._oldest import Question, Replies, discover
+from ._oldest import Question, Replies
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, retry_message, unreadable, wait_message
 from ._words import page as login_page
@@ -31,6 +30,8 @@ SIZES = {
 }
 _PRODUCTS = f"https://{HOSTS[0]}/products"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_TRADE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                         r"(?:\.[0-9]{1,9})?(?:Z|\+00:00)")
 _CURRENCY = re.compile(r"[A-Z0-9]+")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # Each alternate start is inside the preceding minute. Even if the server
@@ -139,16 +140,44 @@ def _url(symbol: str, step: int, start: int, stop: int) -> str:
     return f"{_PRODUCTS}/{symbol}/candles?{query}"
 
 
-def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
-    return discover(sys.modules[__name__], market, size, replies, 6, start)
+def _first_trade(symbol: str) -> Question:
+    return {"url": f"{_PRODUCTS}/{symbol}/trades?limit=1&after=2", "tag": "first-trade"}
 
 
-def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:
-    check_question(q, 200, headers, body)
-    rows = _json(body)
-    if not isinstance(rows, list):
-        raise FetchError("form", "Expected Coinbase candles.")
-    return rows
+def first_trade_ms(body: bytes) -> int | None:
+    """Only a single, dated trade number one can rule out earlier candles."""
+    try:
+        rows = _json(body)
+    except FetchError:
+        return None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    trade = rows[0]
+    number, stamp = trade.get("trade_id"), trade.get("time")
+    if ("message" in trade or "error" in trade or type(number) is not int or number != 1
+            or not isinstance(stamp, str) or not _TRADE_TIME.fullmatch(stamp)):
+        return None
+    try:
+        elapsed = datetime.fromisoformat(stamp) - _EPOCH
+    except ValueError:
+        return None
+    return elapsed // timedelta(milliseconds=1) if elapsed.days >= 0 else None
+
+
+def oldest(
+    market: Market, size: str, replies: Replies, start: int = 0, end: int | None = None,
+) -> int | Question | None:
+    _validate_market(market)
+    if size not in SIZES:
+        raise FetchError("size", f"{TITLE} has no bars of {size}.")
+    question = _first_trade(market.symbol)
+    if not replies:
+        return question
+    if len(replies) != 1 or replies[0][0] != question:
+        raise FetchError("form", "First trade reply belongs to another request.")
+    trade = first_trade_ms(replies[0][2])
+    step = SIZES[size]
+    return None if trade is None else trade // step * step
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
@@ -218,6 +247,18 @@ def layout(question: dict[str, object]) -> dict[str, object]:
 def check_question(
     question: dict[str, object], status: int, headers: dict[str, str], body: bytes,
 ) -> None:
+    if question.get("tag") == "first-trade":
+        url = question.get("url")
+        symbol = url.split("/")[-2] if isinstance(url, str) and "/" in url else ""
+        if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", symbol) or question != _first_trade(symbol):
+            raise FetchError("form", "Expected a Coinbase first trade request.")
+        try:
+            check(status, headers, body)
+        except FetchError as error:
+            if error.code in ("market", "form") and status in (200, 404):
+                raise FetchError("missing", "Coinbase did not give a first trade.") from None
+            raise
+        return
     products = question.get("tag") == "markets" and question.get("url") == _PRODUCTS
     check(status, headers, body, products=products)
     if not products:
@@ -236,7 +277,7 @@ def check(
             raise
         reply = None
     if isinstance(reply, list):
-        # Both endpoints return arrays. Check the envelope, leaving candle values to Rust.
+        # Check the envelope, leaving candle values to Rust.
         for item in reply:
             if isinstance(item, dict) and ("message" in item or "error" in item):
                 reply = item

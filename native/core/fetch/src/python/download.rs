@@ -30,29 +30,42 @@ fn file_error(py: Python<'_>, why: String) -> PyErr {
 
 fn first_opening<'py>(
     house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, queue: &mut Queue,
-) -> PyResult<Option<i64>> {
+) -> PyResult<(Option<i64>, Option<i64>)> {
     let py = house.py();
     let replies = PyList::empty(py);
     let mut seen = HashSet::new();
     let mut bytes = 0;
+    let mut first_trade = None;
     loop {
         let answer = house.call_method1("oldest", (item, size, &replies, start))?;
         if answer.is_none() {
-            return Ok(None);
+            return Ok((None, None));
         }
         if !answer.is_instance_of::<PyDict>() {
-            return integer(&answer, "first opening").map(Some);
+            return Ok((Some(integer(&answer, "first opening")?), first_trade));
         }
         let url: String = answer.get_item("url")?.extract()?;
         if seen.len() >= 32 || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));
         }
-        let reply = queue.ask(house, &answer)?;
+        let trade = answer.get_item("tag").and_then(|tag| tag.extract::<String>())
+            .is_ok_and(|tag| tag == "first-trade");
+        let reply = match queue.ask(house, &answer) {
+            Ok(reply) => reply,
+            Err(error) if trade && error.value(py).getattr("code")
+                .and_then(|code| code.extract::<String>()).is_ok_and(|code| code == "missing")
+                => return Ok((None, None)),
+            Err(error) => return Err(error),
+        };
         bytes += reply.body.len();
         if bytes > 64 * 1024 * 1024 {
             return Err(failure(py, "format", "Listing history exceeds 64 MiB", None));
         }
-        replies.append((answer, reply.headers, PyBytes::new(py, &reply.body)))?;
+        let body = PyBytes::new(py, &reply.body);
+        if trade {
+            first_trade = house.call_method1("first_trade_ms", (&body,))?.extract()?;
+        }
+        replies.append((answer, reply.headers, body))?;
     }
 }
 
@@ -513,7 +526,7 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let found = first_opening(house, &item, size, start, &mut queue)?;
+    let (found, first_trade) = first_opening(house, &item, size, start, &mut queue)?;
     let title = facts["title"].as_str().unwrap_or(name.0);
     // A journal describes the prefix actually scanned, even across adapter upgrades.
     let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {
@@ -537,6 +550,8 @@ fn run<'py>(
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
             format!("The market ended on {}", crate::clock::opening_utc(last))
+        } else if let Some(ms) = first_trade {
+            format!("Its first trade was at {}", crate::clock::opening_utc(ms / 60_000 * 60_000))
         } else {
             format!("Its first one is of {}", crate::clock::opening_utc(first))
         };

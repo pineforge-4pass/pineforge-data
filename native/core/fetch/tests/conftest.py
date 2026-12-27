@@ -5,14 +5,11 @@ import pytest
 
 @pytest.fixture
 def coinbase_opening():
-    from pineforge_data.fetch import coinbase
-
-    day = 86_400_000
+    from datetime import UTC, datetime
 
     def earlier(start):
-        stop = start // day * day
-        url = coinbase._url("MIST-USD", day, stop - 299 * day, stop)
-        path = "/products" + url.removeprefix(coinbase._PRODUCTS)
-        return {path: (200, [[(stop - day) // 1000, 1, 5, 2, 4, 7]])}
+        stamp = datetime.fromtimestamp(start // 1000 - 86400, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        path = "/products/MIST-USD/trades?limit=1&after=2"
+        return {path: (200, [{"trade_id": 1, "time": stamp}])}
 
     return earlier

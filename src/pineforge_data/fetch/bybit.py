@@ -246,8 +246,19 @@ def _month(category: str, symbol: str) -> Question:
     return {"url": f"{_KLINE}?{query}", "tag": "first-month"}
 
 
-def oldest(market: Market, size: str, replies: Replies) -> int | Question | None:
-    return discover(sys.modules[__name__], market, size, replies, 7,
+def _earlier(category: str, symbol: str, size: str, stop: int, limit: int) -> Question:
+    query = urlencode({"category": category, "symbol": symbol, "interval": _INTERVALS[size],
+                       "end": stop - 1, "limit": limit})
+    return {"url": f"{_KLINE}?{query}", "tag": "first-before", "b": stop,
+            "limit": limit, "size": size}
+
+
+def _before(market: Market, size: str, stop: int, single: bool) -> Question:
+    return _earlier(_category(market), market.symbol, size, stop, 1 if single else 1000)
+
+
+def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 7, start,
                     _month(_category(market), market.symbol))
 
 
@@ -263,6 +274,14 @@ def check_identity(question: dict[str, Any], body: bytes) -> None:
     url = question.get("url")
     if not isinstance(url, str):
         raise FetchError("form", "Expected a Bybit URL.")
+    if question.get("tag") == "first-before":
+        symbol = result.get("symbol")
+        size, stop, limit = question.get("size"), question.get("b"), question.get("limit")
+        if (not isinstance(symbol, str) or not isinstance(size, str) or size not in SIZES
+                or type(stop) is not int or stop <= 0 or limit not in (1, 1000)
+                or question != _earlier(result["category"], symbol, size, stop, limit)):
+            _bad("the answer is for another market or interval")
+        return
     if question.get("tag") == "first-month":
         symbol = result.get("symbol")
         if not isinstance(symbol, str) or question != _month(result["category"], symbol):

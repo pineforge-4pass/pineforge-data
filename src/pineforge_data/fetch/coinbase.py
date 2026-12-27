@@ -139,8 +139,8 @@ def _url(symbol: str, step: int, start: int, stop: int) -> str:
     return f"{_PRODUCTS}/{symbol}/candles?{query}"
 
 
-def oldest(market: Market, size: str, replies: Replies) -> int | Question | None:
-    return discover(sys.modules[__name__], market, size, replies, 6)
+def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 6, start)
 
 
 def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:

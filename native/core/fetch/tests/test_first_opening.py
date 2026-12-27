@@ -12,10 +12,11 @@ import pytest
 from pineforge_data.fetch import house
 
 MINUTE = 60_000
+HOUR = 60 * MINUTE
 DAY = 1440 * MINUTE
 FEB = 1_738_368_000_000  # February 1 UTC. Neither coarse series includes January.
 FIRST = FEB - DAY + 488 * MINUTE
-END = FEB + 1003 * MINUTE
+END = FEB + DAY + 1003 * MINUTE
 
 
 def local_market(monkeypatch, source):
@@ -45,9 +46,11 @@ def local_market(monkeypatch, source):
 
 
 @pytest.mark.parametrize("venue,limit", [("BYBIT", 1000), ("OKX", 300), ("COINBASE", 299)])
-@pytest.mark.parametrize("start", [FEB - 4 * 365 * DAY, FEB - DAY, FEB],
-                         ids=["years-before", "opening-day", "after"])
-def test_first_opening(monkeypatch, tmp_path, venue, limit, start):
+@pytest.mark.parametrize("start,stop", [
+    (FEB - 4 * 365 * DAY, END), (FEB - DAY, END), (FEB + DAY + MINUTE, END),
+    (FEB - 2 * DAY, FEB - DAY),
+], ids=["years-before", "opening-day", "after", "wholly-before"])
+def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
 
@@ -58,6 +61,9 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start):
     replies = local_market(monkeypatch, adapter.source)
     trace = []
     opening = FIRST
+    # With two daily candles missing, a forward search from February would
+    # wrongly discard all 952 minutes of the January launch.
+    first_day = FEB + DAY if start < FEB - DAY and venue != "COINBASE" else FEB
     original = loopback.Origin.do_GET
     minutes = {
         t: ([str(t), "3", "5", "1", "4", str(i)] if venue == "COINBASE"
@@ -73,44 +79,82 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start):
             a = int(datetime.fromisoformat(query["start"]).timestamp()) * 1000
             b = int(datetime.fromisoformat(query["end"]).timestamp()) * 1000 + 1000
             trace.append((interval, a, b))
-            stamps = (t for t in minutes if t >= opening) if interval == "60" else [FEB]
+            if interval == "60":
+                stamps = (t for t in minutes if t >= opening)
+            else:
+                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB]}[interval]
             data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1])] for t in stamps if a <= t < b]
-            replies[handler.path] = (200, data[::-1]) if len(trace) <= 32 else (400, {})
+            within_budget = len(trace) <= 32 + len(pages)
+            replies[handler.path] = (200, data[::-1]) if within_budget else (400, {})
         elif url.path == "/bars":
             query = dict(parse_qsl(url.query))
             interval = query.get("interval", query.get("bar"))
-            a, b = 0, END
-            if interval not in ("M", "1Mutc"):
-                if venue == "BYBIT":
-                    a, b = int(query["start"]), int(query["end"]) + 1
-                else:
-                    a, b = int(query["before"]) + 1, int(query["after"])
-            trace.append((interval, a, b))
-            if interval in ("1", "1m"):
-                rows = [row for t, row in minutes.items() if max(opening, a) <= t < b]
+            if venue == "BYBIT":
+                a = int(query["start"]) if "start" in query else None
+                b = int(query["end"]) + 1 if "end" in query else None
             else:
-                rows = [minutes[FEB]] if a <= FEB < b else []
+                a = int(query["before"]) + 1 if "before" in query else None
+                b = int(query["after"]) if "after" in query else None
+            count = int(query["limit"])
+            trace.append((interval, a, b, count))
+            stamps = {minute: minutes, month: [FEB], day: [first_day], hour: [first_day]}[interval]
+            rows = [minutes[t] for t in stamps if t >= opening
+                    and (a is None or a <= t) and (b is None or t < b)][-count:]
             if venue == "BYBIT":
                 result = dict(category="spot", symbol="MISTUSD",
                               list=[[*row, "7"] for row in reversed(rows)])
                 data = dict(retCode=0, retMsg="OK", result=result)
             else:
                 data = dict(code="0", data=[[*row, "7", "8", "1"] for row in reversed(rows)])
-            replies[handler.path] = (200, data) if len(trace) <= 16 else (400, {})
+            replies[handler.path] = (200, data) if len(trace) <= 32 + len(pages) else (400, {})
         original(handler)
 
     monkeypatch.setattr(loopback.Origin, "do_GET", serve)
     path = tmp_path / "bars.csv"
     part = tmp_path / "bars.csv.fetching"
     journal = tmp_path / "bars.csv.fetching.json"
-    req = dict(market=f"{venue}:MISTUSD", size="1m", start_ms=start, end_ms=END, output=str(path))
+    req = dict(market=f"{venue}:MISTUSD", size="1m", start_ms=start, end_ms=stop, output=str(path))
     first = max(start, FIRST)
     width = limit * MINUTE
-    month, day, minute = {
-        "BYBIT": ("M", "D", "1"), "OKX": ("1Mutc", "1Dutc", "1m"),
-        "COINBASE": (None, "86400", "60"),
+    month, day, hour, minute = {
+        "BYBIT": ("M", "D", "60", "1"), "OKX": ("1Mutc", "1Dutc", "1H", "1m"),
+        "COINBASE": (None, "86400", "3600", "60"),
     }[venue]
-    pages = [(minute, a, min(a + width, END)) for a in range(first, END, width)]
+    pages = [(minute, a, min(a + width, stop)) for a in range(first, stop, width)]
+    if venue != "COINBASE":
+        pages = [(key, a, b, (b - a) // MINUTE) for key, a, b in pages]
+
+    def check_probes(probes):
+        assert 1 <= len(probes) <= 32
+        if venue == "COINBASE":
+            midnight = start // DAY * DAY
+            assert probes[0] == (day, midnight - 299 * DAY, midnight)
+            if start > FIRST:
+                assert len(probes) == 1
+                return
+            days = [(day, t, t + 299 * DAY)
+                    for t in range(1_420_070_400_000, FEB + 1, 299 * DAY)]
+            earliest_hour = FEB - 2 * HOUR
+            fine = [(minute, t, t + width)
+                    for t in range(earliest_hour - DAY, opening + 1, width)]
+            assert probes[1:] == [*days, (hour, FEB - 12 * DAY, FEB), *fine]
+            return
+        assert probes[0] == (minute, None, start, 1)
+        if start > FIRST:
+            assert len(probes) == 1
+            return
+        assert probes[1] == (month, None, None, limit)
+        # Cover February and March in one question. Only the backwards
+        # minute pages can recover the missing January history.
+        assert probes[2][:2] == (day, FEB)
+        assert 59 <= probes[2][3] == (probes[2][2] - FEB) // DAY <= 62
+        assert probes[3] == (hour, first_day, first_day + DAY, 24)
+        cursor = first_day + HOUR
+        backwards = []
+        while cursor > opening:
+            backwards.append((minute, None, cursor, limit))
+            cursor = max(opening, cursor - width)
+        assert probes[4:] == [*backwards, (minute, None, opening, limit)]
 
     def expected(stop):
         return b"timestamp,open,high,low,close,volume\n" + b"".join(
@@ -121,37 +165,38 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start):
         raise KeyboardInterrupt
 
     with loopback.server(replies):
+        if stop <= FIRST:
+            refusal = "has no bars of MISTUSD on these days"
+            with pytest.raises(core.FetchError, match=refusal) as exc:
+                core.fetch(req, adapter)
+            assert exc.value.code == "option" and exc.value.exit_code == 2
+            assert "Its first one is of 2025-01-31 08:08 (UTC)" in str(exc.value)
+            assert not path.exists() and not part.exists() and not journal.exists()
+            check_probes(trace)
+            return
         with pytest.raises(KeyboardInterrupt):
             core.fetch(req, adapter, cut)
         checkpoint = json.loads(journal.read_bytes())["fetch_v1"]["checkpoint"]
-        assert checkpoint["opening_ms"] == FIRST
+        assert checkpoint["opening_ms"] == (FIRST if start < FIRST else None)
         assert checkpoint["next_ms"] == first + width < END
         assert not path.exists() and part.read_bytes() == expected(first + width)
         assert trace[-1:] == pages[:1]
         probes = trace[:-1]
-        if venue == "COINBASE":
-            assert 3 <= len(probes) <= 18
-            split = next(i for i, q in enumerate(probes) if q[0] == minute)
-            assert all(q[0] == day for q in probes[:split])
-        else:
-            assert 3 <= len(probes) <= 7
-            assert [q[0] for q in probes[:2]] == [month, day]
-            split = 2
-        assert probes[split - 1][1] <= FEB < probes[split - 1][2]
-        assert all(q[0] == minute for q in probes[split:])
-        assert probes[-1][1] <= FIRST < probes[-1][2]
+        check_probes(probes)
 
-        # Starting the store would truncate this uncommitted tail. A changed
-        # opening must be refused even when the request starts after both.
+        # Starting the store would truncate this uncommitted tail. Check a
+        # changed opening before that happens, only when a trim was proved.
         with part.open("ab") as stream:
             stream.write(b"unfinished row")
-        saved = part.read_bytes(), journal.read_bytes()
-        trace.clear()
-        opening += MINUTE
-        with pytest.raises(core.FetchError, match="another first bar"):
-            core.fetch(req, adapter)
-        assert trace == probes and not path.exists()
-        assert (part.read_bytes(), journal.read_bytes()) == saved
+        if start < FIRST:
+            saved = part.read_bytes(), journal.read_bytes()
+            trace.clear()
+            opening += MINUTE
+            with pytest.raises(core.FetchError, match="another first bar"):
+                core.fetch(req, adapter)
+            check_probes(trace)
+            assert not path.exists()
+            assert (part.read_bytes(), journal.read_bytes()) == saved
 
         opening = FIRST
         trace.clear()

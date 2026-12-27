@@ -96,12 +96,13 @@ class House:
         }
 
     def oldest(
-        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]]
+        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]],
+        start: int = 0,
     ) -> int | Record | None:
         listing = _market(market)
         if hasattr(self.source, "oldest"):
             # Even a listing on the grid can precede the first actual candle.
-            result: int | Record | None = self.source.oldest(listing, size, replies)
+            result: int | Record | None = self.source.oldest(listing, size, replies, start)
             return result
         if listing.first_ms is not None:
             step = self.source.SIZES[size]

@@ -265,11 +265,18 @@ def _validate(market: Market) -> None:
         raise FetchError("market", "OKX: inconsistent market identifiers or volume unit.")
 
 
-def oldest(market: Market, size: str, replies: Replies) -> int | Question | None:
+def _before(market: Market, size: str, stop: int, single: bool) -> Question:
+    limit = 1 if single else _LIMIT
+    query = urlencode({"instId": market.symbol, "bar": _BARS[size][0],
+                       "after": stop, "limit": limit})
+    return {"url": f"{_HISTORY}?{query}", "tag": "first-before", "b": stop, "limit": limit}
+
+
+def oldest(market: Market, size: str, replies: Replies, start: int = 0) -> int | Question | None:
     _validate(market)
     query = urlencode({"instId": market.symbol, "bar": "1Mutc", "limit": _LIMIT})
     month = {"url": f"{_HISTORY}?{query}", "tag": "first-month"}
-    return discover(sys.modules[__name__], market, size, replies, 9, month)
+    return discover(sys.modules[__name__], market, size, replies, 9, start, month)
 
 
 def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:

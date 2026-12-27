@@ -48,7 +48,8 @@ def test_resume_end(monkeypatch, tmp_path, origin, case, coinbase_opening):
     monkeypatch.setattr(loopback.Origin, "date_time_string", clock)
     product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
                    quote_increment="0.01", base_increment="0.001")
-    replies = {"/products": (200, [product]), **coinbase_opening}
+    opening = coinbase_opening(START)
+    replies = {"/products": (200, [product]), **opening}
     retired = OLD - MINUTE
     if case == "ended":
         listing = adapter.read_markets
@@ -111,7 +112,7 @@ def test_resume_end(monkeypatch, tmp_path, origin, case, coinbase_opening):
                 saved = note.read_bytes()
                 with pytest.raises(core.FetchError, match="can't safely go on"):
                     core.fetch(req, adapter)
-                assert calls == ["/products", *coinbase_opening] and not path.exists()
+                assert calls == ["/products", *opening] and not path.exists()
                 assert (part.read_bytes(), note.read_bytes()) == (original[0], saved)
                 return
             part.rename(path)
@@ -119,7 +120,7 @@ def test_resume_end(monkeypatch, tmp_path, origin, case, coinbase_opening):
         result = core.fetch(req, adapter)
         assert not part.exists() and not note.exists()
         if case in ("published", "rollback"):
-            assert calls == ["/products", *coinbase_opening] and path.read_bytes() == original[0]
+            assert calls == ["/products", *opening] and path.read_bytes() == original[0]
             if case == "published":
                 after = path.stat()
                 assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)

@@ -28,14 +28,14 @@ fn file_error(py: Python<'_>, why: String) -> PyErr {
 }
 
 fn first_opening<'py>(
-    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, queue: &mut Queue,
+    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, queue: &mut Queue,
 ) -> PyResult<Option<i64>> {
     let py = house.py();
     let replies = PyList::empty(py);
     let mut seen = HashSet::new();
     let mut bytes = 0;
     loop {
-        let answer = house.call_method1("oldest", (item, size, &replies))?;
+        let answer = house.call_method1("oldest", (item, size, &replies, start))?;
         if answer.is_none() {
             return Ok(None);
         }
@@ -505,7 +505,7 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let opening = first_opening(house, &item, size, &mut queue)?;
+    let opening = first_opening(house, &item, size, start, &mut queue)?;
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
     let title = facts["title"].as_str().unwrap_or(name.0);

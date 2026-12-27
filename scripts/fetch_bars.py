@@ -6,7 +6,7 @@
 Symbol, as TradingView writes it: BINANCE:BTCUSDT is spot, BINANCE:ETHUSDT.P the USDT perpetual.
 Timeframe: 1m 3m 5m 15m 30m 1h 2h 4h 6h 8h 12h 1d 1w, or TradingView's 1 3 5 15 30 60 120 240 D W ...
 Days are UTC; the second one is no longer in the file. Without it: up to yesterday.
-The bars are Binance's own of that timeframe, none is joined from smaller ones. On a few nights its archive
+The bars are Binance's own of that timeframe, none is joined from smaller ones. On a few days its archive
 lacks trades: there the bars of its public API are taken if they have more volume, and a line names the days.
 On Windows type py instead of python3. Python 3.8 or newer, nothing else to install.
 
@@ -60,7 +60,8 @@ def get(url, who="archive", pauses=(0, 2, 5, 13), timeout=60):
                 time.sleep(min(int(asked) if asked.isdigit() else 30, 120))
         except (OSError, http.client.HTTPException) as e:
             why = str(getattr(e, "reason", e))
-    raise Stop(f"Binance's {who} can't be reached: {why}.")
+    no = "gave no bars" if who == "API" and why[:3] == "it " else "can't be reached"  # an answer, or none
+    raise Stop(f"Binance's {who} {no}: {why}.")
 
 
 def listed(folder):
@@ -165,7 +166,7 @@ def fetch(symbol, frame, first, last):
     if short:
         print(f"Places where trades can be missing even so, because the API lacks some as well: {len(short):,}, the first at {say(min(short))}.")
     if missed:
-        print(f"{missed[0]} So {len(missed)} of {len(files)} files weren't compared with it; on a few nights the archive's files lack trades.")
+        print(f"{missed[0]} So {len(missed)} of {len(files)} files weren't compared with it; on a few days the archive's files lack trades.")
 
 
 def day_of(text):

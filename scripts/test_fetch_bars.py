@@ -304,7 +304,7 @@ class FetchBars(unittest.TestCase):
     def test_without_an_answer_of_the_api_the_archives_bars_stay(self):
         lost = {500: FLAT, 1000: None}
         refusal = lambda code: urllib.error.HTTPError(API["futures/um"], code, "no", {"Retry-After": "7"}, None)
-        cases = [(f"Binance's API can't be reached: it answered {code}.", refusal(code), None, 4) for code in (400, 403, 418, 429, 451)]
+        cases = [(f"Binance's API gave no bars: it answered {code}.", refusal(code), None, 4) for code in (400, 403, 418, 429, 451)]
         cases += [("Binance's API can't be reached: Name or service not known.", urllib.error.URLError("Name or service not known"), None, 8)]
         cases += [("Binance's API can't be reached: timed out.", TimeoutError("timed out"), None, 8)]
         cases += [("Binance's API doesn't know these bars.", None, says, 4) for says in (b"", b"[]", b"<html>Sign in to this network</html>", b'{"code":-1121,"msg":"Invalid symbol."}', b"\xff\x00")]
@@ -314,7 +314,7 @@ class FetchBars(unittest.TestCase):
                 self.archive.fail, self.archive.says = lambda url: error if "interval=" in url else None, says
                 code, out, err, text = self.command("BINANCE:MADEUPUSDT.P", "1h", "2024-01-01", name=f"{n}.csv")
                 self.assertEqual((code, err, text), (0, "", self.whole(0, 64 * 24, other=lost)))
-                self.assertIn(why + " So 6 of 6 files weren't compared with it; on a few nights the archive's files lack trades.\n", out)
+                self.assertIn(why + " So 6 of 6 files weren't compared with it; on a few days the archive's files lack trades.\n", out)
                 self.assertNotIn(TAKEN, out)
                 self.assertLessEqual(len(self.archive.questions()), most, "it isn't asked again for every file")
 
@@ -326,7 +326,7 @@ class FetchBars(unittest.TestCase):
             code, out, err, text = self.command("BINANCE:MADEUPUSDT.P", "15m", "2024-01-01", "2024-03-01")
         self.assertEqual((code, err, text), (0, "", self.whole(0, 60 * 24, 0.25, other={1000: FLAT, 1300: FLAT})), "January is healed, February stays whole as the archive has it")
         self.assertIn(TAKEN + "1, on 2024-01-21.\n", out)
-        self.assertIn("Binance's API can't be reached: it answered 429. So 1 of 2 files weren't compared with it; on a few nights the archive's files lack trades.\n", out)
+        self.assertIn("Binance's API gave no bars: it answered 429. So 1 of 2 files weren't compared with it; on a few days the archive's files lack trades.\n", out)
 
     def test_spot_files_that_count_in_millionths_of_a_second(self):
         _, _, _, plain = self.command("BINANCE:MADEUPUSDT", "1h", "2024-01-01", "2024-01-05")

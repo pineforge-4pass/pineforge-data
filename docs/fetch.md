@@ -104,7 +104,8 @@ pineforge-fetch BINANCE:BTCUSDT.P 1h 2025-01-01 2026-01-01 -o btc.csv --market-f
 ```
 
 [`pineforge-backtest`](backtesting.md) takes it with `--syminfo btc.json`, and the price file
-through the [CSV provider](providers/csv.md):
+through the [CSV provider](providers/csv.md). It runs the strategy in Docker, which has to be
+installed and running:
 
 ```bash
 echo '{"path": "btc.csv"}' > btc-bars.json

@@ -40,7 +40,12 @@ data, facts = asyncio.run(
 print(data.decode(), end="")
 ```
 
-It prints the line of names and one bar.
+It prints:
+
+```text
+timestamp,open,high,low,close,volume
+1735828200000,7,9,6,8,15
+```
 
 ## Before you test with a share
 
@@ -123,10 +128,11 @@ Then `provider("massive", request=authorized(send, key))` reads with your key.
 it comes back.
 
 Times are milliseconds in UTC. The start belongs to the range, the end doesn't. One call takes one calendar month or a
-part of it, and a bar of a week or a month only whole. A minute without a trade has no bar, and none is made up.
+part of it. Ask for whole weeks from Monday to Monday, or a whole month from the first of one month to the first of
+the next. A week belongs to the month of its opening Monday. A minute without a trade has no bar, and none is made up.
 
-`await source.reckon(kind, symbol, timeframe, from_ms, to_ms)` says beforehand how many questions a range takes, and how
-long that is at five a minute. Let all your downloads wait in one queue.
+`await source.reckon(kind, symbol, timeframe, from_ms, to_ms)` estimates the number of questions and how long they take
+at five a minute. An answer in several pages takes extra questions. Let all your downloads wait in one queue.
 
 ## A month that isn't over yet
 
@@ -136,8 +142,25 @@ The newest bar may still be going on. A header `date` in the answer tells the ti
 are over count. In a browser that header can't be seen, and the prices of some plans come with a delay. Then the last
 bar is left out until a later one has come or a day has passed.
 
-To see over many months whether something is missing, hand their facts, in order and with those of the empty months, to
-`pineforge_data.coverage.month_coverage(parts, timeframe_ms=60_000, closes=True)`. For coins say `closes=False`.
+To check the minute bars from the example, continue with:
+
+```python
+from pineforge_data.coverage import month_coverage
+
+parts = [facts]
+coverage = month_coverage(parts, timeframe_ms=60_000, closes=True)
+if coverage.warning:
+    print(coverage.warning)
+```
+
+For several months, put each month's facts in `parts` in order, including empty months. Use the same market and bar
+size throughout. Each part must start where the previous one ended. Set `timeframe_ms` to the bar length in
+milliseconds and use `closes=False` for coins. This check needs a fixed bar length; calendar months vary in length.
+
+A pause across a month boundary counts once. The check compares the longest pause between bars with the second
+longest. It warns only if the pause is more than twice as long, longer than three bars and longer than four days
+for shares or an hour for coins. If an older set of facts lacks `gaps`, the check can still warn about the ends,
+but it cannot judge a pause in the middle.
 
 ## When it refuses
 

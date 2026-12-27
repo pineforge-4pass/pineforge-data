@@ -135,7 +135,8 @@ and whether you may pass them on.**
   are empty or cut off while the API has their trades; now and then it is the other way round.
   The command holds each month against the API's hourly bars. Where the two don't add up to
   the same, it asks the API for the bars as well, takes of each the one with more volume, and
-  names these days, so that two people can see why their files differ. `--json` lists the
+  names these days, so that two people can see why their files differ. This doesn't find a bar
+  with the same volume and another price in the two; we met one in 28,848. `--json` lists the
   stretches in `mended`.
 - **What could not be verified.** In `--json`, `doubtful` lists stretches by first and last
   opening in UTC milliseconds, count and kind. `thin` counts bars in hours still short by

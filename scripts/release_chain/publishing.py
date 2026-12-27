@@ -51,6 +51,7 @@ from .receipts import (
     timestamp,
 )
 from .receipts import candidate as record_candidate
+from .wheels import require_files
 
 # TEMPORARY first-adopter exemption (TX-DATA-BASELINE2, L6 10-19):
 # remove the data exemption and the hub form together, only after 0.3.1 is verified AND
@@ -180,14 +181,9 @@ def verified_package(
 ) -> dict[str, Any]:
     """Observe immutable PyPI bytes, matching GitHub assets and tagged source/facts."""
     files = pypi_files(version)
-    require(
-        files is not None
-        and len(files) == 2
-        and sum(name.endswith(".whl") for name in files) == 1
-        and sum(name.endswith(".tar.gz") for name in files) == 1,
-        "previous publication needs a wheel and sdist",
-    )
+    require(files is not None, "previous publication needs a wheel and sdist")
     assert files is not None
+    require_files(files)
     metadata = object_json(fetch(f"https://pypi.org/pypi/pineforge-data/{version}/json"))
     require(
         {entry["filename"]: entry["digests"]["sha256"] for entry in metadata["urls"]} == files,
@@ -262,15 +258,16 @@ def verified_package(
             "establish a baseline before enablement",
         )
         assert lock is not None
-        wheel = next(data for name, data in downloads.items() if name.endswith(".whl"))
-        with zipfile.ZipFile(io.BytesIO(wheel)) as zipped:
-            for name in (LOCK, MANIFEST, RUNTIME):
-                member = name.removeprefix("src/")
-                require(
-                    zipped.namelist().count(member) == 1
-                    and zipped.read(member) == (root / name).read_bytes(),
-                    "served wheel source/manifest/facts differs from the tagged source",
-                )
+        wheels = [data for name, data in downloads.items() if name.endswith(".whl")]
+        for wheel in wheels:
+            with zipfile.ZipFile(io.BytesIO(wheel)) as zipped:
+                for name in (LOCK, MANIFEST, RUNTIME):
+                    member = name.removeprefix("src/")
+                    require(
+                        zipped.namelist().count(member) == 1
+                        and zipped.read(member) == (root / name).read_bytes(),
+                        "served wheel source/manifest/facts differs from the tagged source",
+                    )
         verify_artifacts(lock["event"])
         actual = served(lock["event"], source, version, files)
     if saved:
@@ -571,10 +568,14 @@ def prepare(
     require(distribution_hashes(dist) == evidence["distributions"], "CI distribution bytes changed")
     (output / "evidence.json").write_bytes(json_bytes(evidence))
     version = package_version(candidate)
-    published = pypi_files(version)
-    if published is not None:
-        require(published == evidence["distributions"], "PyPI version exists with different bytes")
-    report["state"] = "deploying" if published is None else "merged"
+    served_files = pypi_files(version) or {}
+    require(
+        served_files.items() <= evidence["distributions"].items(),
+        "PyPI version exists with different bytes",
+    )
+    # An upload that broke off is no publication yet. PyPI takes the same bytes a second time.
+    published = served_files == evidence["distributions"]
+    report["state"] = "merged" if published else "deploying"
     if event is None:
         observe_outcome(
             report, "no-target", "package-publication", ci_run=run_id,
@@ -582,7 +583,7 @@ def prepare(
         )
     return {
         "eligible": "true",
-        "published": str(published is not None).lower(),
+        "published": str(published).lower(),
         "sha": source,
         "tag": f"v{version}",
         "version": version,
@@ -644,9 +645,12 @@ def verify_publication(repo: str, directory: Path, report: dict[str, Any]) -> No
     gate = object_json((directory / "evidence.json").read_bytes())
     require(expected == gate["distributions"], "distribution drift")
     for _attempt in range(12):
-        actual = pypi_files(version)
-        if actual is not None:
-            require(actual == expected, "published PyPI distribution digests disagree")
+        actual = pypi_files(version) or {}
+        # PyPI's list can lag behind the last of the uploads; a wrong file in it never gets better.
+        require(
+            actual.items() <= expected.items(), "published PyPI distribution digests disagree"
+        )
+        if actual == expected:
             break
         time.sleep(10)
     else:

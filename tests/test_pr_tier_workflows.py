@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 import yaml
-from release_chain import evidence
+from release_chain import evidence, wheels
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -40,6 +40,17 @@ MATRIX_RUNNERS = {
     # old: "ubuntu-24.04-arm": "${{ fromJSON('[\"self-hosted\",\"pf-ci\",\"pf-ci-arm64\"]') }}",
     "ubuntu-24.04-arm": "ubuntu-24.04-arm",
     "macos-15": "macos-15",
+}
+# The compiled part: each system compiles on a standard hosted runner of its own ("core"), one
+# job makes all seven files, and each system then tries the finished ones ("wheels").
+WHEEL_JOBS = ("core", "wheels")
+WHEEL_NEEDS = {"distribution": ["core"], "wheels": ["distribution"]}
+WHEEL_RUNNERS = {
+    "cp311-abi3-manylinux_2_28_x86_64": "ubuntu-24.04",
+    "cp311-abi3-manylinux_2_28_aarch64": "ubuntu-24.04-arm",
+    "cp311-abi3-macosx_10_12_x86_64": "macos-15-intel",
+    "cp311-abi3-macosx_11_0_arm64": "macos-15",
+    "cp311-abi3-win_amd64": "windows-2025",
 }
 # These expressions are rejection fixtures for the superseded hosted-fallback policy.
 OLD_ROUTE = (
@@ -171,8 +182,20 @@ def assert_runner_policy(workflow: dict[str, Any], name: str = "ci.yml") -> None
             # old: assert job["runs-on"] == "${{ matrix.runner || matrix.os }}"
             assert job["runs-on"] == "${{ matrix.runner }}"
             assert_native_release_matrix(job["strategy"]["matrix"])
+        elif name == "ci.yml" and job_id in WHEEL_JOBS:
+            assert job["runs-on"] == "${{ matrix.runner }}"
+            assert_wheel_legs(job["strategy"])
         else:
             assert job["runs-on"] == HOSTED
+
+
+def assert_wheel_legs(strategy: dict[str, Any]) -> None:
+    """One leg for each system, on its own runner; a failed one doesn't hide the others."""
+    assert strategy["fail-fast"] == "false"
+    assert set(strategy) == {"fail-fast", "matrix"}
+    assert set(strategy["matrix"]) == {"include"}
+    legs = strategy["matrix"]["include"]
+    assert [(leg["tag"], leg["runner"]) for leg in legs] == list(WHEEL_RUNNERS.items())
 
 
 def strings(value: Any) -> list[str]:
@@ -339,6 +362,11 @@ def test_each_job_rejects_the_pool_an_expression_or_another_runner(
         ("native-feed.yml", "release", "ubuntu-24.04"),
         ("native-feed.yml", "release", "${{ matrix.runner || matrix.os }}"),
         ("native-feed.yml", "release", "${{ matrix.runner || 'ubuntu-24.04' }}"),
+        *[
+            ("ci.yml", job_id, route)
+            for job_id in WHEEL_JOBS
+            for route in (POOL_LABELS, "ubuntu-24.04", "${{ matrix.runner || 'ubuntu-24.04' }}")
+        ],
     ],
 )
 def test_runner_exceptions_reject_other_routes(name: str, job_id: str, route: Any) -> None:
@@ -347,6 +375,51 @@ def test_runner_exceptions_reject_other_routes(name: str, job_id: str, route: An
     workflow["jobs"][job_id]["runs-on"] = route
     with pytest.raises(AssertionError):
         assert_runner_policy(workflow, name)
+
+
+@pytest.mark.parametrize("job_id", WHEEL_JOBS)
+@pytest.mark.parametrize("tag", list(WHEEL_RUNNERS))
+@pytest.mark.parametrize("fault", ["missing", "doubled", "another-runner", "larger-runner"])
+def test_every_system_keeps_its_own_leg(job_id: str, tag: str, fault: str) -> None:
+    workflow = copy.deepcopy(load("ci.yml"))
+    legs = workflow["jobs"][job_id]["strategy"]["matrix"]["include"]
+    assert_runner_policy(workflow)
+    leg = next(leg for leg in legs if leg["tag"] == tag)
+    if fault == "missing":
+        legs.remove(leg)
+    elif fault == "doubled":
+        legs.append(dict(leg))
+    else:
+        leg["runner"] = "macos-14" if fault == "another-runner" else f"{leg['runner']}-xlarge"
+    with pytest.raises(AssertionError):
+        assert_runner_policy(workflow)
+
+
+def test_the_wheel_jobs_cover_exactly_the_systems_that_the_release_counts() -> None:
+    assert set(WHEEL_RUNNERS) == set(wheels.CORES)
+    jobs = load("ci.yml")["jobs"]
+    assert jobs["core"]["name"] == "Core ${{ matrix.tag }}"
+    assert jobs["wheels"]["name"] == "Wheel ${{ matrix.tag }}"
+    assert set(evidence.WHEEL_JOBS) == {f"Wheel {tag}" for tag in WHEEL_RUNNERS}
+    # What compiles for the oldest Linux is also the system on which its wheel is tried.
+    images = [
+        {
+            leg["tag"]: leg["image"]
+            for leg in jobs[job_id]["strategy"]["matrix"]["include"]
+            if "image" in leg
+        }
+        for job_id in WHEEL_JOBS
+    ]
+    assert images[0] == images[1]
+    assert set(images[0]) == {tag for tag in WHEEL_RUNNERS if "manylinux" in tag}
+    for tag, image in images[0].items():
+        platform = tag.removeprefix("cp311-abi3-")
+        assert re.fullmatch(
+            rf"quay\.io/pypa/{platform}:[0-9.]+-[0-9]+@sha256:[0-9a-f]{{64}}", image
+        )
+    for leg in jobs["core"]["strategy"]["matrix"]["include"]:
+        promised = re.search(r"macosx_([0-9]+)_([0-9]+)_", leg["tag"])
+        assert leg.get("oldest") == (".".join(promised.groups()) if promised else None)
 
 
 # old: def test_native_release_matrix_uses_only_the_two_linux_pools() -> None:
@@ -1221,8 +1294,8 @@ def assert_cheap_pr_policy(workflow: dict[str, Any]) -> None:
     assert jobs["changes"] == canon_job("canon-changes-job.yml", "changes")
     assert jobs["workflow-lint"] == canon_job("canon-workflow-lint-job.yml", "workflow-lint")
     example = canon_job("canon-heavy-job-example.yml", "shard-a")
-    for job_id in ("test", *RUNTIME_JOBS):
-        assert jobs[job_id]["needs"] == example["needs"]
+    for job_id in ("test", *RUNTIME_JOBS, *WHEEL_JOBS):
+        assert jobs[job_id]["needs"] == [*example["needs"], *WHEEL_NEEDS.get(job_id, [])]
     assert needs(jobs["ready"]) == evidence.NEEDS | needs(example)
     assert jobs["ready"]["name"] == "release/ready"
     heavy = heavy_job_ids(jobs)
@@ -1265,8 +1338,11 @@ def test_documentation_tests_are_a_light_job_the_aggregate_requires() -> None:
         ("changes", "needs", []),
         ("test", "needs", []),
         ("test", "needs", ["authz"]),
-        ("ready", "needs", ["changes", "test", *RUNTIME_JOBS]),
-        ("ready", "needs", ["authz", "changes", "test", *RUNTIME_JOBS, "extra"]),
+        ("ready", "needs", ["changes", "test", *RUNTIME_JOBS, "wheels"]),
+        ("ready", "needs", ["authz", "changes", "test", *RUNTIME_JOBS]),
+        ("ready", "needs", ["authz", "changes", "test", *RUNTIME_JOBS, "wheels", "extra"]),
+        *[(job_id, "needs", ["authz", "changes"]) for job_id in WHEEL_NEEDS],
+        *[(job_id, "needs", [*needs]) for job_id, needs in WHEEL_NEEDS.items()],
         *[(job_id, "needs", ["changes"]) for job_id in RUNTIME_JOBS],
         *[(job_id, "needs", ["authz", "changes", "extra"]) for job_id in RUNTIME_JOBS],
         *[(job_id, "if", OLD_RUNTIME_IF) for job_id in RUNTIME_JOBS],
@@ -1346,7 +1422,7 @@ def test_cheap_pr_structure_rejects_one_changed_classifier_byte(job_id: str) -> 
         assert_cheap_pr_policy(workflow)
 
 
-@pytest.mark.parametrize("job_id", ["test", *RUNTIME_JOBS, "ready"])
+@pytest.mark.parametrize("job_id", ["test", *RUNTIME_JOBS, *WHEEL_JOBS, "ready"])
 @pytest.mark.parametrize(
     "condition",
     [
@@ -1370,7 +1446,7 @@ def test_every_heavy_job_requires_the_exact_canon_condition(
         assert_cheap_pr_policy(workflow)
 
 
-def test_evidence_inventory_stays_the_five_gated_jobs() -> None:
+def test_evidence_inventory_stays_the_six_gated_jobs() -> None:
     steps = load("ci.yml")["jobs"]["ready"]["steps"]
     aggregate = next(
         step for step in steps if step.get("name", "").startswith("Require the complete")
@@ -1445,7 +1521,7 @@ def assert_runtime_job_guards(job: dict[str, Any]) -> None:
 def test_always_jobs_refuse_a_failed_authz_before_any_repo_code() -> None:
     ci = load("ci.yml")["jobs"]
     assert_always_job_refuses_first(ci["check"])
-    for name in RUNTIME_JOBS:
+    for name in (*RUNTIME_JOBS, *WHEEL_JOBS):
         assert_runtime_job_guards(ci[name])
     assert_guarded_repo_steps(ci["ready"]["steps"])
     for workflow in PR_TIER_WORKFLOWS:
@@ -1500,7 +1576,7 @@ def test_always_job_rejects_missing_first_refusal_or_unguarded_repo_code(fault: 
         assert_always_job_refuses_first(job)
 
 
-@pytest.mark.parametrize("job_id", RUNTIME_JOBS)
+@pytest.mark.parametrize("job_id", [*RUNTIME_JOBS, *WHEEL_JOBS])
 @pytest.mark.parametrize("fault", ["no-refusal", "unguarded-run"])
 def test_runtime_jobs_reject_missing_refusal_or_unguarded_run(job_id: str, fault: str) -> None:
     original = load("ci.yml")["jobs"][job_id]

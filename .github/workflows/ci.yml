@@ -394,9 +394,83 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python scripts/release_adapter.py local
 
+  core:
+    name: Core ${{ matrix.tag }}
+    needs: [authz, changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.runner }}
+    env:
+      PF_CI_LABELS: '["${{ matrix.runner }}"]'
+      PYO3_BUILD_EXTENSION_MODULE: '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: cp311-abi3-manylinux_2_28_x86_64
+            runner: ubuntu-24.04
+            library: lib_core.so
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.26-1@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+          - tag: cp311-abi3-manylinux_2_28_aarch64
+            runner: ubuntu-24.04-arm
+            library: lib_core.so
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.26-1@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671
+          - tag: cp311-abi3-macosx_10_12_x86_64
+            runner: macos-15-intel
+            library: lib_core.dylib
+            oldest: '10.12'
+          - tag: cp311-abi3-macosx_11_0_arm64
+            runner: macos-15
+            library: lib_core.dylib
+            oldest: '11.0'
+          - tag: cp311-abi3-win_amd64
+            runner: windows-2025
+            library: _core.dll
+    steps:
+      - name: authz must have passed
+        if: needs.authz.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v7
+        if: needs.authz.result == 'success'
+        with:
+          persist-credentials: false
+      - name: Install the Rust version that the core names
+        if: needs.authz.result == 'success'
+        working-directory: native/core
+        run: rustup toolchain install
+      - name: Compile for Linux inside the oldest one that the file's name promises
+        if: needs.authz.result == 'success' && runner.os == 'Linux'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" \
+            --volume "$GITHUB_WORKSPACE/native/core:/core" --workdir /core \
+            --volume "$HOME/.rustup:$HOME/.rustup" --env RUSTUP_HOME="$HOME/.rustup" \
+            --volume "$HOME/.cargo:$HOME/.cargo" --env CARGO_HOME="$HOME/.cargo" \
+            --env PYO3_BUILD_EXTENSION_MODULE \
+            "$IMAGE" "$HOME/.cargo/bin/cargo" build --release --locked
+      - name: Compile for macOS and hold the library to the oldest one that the file's name promises
+        if: needs.authz.result == 'success' && runner.os == 'macOS'
+        working-directory: native/core
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.oldest }}
+        run: |
+          cargo build --release --locked
+          vtool -show-build target/release/lib_core.dylib
+          oldest="$(vtool -show-build target/release/lib_core.dylib | awk '$1 == "minos" || $1 == "version" {print $2; exit}')"
+          test "$oldest" = "$MACOSX_DEPLOYMENT_TARGET"
+      - name: Compile for Windows
+        if: needs.authz.result == 'success' && runner.os == 'Windows'
+        working-directory: native/core
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v5
+        with:
+          name: core-${{ matrix.tag }}-${{ github.run_attempt }}
+          path: native/core/target/release/${{ matrix.library }}
+          if-no-files-found: error
+
   distribution:
     name: Distribution
-    needs: [authz, changes]
+    needs: [authz, changes, core]
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     env:
@@ -420,6 +494,19 @@ jobs:
         run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
       - run: python -m build
         if: needs.authz.result == 'success'
+      - name: Download this attempt's five compiled cores
+        if: needs.authz.result == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: gh run download "$RUN_ID" --pattern "core-*-$ATTEMPT" --dir cores
+      - name: Make the five wheels, each from the finished plain one and a core
+        if: needs.authz.result == 'success'
+        env:
+          PYTHONPATH: scripts
+        run: python -m release_chain.wheels --dist dist --cores cores
       - run: python -m twine check --strict dist/*
         if: needs.authz.result == 'success'
       - name: The canonical sdist does not ship the native feed
@@ -429,7 +516,7 @@ jobs:
             echo "native/ must stay out of the Python sdist" >&2
             exit 1
           fi
-      - name: Install and backtest both built distributions without importing checkout source
+      - name: Install and backtest the distributions for this system without importing checkout source
         if: needs.authz.result == 'success'
         env:
           PYTHONPATH: scripts
@@ -439,7 +526,9 @@ jobs:
           image="$(python -c 'from pathlib import Path; from release_chain.contract import runtime_pin; print(runtime_pin(Path.cwd()))')"
           for artifact in "$GITHUB_WORKSPACE"/dist/*; do
             case "$artifact" in
-              *.whl) kind=wheel ;;
+              *-py3-none-any.whl) kind=wheel ;;
+              *-manylinux_2_28_x86_64.whl) kind=core-wheel ;;
+              *.whl) continue ;; # Its own system tries it in the wheels job.
               *.tar.gz) kind=sdist ;;
               *) exit 1 ;;
             esac
@@ -461,6 +550,76 @@ jobs:
           name: python-package-distributions-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
+
+  wheels:
+    name: Wheel ${{ matrix.tag }}
+    needs: [authz, changes, distribution]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.runner }}
+    env:
+      PF_CI_LABELS: '["${{ matrix.runner }}"]'
+      TAG: ${{ matrix.tag }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tag: cp311-abi3-manylinux_2_28_x86_64
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.26-1@sha256:277f0f39fe27975b3e40beaab66f459089f574bd0429b84baa319052a9fada8a
+          - tag: cp311-abi3-manylinux_2_28_aarch64
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.26-1@sha256:26d6f1dc5123defd732bff3c3684b6b641176f73f1fedd14bf232193169de671
+          - tag: cp311-abi3-macosx_10_12_x86_64
+            runner: macos-15-intel
+          - tag: cp311-abi3-macosx_11_0_arm64
+            runner: macos-15
+          - tag: cp311-abi3-win_amd64
+            runner: windows-2025
+    steps:
+      - name: authz must have passed
+        if: needs.authz.result != 'success'
+        run: exit 1
+      - uses: actions/checkout@v7
+        if: needs.authz.result == 'success'
+        with:
+          persist-credentials: false
+      - name: Download this attempt's seven finished files
+        if: needs.authz.result == 'success'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: gh run download "$RUN_ID" --name "python-package-distributions-$ATTEMPT" --dir dist
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - name: Let pip choose, install, upgrade and go back with the oldest Python
+        if: needs.authz.result == 'success'
+        shell: bash
+        run: python -I scripts/try_wheels.py --dist dist --core native/core/try_core.py --tag "$TAG"
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.15'
+      - name: The same with the newest Python
+        if: needs.authz.result == 'success'
+        shell: bash
+        run: python -I scripts/try_wheels.py --dist dist --core native/core/try_core.py --tag "$TAG"
+      - name: The same on the oldest Linux that the file's name promises
+        if: needs.authz.result == 'success' && runner.os == 'Linux'
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/checkout:ro" --workdir /checkout "$IMAGE" \
+            /opt/python/cp311-cp311/bin/python -I scripts/try_wheels.py \
+            --dist dist --core native/core/try_core.py --tag "$TAG"
+      - name: A system without a wheel of its own takes the plain one and needs no compiler
+        if: needs.authz.result == 'success' && runner.os == 'Linux'
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/checkout:ro" --workdir /checkout \
+            python:3.13-alpine python -I scripts/try_wheels.py \
+            --dist dist --core native/core/try_core.py --tag py3-none-any
 
   docs-tests:
     name: Documentation
@@ -489,7 +648,7 @@ jobs:
   ready:
     name: release/ready
     if: needs.changes.outputs.code == 'true'
-    needs: [authz, changes, test, contract, docker, database-e2e, distribution]
+    needs: [authz, changes, test, contract, docker, database-e2e, distribution, wheels]
     runs-on: ubuntu-24.04
     env:
       PF_CI_LABELS: '["ubuntu-24.04"]'
@@ -514,7 +673,7 @@ jobs:
           NEEDS_JSON: >-
             {"test":${{ toJSON(needs.test) }},"contract":${{ toJSON(needs.contract) }},
             "docker":${{ toJSON(needs.docker) }},"database-e2e":${{ toJSON(needs.database-e2e) }},
-            "distribution":${{ toJSON(needs.distribution) }}}
+            "distribution":${{ toJSON(needs.distribution) }},"wheels":${{ toJSON(needs.wheels) }}}
           GH_TOKEN: ${{ github.token }}
         run: python -m release_chain.evidence aggregate --path dist
       - uses: actions/upload-artifact@v5
@@ -525,7 +684,7 @@ jobs:
           if-no-files-found: error
 
   check:
-    needs: [authz, changes, workflow-lint, test, docker, database-e2e, contract, distribution, docs-tests, ready]
+    needs: [authz, changes, workflow-lint, test, docker, database-e2e, contract, core, distribution, wheels, docs-tests, ready]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     permissions:
@@ -643,7 +802,7 @@ jobs:
         shell: "bash"
         env:
           NEEDS: "${{ toJSON(needs) }}"
-          HEAVY_JOBS: "[\"contract\",\"database-e2e\",\"distribution\",\"docker\",\"ready\",\"test\"]"
+          HEAVY_JOBS: "[\"contract\",\"core\",\"database-e2e\",\"distribution\",\"docker\",\"ready\",\"test\",\"wheels\"]"
           DOCS_ONLY: "${{ steps.classify.outputs.docs_only }}"
           WORKFLOWS_ONLY: "${{ steps.classify.outputs.workflows_only }}"
         run: |

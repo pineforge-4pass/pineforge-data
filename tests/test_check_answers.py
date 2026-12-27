@@ -322,3 +322,33 @@ def test_two_price_steps_in_one_market_file_have_to_agree(run: Run) -> None:
     run("--facts market.json", 0)
     Path("market.json").write_text(json.dumps(market | {"pricescale": 4}), encoding="utf-8")
     assert "mintick is 0.01, but minmove / pricescale is 0.25" in run("--facts market.json", 2)
+
+
+NUMBERS = "--column time=1 --column open=2 --column high=3 --column low=4 --column close=5"
+
+
+@pytest.mark.parametrize("answer", [
+    "", "--column open=open", "--column time=close_time", "--column time=1", NUMBERS,
+])
+def test_times_at_the_end_of_each_bar_are_not_taken_for_openings(run: Run, answer: str) -> None:
+    """The file says it in its heading. Naming its columns doesn't change that."""
+    ends = [at + timedelta(minutes=15) for at in _share(15)]
+    _write(ends, _zoned)
+    Path("prices.csv").write_text(Path("prices.csv").read_text().replace("time", "close_time", 1))
+    hint = ("The column close_time gives the end of each bar. Say how long a bar is, "
+            "for example --closing 60 for bars of 60 minutes.")
+    assert hint in run(answer, 1).splitlines()
+    assert "from 6 January 2025 14:30 " in run(f"{answer} --closing 15", 0)
+    assert "--closing 60: the bars in this file begin 15 minutes apart" in run(
+        f"{answer} --closing 60", 2)
+
+
+def test_the_closing_column_beside_the_opening_one_is_no_opening_either(run: Run) -> None:
+    rows = "".join(
+        f"2025-01-06T{hour:02}:00:00Z,10,13,9,12,7,2025-01-06T{hour:02}:59:59Z\n"
+        for hour in range(9, 20)
+    )
+    Path("prices.csv").write_text("open_time,open,high,low,close,volume,close_time\n" + rows)
+    assert "from 6 January 2025 09:00 " in run("", 0)
+    assert "from 6 January 2025 09:00 " in run("--column volume=volume", 0)
+    assert "The column close_time gives the end of each bar." in run("--column time=7", 1)

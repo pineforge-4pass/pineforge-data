@@ -17,7 +17,7 @@ from typing import BinaryIO, TextIO
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
 from ..price_check._bars import _duration, size_named, usual
 from ..price_check.hours import is_timezone, read_session
-from ..price_check.names import PRICES, SPACE, Layout, chosen, is_beginning, plain
+from ..price_check.names import PRICES, SPACE, Layout, cell, chosen, is_beginning, is_end, plain
 from ..price_check.reader import _Reader, read_into
 from ..price_check.report import _size_words as size_words
 from ..price_check.times import DAY, FileClock, TimeColumn, closing_length
@@ -224,12 +224,24 @@ def _answer_line(values: Values) -> str:
     )
 
 
-def _hints(report: Report, args: argparse.Namespace) -> Iterator[str]:
+def _end_column(reader: _Reader) -> str | None:
+    """The heading of the column with the times, if it says that they are those of the end."""
+    layout, column = reader.layout, reader.column
+    if layout is None or column is None:
+        return None
+    title = cell(layout.names or [], column.index if column.other is None else column.other)
+    return title.strip(SPACE) if is_end(title) else None
+
+
+def _hints(report: Report, args: argparse.Namespace, reader: _Reader) -> Iterator[str]:
     """Name the option, or the way to write the file, that answers a finding."""
     for finding in report["findings"]:
         match finding["kind"]:
             case "question":
                 yield _answer_line(finding["values"])
+            case "columns" if (end := _end_column(reader)) is not None:
+                yield (f"The column {end} gives the end of each bar. Say how long a bar is, "
+                       "for example --closing 60 for bars of 60 minutes.")
             case "columns":
                 yield _answer_line({"ask": "columns"})
             case "bar_size_unclear" if args.bar is None:
@@ -272,7 +284,10 @@ def _too_long(
     """
     times: list[int] = []
     others = {name: answer for name, answer in told.items() if name != "closing"}
-    read_into(_Silent(), sample, told=others, hear=lambda bar, _: times.append(bar["time"]))
+    for answers in (others, told):  # A file with closing times alone needs that answer.
+        if not times:
+            read_into(_Silent(), sample, told=answers,
+                      hear=lambda bar, _: times.append(bar["time"]))
     ms, counts = usual(times[:101])
     own = _duration(ms) if ms else None
     if own is None:
@@ -487,8 +502,8 @@ def main(argv: list[str] | None = None) -> int:
             print("pineforge-check: " + line, file=sys.stderr)
     else:
         print(report_text(report, told=told))
-        for hint in _hints(report, args):
-            print(hint)
+        for hint in _hints(report, args, reader):
+            _say(hint)
         for line in passed_by:
             _say(line)
         layout, column = reader.layout, reader.column

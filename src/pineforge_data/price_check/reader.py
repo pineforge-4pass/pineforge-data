@@ -754,7 +754,7 @@ class _Reader:
         assert self.layout is not None
         clock_column = column.other if column.other is not None else column.index
         title = cell(self.layout.names or [], clock_column)
-        closing_only = names.is_end(title) and not self.told.get("columns")
+        closing_only = names.is_end(title)
         date_only = self.result.dated and not self.midnight
         if (date_only and not closing_only) or self.closing is not None:
             return

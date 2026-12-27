@@ -545,13 +545,27 @@ def test_quiet_market_reports_one_count(
     assert "Nothing is missing" not in said and "--json lists" not in said
 
 
+def test_every_download_on_the_guide_can_be_typed() -> None:
+    guide = (Path(__file__).parents[1] / "docs/fetch.md").read_text(encoding="utf-8").splitlines()
+    typed = [command.build_parser().parse_args(s.split()[1:])
+             for s in guide if s.startswith("pineforge-fetch ")]
+    downloads = [args for args in typed if args.markets is None]
+    files = [str(args.output) for args in downloads if args.market_file]
+    assert len(files) == len(set(files)) == len(fetch.houses())
+    for args in downloads:
+        venue, _ = args.market.split(":")
+        assert args.size in fetch.house(venue).describe()["sizes"] and args.start < args.end
+    assert {args.market.split(":")[0] for args in downloads} == set(fetch.houses())
+
+
 @pytest.mark.parametrize("unit", ["base", "contracts"])
 def test_fetch_guide_market_facts_reach_the_backtest(
     core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unit: str,
 ) -> None:
     """Play both printed commands with synthetic candles and the image's missing-fact warning."""
     guide = (Path(__file__).parents[1] / "docs/fetch.md").read_text(encoding="utf-8").splitlines()
-    download, = [s for s in guide if s.startswith("pineforge-fetch ") and "--market-file" in s]
+    download, = [s for s in guide if s.startswith("pineforge-fetch BINANCE:")
+                 and "--market-file" in s]
     strategy, = [s for s in guide if s.startswith("pineforge-backtest ")]
     monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
     monkeypatch.setattr(command, "house", fetch.house)

@@ -438,8 +438,12 @@ def _list_markets(core: Any, text: str) -> int:
             fault = market["fault"].rstrip(".")
             _say(f"{venue}:{market['tv']}  can't be downloaded: {fault}")
             continue
+        kind, quote = market["kind"], market.get("quote")
+        # OKX USD swaps may settle in USD or USDⓈ. The listing keeps only the quote.
+        if kind == "perpetual" and quote and (venue, quote) != ("OKX", "USD"):
+            kind += f" in {quote}"
         _say(
-            f"{venue}:{market['tv']}  {market['kind']}, price step {market['price_step']}, "
+            f"{venue}:{market['tv']}  {kind}, price step {market['price_step']}, "
             f"size step {market['size_step']}"
         )
     if len(found) > _NAMES:
@@ -521,7 +525,7 @@ def _download(core: Any, args: argparse.Namespace) -> int:
         if problem:
             _say(problem, error=True)
         return 2 if problem else 0
-    name = f"{venue}:{result['market']['tv']}"
+    name = f"{venue}:{result['market']['tv']} ({result['market']['kind']})"
     if result["bars"]:
         span = f"from {_clock(result['first_ms'])} to {_clock(result['last_ms'])}"
         _say(

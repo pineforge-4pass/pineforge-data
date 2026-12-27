@@ -96,7 +96,7 @@ def test_size_list_marks_the_spot_interval_without_changing_requests(
     assert core.asked[0]["size"] == "1s"
 
 
-@pytest.mark.parametrize("symbol", ["MISTUSDT.P", "MISTUSDT"])
+@pytest.mark.parametrize("symbol", ["MISTUSDT.P", "MISTUSDT", "mistusdt.p"])
 def test_archive_help_for_unknown_perpetuals_only(
     core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], symbol: str,
 ) -> None:
@@ -104,17 +104,81 @@ def test_archive_help_for_unknown_perpetuals_only(
     message = f"unknown market '{symbol}'. Similar names: FOGUSDT.P"
     core.error = CoreError("market", message, 2)
     assert run(f"BINANCE:{symbol} 1m 2021-01-01") == 2
-    if symbol.endswith(".P"):
+    if symbol.upper().endswith(".P"):
         message += (
             ". Is it a perpetual that isn't traded any more? Those don't stand in Binance's list. "
             "How to load them: https://github.com/pineforge-4pass/pineforge-data/blob/main/"
             "docs/fetch.md#binance"
         )
-    stop = "" if symbol.endswith(".P") else "."
+    stop = "" if symbol.upper().endswith(".P") else "."
     assert capsys.readouterr().err == f"error: {message}{stop}\n"
     core.error = CoreError("market", f"{symbol}: missing LOT_SIZE", 2)
     assert run(f"BINANCE:{symbol} 1m 2021-01-01") == 2
     assert capsys.readouterr().err == f"error: {symbol}: missing LOT_SIZE.\n"
+
+
+@pytest.mark.parametrize("names", [
+    "10000RAINUSD.P, RAINUSD (spot), RAINUSDC.P", "RAINUSD (spot)", "10000RAINUSD.P",
+])
+def test_a_matching_name_is_more_useful_than_the_archive(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], names: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    message = f"unknown market 'RAINUSD.P'. Similar names: {names}"
+    core.error = CoreError("market", message, 2)
+    assert run("BINANCE:RAINUSD.P 1m 2021-01-01") == 2
+    expected = names.replace("RAINUSD (spot)", "BINANCE:RAINUSD (spot)")
+    assert capsys.readouterr().err == (
+        f"error: unknown market 'RAINUSD.P'. Similar names: {expected}.\n"
+    )
+
+
+@pytest.mark.parametrize(("kind", "tv"), [("spot", "INKUSDT"), ("perpetual", "INKUSDT.P")])
+def test_bybit_names_the_market_that_was_downloaded(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    kind: str, tv: str,
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    core.result.update(market=dict(LISTING, id="INKUSDT", tv=tv, base="INK", kind=kind),
+                       bars=48, last_ms=FIRST + 2 * DAY - 3_600_000)
+    line = f"BYBIT:{tv} 1h 2021-01-01 2021-01-03 -o ink.csv"
+    assert run(line) == 0
+    assert capsys.readouterr().out.startswith(f"ink.csv: 48 bars of 1h, BYBIT:{tv} ({kind}), from ")
+    assert run(line + " --json") == 0
+    assert capsys.readouterr().out == json.dumps(core.result, separators=(",", ":")) + "\n"
+
+
+def test_bybit_lists_the_validated_coin_even_when_the_name_omits_it(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(command, "house", fetch.house)
+    source = fetch.house("BYBIT")
+    rows = [
+        dict(symbol=symbol, baseCoin="INK", quoteCoin=coin, settleCoin=coin, status="Trading",
+             contractType="LinearPerpetual", priceFilter={"tickSize": "0.01"},
+             lotSizeFilter={"qtyStep": "0.5"})
+        for symbol, coin in [("INKPERP", "USDC"), ("INKUSDT", "USDT")]
+    ]
+    body = json.dumps({"retCode": 0, "retMsg": "OK",
+                       "result": {"category": "linear", "list": rows}}).encode()
+    page = source.read_markets(source.markets()[1], {}, body)
+    monkeypatch.setattr(core, "markets", lambda source, query: page["items"])
+    assert run("--markets BYBIT:INK") == 0
+    assert capsys.readouterr().out == (
+        "BYBIT:INKPERP.P  perpetual in USDC, price step 0.01, size step 0.5\n"
+        "BYBIT:INKUSDT.P  perpetual in USDT, price step 0.01, size step 0.5\n"
+    )
+
+
+def test_okx_usd_quote_alone_does_not_establish_the_settlement_coin(
+    core: Core, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    listing = dict(LISTING, tv="INKUSD_UM.P", id="INK-USD_UM-SWAP", base="INK", quote="USD")
+    monkeypatch.setattr(core, "markets", lambda source, query: [listing])
+    assert run("--markets OKX:INK") == 0
+    assert capsys.readouterr().out == (
+        "OKX:INKUSD_UM.P  perpetual, price step 0.10, size step 0.001\n"
+    )
 
 
 def test_checksum_failure_names_the_actual_archive(
@@ -236,8 +300,8 @@ def test_the_line_that_people_know_from_our_script(
     said = capsys.readouterr()
     assert said.err == ""
     assert said.out == (
-        "btc.csv: 2,880 bars of 1m, BINANCE:BTCUSDT.P, from 2021-01-01 00:00 to 2021-01-02 23:59 "
-        "(UTC, the last bar's beginning).\n"
+        "btc.csv: 2,880 bars of 1m, BINANCE:BTCUSDT.P (perpetual), from 2021-01-01 00:00 "
+        "to 2021-01-02 23:59 (UTC, the last bar's beginning).\n"
         "Nothing is missing.\n"
         "Price step 0.10, size step 0.001. A backtest of this file has to know both (--syminfo); "
         "with --market-file NAME.json this command writes them down for it.\n"
@@ -881,7 +945,7 @@ def test_names_that_fit(core: Core, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("--markets BINANCE:btc") == 0
     assert core.query == "btc"
     assert capsys.readouterr().out == (
-        "BINANCE:BTCUSDT.P  perpetual, price step 0.10, size step 0.001\n"
+        "BINANCE:BTCUSDT.P  perpetual in USDT, price step 0.10, size step 0.001\n"
         "BINANCE:BTCUSDT  spot, price step 0.10, size step 0.00001\n"
     )
     assert run("--markets BINANCE") == 0
@@ -904,7 +968,7 @@ def test_a_market_that_cannot_be_read_is_named_in_the_list(
     assert run("--markets BINANCE:btc") == 0
     assert capsys.readouterr().out == (
         "BINANCE:BTCUSDT  can't be downloaded: Missing Binance LOT_SIZE\n"
-        "BINANCE:BTCUSDT.P  perpetual, price step 0.10, size step 0.001\n"
+        "BINANCE:BTCUSDT.P  perpetual in USDT, price step 0.10, size step 0.001\n"
     )
 
 

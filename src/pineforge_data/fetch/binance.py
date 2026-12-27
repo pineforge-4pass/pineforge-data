@@ -49,7 +49,18 @@ CONCURRENCY = 4
 
 def explain(code: str, words: str, market: str) -> str:
     """Add Binance-specific guidance to native errors, leaving listing faults intact."""
-    if code == "market" and market.endswith(".P") and words.startswith("unknown market '"):
+    if code == "market" and words.startswith("unknown market '"):
+        message, separator, names = words.partition(". Similar names: ")
+        suggestions = names.split(", ")
+        typed = market.upper()
+        stem = typed.removesuffix(".P")
+        if not typed.endswith(".P") or any(
+            stem in name.partition(" ")[0].upper().removesuffix(".P") for name in suggestions
+        ):
+            return message + separator + ", ".join(
+                f"{NAME}:{name}" if name.endswith((" (spot)", " (perpetual)")) else name
+                for name in suggestions
+            )
         return (
             f"{words.rstrip('.')}. Is it a perpetual that isn't traded any more? "
             f"Those don't stand in Binance's list. How to load them: {_GUIDE}"

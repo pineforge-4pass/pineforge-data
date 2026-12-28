@@ -10,9 +10,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from pineforge_data.cli import check, fetch
-from pineforge_data.fetch import binance
+from pineforge_data.fetch import binance, coinbase, house, okx
 from pineforge_data.fetch import bybit as bybit_source
-from pineforge_data.fetch import coinbase, house, okx
 from pineforge_data.fetch._types import Market
 
 FIRST = ["1607904000000", "0", "280.35", "0", "276.95", "10905.15", "3020181.2925"]

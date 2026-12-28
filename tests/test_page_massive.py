@@ -102,7 +102,7 @@ def test_worker_round_trip() -> None:
         assert len(replies.urls) == 3 and replies.urls[1] == cursor
         assert replies.urls[0].partition("?")[0] == LIST
         assert parse_qs(urlsplit(replies.urls[0]).query) == {
-            "market": ["stocks"], "type": ["CS"], "active": ["true"], "limit": ["1000"],
+            "market": ["stocks"], "active": ["true"], "limit": ["1000"],
             "order": ["asc"], "sort": ["ticker"], "search": ["Violet Looms"],
         }
         assert replies.urls[2].partition("?")[0] == _url(start, end)
@@ -230,3 +230,22 @@ def test_reject_before_the_first_request(args: tuple[object, ...]) -> None:
     with pytest.raises(Refusal) as error:
         asyncio.run(provider("massive", request=replies).month(*args))
     assert error.value.code == "invalid_request" and not replies.urls
+
+
+def test_a_long_search_can_end_behind_its_first_pages() -> None:
+    def page(ticker: str) -> dict[str, object]:
+        row = {"ticker": ticker, "name": "Violet Looms", "active": True, "market": "stocks",
+               "locale": "us", "type": "ETF"}
+        return {"status": "OK", "count": 1, "results": [row],
+                "next_url": f"{LIST}?cursor=behind{ticker}"}
+
+    for pages, wanted in (1, ["A"]), (2, ["A", "B"]):
+        replies = Replies(page("A"), page("B"), page("C"))
+        found = asyncio.run(provider("massive", request=replies).markets("V", pages=pages))
+        assert [listing["symbol"] for listing in found] == wanted
+        assert len(replies.urls) == pages
+    for wrong in (0, -1, True, 1.0, "1"):
+        replies = Replies()
+        with pytest.raises(Refusal) as error:
+            asyncio.run(provider("massive", request=replies).markets("V", pages=wrong))
+        assert error.value.code == "invalid_request" and not replies.urls

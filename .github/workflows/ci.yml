@@ -447,6 +447,20 @@ jobs:
         env:
           MACOSX_DEPLOYMENT_TARGET: ${{ matrix.oldest }}
         run: bash native/core/build.sh
+      - uses: actions/setup-python@v6
+        if: needs.authz.result == 'success' && matrix.runner == 'ubuntu-24.04'
+        with:
+          python-version: '3.12'
+      - name: Test the downloader and its Python bindings before uploading this core
+        if: needs.authz.result == 'success' && matrix.runner == 'ubuntu-24.04'
+        shell: bash
+        working-directory: native/core
+        env:
+          FETCH_LIB: ${{ github.workspace }}/native/core/out/_core.abi3.so
+        run: |
+          python3 -m pip install 'pytest>=8.3' pytest-xdist
+          cargo test --release --locked -p pineforge-fetch-core --features python
+          python3 -m pytest -n 4 fetch/tests
       - uses: actions/upload-artifact@v5
         with:
           name: core-${{ matrix.tag }}-${{ github.run_attempt }}

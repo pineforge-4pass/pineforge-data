@@ -18,6 +18,7 @@ from typing import Any
 
 from ..fetch import FetchError, house, houses
 from ..fetch._house import House, _step
+from ._output import quiet_interrupt
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -313,19 +314,29 @@ def _report(
             f"{venue}'s first bar in this span is of {_clock(first)} (UTC). "
             "There is nothing before it."
         )
+    outside_count = 0
     for gap in outside:
-        count = gap["count"]
-        where = _span(gap["a"], count, step)
-        subject = f"{_bars(count)} lie{'s' if count == 1 else ''}"
+        outside_count += gap["count"]
         if gap["a"] == result.get("stop_ms"):
+            count = gap["count"]
+            where = _span(gap["a"], count, step)
+            subject = f"{_bars(count)} lie{'s' if count == 1 else ''}"
             lines.append(f"{subject} after {venue}'s last bar of this market: {where}.")
         else:
-            lines.append(
-                f"{subject} before {venue}'s first bar of this market: {where}. "
-                "An earlier listing under the same name, if there was one, isn't in the file."
+            # The search can stop at midnight on the first trading day.
+            began = first if first is not None else gap["b"]
+            outside_count += (began - gap["b"]) // step
+            opening = (
+                f"The market began at {venue} on {_clock(began)} (UTC); "
+                "there is nothing before it."
             )
+            if facts["name"] == "BINANCE":
+                opening += (
+                    " An earlier listing under the same name, if there was one, isn't in the file."
+                )
+            lines.append(opening)
     if facts["quiet"]:
-        count = result["missing_bars"] - sum(gap["count"] for gap in outside)
+        count = result["missing_bars"] - outside_count
         unit = "minute" if step == 60_000 else "interval"
         if count:
             lines.append(f"{count:,} {unit}{' has' if count == 1 else 's have'} no bar.")
@@ -573,9 +584,6 @@ def _list_markets(core: Any, text: str) -> int:
     try:
         source = house(venue)
         found = core.markets(source, query)
-    except KeyboardInterrupt:
-        print("stopped.", file=sys.stderr)
-        return 1
     except core.FetchError as error:
         _error(str(error).removeprefix("FetchError: "))
         return int(error.exit_code)
@@ -682,20 +690,22 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 raise Refused(
                     f"{args.market_file} can't be written: {error.strerror or error}"
                 ) from error
-            _error(
-                f"{output} is there already and stays as it is. {args.market_file} was written. "
-                "For new prices name another file, or add --overwrite"
+            _say(
+                f"note: {output} is there already and stays as it is. "
+                f"{args.market_file} was written. For new prices name another file, "
+                "or add --overwrite.", error=True,
             )
             return 2
         result = core.fetch(request, source, progress)
     except KeyboardInterrupt:
         progress.close()
-        _say(f"stopped.{_stays(output)}", error=True)
-        return 1
+        raise
     except core.FetchError as error:
         progress.close()
-        stays = _stays(output) if error.exit_code == 1 else ""
-        _error(source.explain(error.code, _why(error, output), market), stays, logged=logged)
+        words = source.explain(error.code, _why(error, output), market)
+        # A sentence that already says how to go on needs no second one.
+        stays = "" if error.exit_code != 1 or "same command again" in words else _stays(output)
+        _error(words, stays, logged=logged)
         return int(error.exit_code)
     progress.close()
     if args.append:
@@ -806,19 +816,26 @@ def _download(core: Any, args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one download. 0: the file is there; 1: start it again; 2: used wrongly."""
 
-    args = build_parser().parse_args(argv)
+    args = None
     try:
+        args = build_parser().parse_args(argv)
         if args.append and args.markets is not None:
             raise Refused("--append cannot be used with --markets")
         core = _compiled()
         if args.markets is not None:
             return _list_markets(core, args.markets)
         return _download(core, args)
+    except KeyboardInterrupt as error:
+        output = args.output if args is not None and args.markets is None else None
+        stays = _stays(str(output)) if output is not None else ""
+        _say(f"stopped.{stays}", error=True)
+        quiet_interrupt(error)
+        raise
     except (Refused, FetchError, ImportError, OSError) as error:
         words = str(error).rstrip(".")
         if isinstance(error, FetchError) and error.code == "market":
             words += f". This version has {', '.join(houses())}"
-        _error(words, logged=_logged(args))
+        _error(words, logged=args is not None and _logged(args))
         return 2
 
 

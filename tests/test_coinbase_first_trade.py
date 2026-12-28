@@ -95,6 +95,7 @@ def test_only_empty_lists_confirm_the_time_before_trade_one():
     body(day_row(TRADE_DAY - DAY), day_row(TRADE_DAY - DAY)),
     body(day_row(TRADE_DAY - DAY + 1000)), body([True, 1, 1, 1, 1, 0]),
     body([0, 1]), body([*day_row(TRADE_DAY - DAY)[:-1], False]),
+    body([*day_row(TRADE_DAY - DAY), "extra"]),
 ])
 def test_unusable_day_reverts_to_untrimmed_download(bad):
     assert witness(TRADE_DAY - DAY, bad) is None

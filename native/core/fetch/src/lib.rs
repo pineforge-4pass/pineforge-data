@@ -16,7 +16,7 @@ mod python;
 pub use python::register;
 pub mod store;
 
-use bigdecimal::{BigDecimal, Zero};
+use bigdecimal::BigDecimal;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Row {
@@ -67,10 +67,8 @@ pub fn ordered(
         let numbers = row.fields.each_ref().map(|s| value(s));
         let [o, h, l, c, v] = numbers;
         let prices = [o?, h?, l?, c?, v?];
-        let [o, h, l, c, v] = &prices;
-        if l <= &BigDecimal::zero() || v < &BigDecimal::zero() || o < l || c < l || o > h || c > h {
-            return Err(format!("invalid OHLCV at {}", row.ms));
-        }
+        // Only the checker judges prices. Numeric equality here distinguishes
+        // a repeated opening from two different bars for the same opening.
         if row.ms < next {
             if previous.as_ref() != Some(&prices) {
                 return Err(format!("conflicting candles at {}", row.ms));
@@ -138,7 +136,8 @@ mod tests {
         assert!(ordered(vec![one.clone(), other], 0, 60_000, 60_000, 0, 60_000).is_err());
         let mut inverted = one;
         inverted.fields[1] = "1".into();
-        assert!(ordered(vec![inverted], 0, 60_000, 60_000, 0, 60_000).is_err());
+        assert_eq!(ordered(vec![inverted.clone()], 0, 60_000, 60_000, 0, 60_000)
+            .unwrap().0, [inverted]);
     }
 
     #[test]
@@ -153,7 +152,7 @@ mod tests {
         assert_eq!(kept, [first]);
         assert_eq!(gaps, [(-7, 3), (13, 23)]);
         assert!(ordered(vec![make(4, "1")], 3, 13, 10, 3, 13).is_err());
-        for bad in ["0", "3", "1e99999999", "1_0", "NaN"] {
+        for bad in ["", "3e-", "1e99999999", "1_0", "NaN"] {
             assert!(ordered(vec![make(3, bad)], 3, 13, 10, 3, 13).is_err());
         }
     }

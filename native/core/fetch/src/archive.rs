@@ -152,6 +152,58 @@ pub(crate) fn audit(
 mod tests {
     use super::*;
 
+    const HEADER: &str = "open_time,open,high,low,close,volume,close_time,quote_volume,count,\
+                          taker_buy_volume,taker_buy_quote_volume,ignore\n";
+
+    fn binance_archive(csv: &str) -> Result<Vec<Row>, String> {
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("bars.csv", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.write_all(csv.as_bytes()).unwrap();
+        let bytes = zip.finish().unwrap().into_inner();
+        crate::decode::decode(&bytes, &serde_json::json!({
+            "format":"zip_csv", "columns":[0,1,2,3,4,5], "width":12, "unit":"auto", "skip":"auto",
+            "header":["open_time", "open", "high", "low", "close", "volume"]
+        }))
+    }
+
+    #[test]
+    fn binance_archive_and_direct_comparison_keep_unusual_decimals() {
+        let a = 1_800_000_000_000;
+        let b = a + HOUR;
+        let csv = format!("{HEADER}{a},0.00,2,-1,3.500,-4.00,1800003599999,0,0,0,0,0\n");
+        let archived = binance_archive(&csv).unwrap();
+        let mut rows = crate::checked_page(archived, true, a, b, HOUR, 0, b).unwrap().unwrap();
+        assert_eq!(rows, [Row {
+            ms: a,
+            fields: ["0.00", "2", "-1", "3.500", "-4.00"].map(String::from),
+        }]);
+
+        let direct = crate::decode::decode(
+            br#"[[1800000000000,"0","2","-1","3.5010","-4",1800003599999,"0",0,"0","0","0"]]"#,
+            &serde_json::json!({"format":"json", "columns":[0,1,2,3,4,5], "width":12, "unit":"ms"}),
+        ).unwrap();
+        let direct = crate::checked_page(direct, false, a, b, HOUR, 0, b).unwrap().unwrap();
+        assert_eq!(windows(&rows, &direct, a, b, HOUR).unwrap(), [(a, b)]);
+        assert_eq!(apply(&mut rows, direct).unwrap(), [(a, "interface")]);
+        assert_eq!(rows[0].fields, ["0", "2", "-1", "3.5010", "-4"]);
+    }
+
+    #[test]
+    fn binance_archive_rejects_malformed_rows_and_mislabeled_columns() {
+        let row = "1800000000000,2.1,3,2,2.5,4,1800003599999,0,0,0,0,0\n";
+        assert_eq!(binance_archive(row).unwrap().len(), 1);
+        for malformed in [
+            row.replace("2.5", "2e-"),
+            row.replace(",4,", ",,"),
+            row.replace(",4,", ","),
+        ] {
+            assert!(binance_archive(&malformed).is_err(), "{malformed}");
+        }
+        let swapped = HEADER.replace("high,low", "low,high");
+        assert!(binance_archive(&format!("{swapped}{row}")).is_err());
+    }
+
     fn month(n: i64, zeros: &[i64]) -> Vec<Row> {
         (0..n).map(|i| Row {
             ms: 100 + i * 10,

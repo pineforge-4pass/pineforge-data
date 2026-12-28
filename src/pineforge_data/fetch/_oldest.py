@@ -18,7 +18,7 @@ def _stamps(rows: list[Any], width: int, step: int, question: Question) -> set[i
         raise _UnusableCandle
     seen: set[int] = set()
     for row in rows:
-        if not isinstance(row, list) or len(row) != width:
+        if not isinstance(row, list) or len(row) < width:
             raise _UnusableCandle
         value = row[0]
         if (not isinstance(value, str) or len(value) > 15

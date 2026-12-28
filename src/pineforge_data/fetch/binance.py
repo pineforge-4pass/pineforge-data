@@ -225,7 +225,7 @@ def oldest(
     if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], list):
         raise bad
     # Only the opening counts here: the very first bar of an old market can end at its one trade.
-    opening = rows[0][0] if len(rows[0]) == _CANDLE_WIDTH else None
+    opening = rows[0][0] if len(rows[0]) >= _CANDLE_WIDTH else None
     if (
         type(opening) is not int or not 0 <= opening < 253402300800000
         or opening % SIZES[size]
@@ -325,6 +325,7 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
         return {
             "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
             "unit": "auto", "skip": "auto", "width": _CANDLE_WIDTH,
+            "header": ["open_time", "open", "high", "low", "close", "volume"],
         }
     if not isinstance(kind, str) or kind not in _KLINES:
         raise FetchError("form", "Unknown Binance candle layout.")

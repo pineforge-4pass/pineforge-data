@@ -78,8 +78,10 @@ fn unknown_market(items: &[Value], query: &str) -> String {
             continue;
         };
         nearby.push((rank, upper, tv, item["kind"].as_str()));
-        nearby.sort_unstable();
+        // The same chart can have different ranks. Keep its best listing first.
+        nearby.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.cmp(b)));
         nearby.dedup_by(|a, b| a.1 == b.1);
+        nearby.sort_unstable();
         nearby.truncate(5);
     }
     let mut message = format!("unknown market '{query}'");
@@ -283,6 +285,18 @@ mod tests {
                 select(items, "rimeusdt.p").unwrap_err(),
                 "unknown market 'rimeusdt.p'. Similar names: 10000RIMEUSDT.P, \
                  RIMEUSDT (spot), RIMAUSDT.P, RIMBUSDT.P, RIMXUSDT.P"
+            );
+        });
+    }
+
+    #[test]
+    fn a_chart_with_two_ranks_keeps_its_best_listing_and_leaves_room_for_five_names() {
+        let mut listings = charts(&["FOGUSDT", "AFOG", "SFOG", "TFOG", "UFOG"]);
+        listings.push(json!({"id":"FOG-USDT", "tv":"fogusdt", "base":"FOG", "quote":"USDT"}));
+        both_orders(listings, |items| {
+            assert_eq!(
+                select(items, "fog").unwrap_err(),
+                "unknown market 'fog'. Similar names: fogusdt, AFOG, SFOG, TFOG, UFOG"
             );
         });
     }

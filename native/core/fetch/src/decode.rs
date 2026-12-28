@@ -30,6 +30,7 @@ fn column(value: &Value) -> Result<Column<'_>, String> {
 
 struct Layout<'a> {
     columns: [Column<'a>; 6],
+    header: Option<&'a [Value]>,
     closed: Option<(Column<'a>, &'a str)>,
     width: Option<usize>,
     unit: &'a str,
@@ -69,14 +70,31 @@ impl<'a> Layout<'a> {
         if !matches!(unit, "s" | "ms" | "us" | "ns" | "auto") {
             return Err("unknown timestamp unit".into());
         }
-        Ok(Self { columns, closed, width, unit })
+        let header = match spec.get("header") {
+            None => None,
+            Some(names) => {
+                let labels = names.as_array().filter(|labels| {
+                    csv && spec["skip"] == "auto" && labels.len() == columns.len()
+                        && labels.iter().all(Value::is_string)
+                }).ok_or("expected six header names for automatic CSV detection")?;
+                Some(labels.as_slice())
+            }
+        };
+        Ok(Self { columns, header, closed, width, unit })
     }
 
+    // No field of a wider row proves where the others stand, so it is refused:
+    // a number too many in front would put prices into the wrong columns.
     fn check_width(&self, actual: usize) -> Result<(), String> {
-        if let Some(expected) = self.width.filter(|n| *n != actual) {
-            return Err(format!("expected {expected} fields, found {actual}"));
-        }
-        Ok(())
+        let Some(expected) = self.width.filter(|n| *n != actual) else {
+            return Ok(());
+        };
+        let advice = if actual > expected {
+            "; a newer version of pineforge-data may know them"
+        } else {
+            ""
+        };
+        Err(format!("expected {expected} fields, found {actual}{advice}"))
     }
 }
 
@@ -174,6 +192,13 @@ fn read_row<'data, 'spec>(
             header &= !decimal(&cell(col)?);
         }
         if header {
+            if let Some(names) = spec.header {
+                for (&column, name) in spec.columns.iter().zip(names) {
+                    if name.as_str() != Some(cell(column)?.as_ref()) {
+                        return Err("CSV header does not match the expected columns".into());
+                    }
+                }
+            }
             return Ok(None);
         }
     }
@@ -287,7 +312,9 @@ fn csv_rows(body: &[u8], skip: Option<usize>, spec: &Layout<'_>) -> Result<Vec<R
     // csv strips a leading UTF-8 BOM before exposing the first field.
     let marked_time = skip.is_none() && spec.columns[0] == Column::Index(0)
         && body.starts_with(b"\xef\xbb\xbf");
-    let mut reader = csv::ReaderBuilder::new().has_headers(false).from_reader(body);
+    // A declared width is checked per row, not against the first CSV record.
+    let mut reader = csv::ReaderBuilder::new().has_headers(false)
+        .flexible(spec.width.is_some()).from_reader(body);
     let mut rows = Vec::new();
     for (i, record) in reader.records().enumerate() {
         let record = record.map_err(|e| e.to_string())?;
@@ -349,6 +376,43 @@ mod tests {
 
     fn layout(format: &str) -> Value {
         json!({"format":format, "path":[], "columns":[0,1,2,3,4,5], "unit":"ms", "skip":0})
+    }
+
+    #[test]
+    fn a_declared_width_explains_an_extension_but_not_a_short_row() {
+        let mut spec = layout("json");
+        spec["width"] = json!(6);
+        assert_eq!(decode(b"[[0,9,7,8,10,3]]", &spec).unwrap()[0].fields, ["9", "7", "8", "10", "3"]);
+        for row in ["0,9,12,8,10,3,4", "0,9,12,8,10,3,\"new\"", "7,0,9,12,8,10,3"] {
+            assert_eq!(decode(format!("[[{row}]]").as_bytes(), &spec).unwrap_err(),
+                "JSON row 1: expected 6 fields, found 7; a newer version of pineforge-data may know them");
+        }
+        assert_eq!(decode(b"[[0,9,12,8,10]]", &spec).unwrap_err(),
+            "JSON row 1: expected 6 fields, found 5");
+    }
+
+    #[test]
+    fn a_declared_width_holds_for_every_csv_row_and_the_header_names_the_columns() {
+        let mut spec = layout("csv");
+        spec["width"] = json!(6);
+        spec["skip"] = json!("auto");
+        spec["header"] = json!(["time", "open", "high", "low", "close", "volume"]);
+        let csv = "time,open,high,low,close,volume\n0,9,7,8,10,3\n1,9,10,8,9,4\n";
+        let rows = decode(csv.as_bytes(), &spec).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].fields, ["9", "7", "8", "10", "3"]);
+        let swapped = csv.replace("high,low", "low,high");
+        assert!(decode(swapped.as_bytes(), &spec).unwrap_err().contains("CSV header"));
+        for (line, says) in [
+            ("2,9,10,8,9", "expected 6 fields, found 5"),
+            ("2,9,10,8,9,4,c",
+             "expected 6 fields, found 7; a newer version of pineforge-data may know them"),
+        ] {
+            assert_eq!(decode(format!("{csv}{line}\n").as_bytes(), &spec).unwrap_err(),
+                format!("CSV record 4: {says}"));
+        }
+        assert!(decode(format!("{},new\n0,9,7,8,10,3,1\n", csv.lines().next().unwrap()).as_bytes(),
+            &spec).unwrap_err().contains("CSV record 1: expected 6 fields, found 7"));
     }
 
     #[test]

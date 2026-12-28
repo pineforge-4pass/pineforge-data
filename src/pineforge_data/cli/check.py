@@ -25,6 +25,7 @@ from ..price_check.names import PRICES, SPACE, Layout, cell, chosen, is_beginnin
 from ..price_check.reader import _Reader, read_into
 from ..price_check.report import _size_words as size_words
 from ..price_check.times import DAY, FileClock, TimeColumn, closing_length
+from ._output import quiet_interrupt
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -553,14 +554,9 @@ def main(argv: list[str] | None = None) -> int:
     """Write the report, or the help when asked, to standard output and return the exit status."""
     try:
         return _check(argv)
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as error:
         print("stopped.", file=sys.stderr)
-        # Python ends itself by the same signal, so that a loop in a shell stops with it.
-        # One line has said it: only the list of calls is left out.
-        others = sys.excepthook
-        sys.excepthook = lambda kind, value, calls: (
-            None if issubclass(kind, KeyboardInterrupt) else others(kind, value, calls)
-        )
+        quiet_interrupt(error)
         raise
 
 

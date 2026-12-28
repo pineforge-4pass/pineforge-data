@@ -76,7 +76,9 @@ def invoke(command, args):
         redirect_stderr(err),
     ):
         try:
-            status = command(args)
+            # As a shell starts it: the installed function takes its words from sys.argv.
+            with patch.object(sys, "argv", ["pineforge-check", *args]):
+                status = command()
         except SystemExit as exc:
             # argparse exits on a command error. Still run the other checker.
             status = exc.code

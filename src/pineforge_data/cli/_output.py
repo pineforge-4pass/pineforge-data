@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import stat
+import sys
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+
+
+def quiet_interrupt(error: KeyboardInterrupt) -> None:
+    """Silence only the interrupt that the command has already reported."""
+    others = sys.excepthook
+    sys.excepthook = lambda kind, value, calls: (
+        None if value is error else others(kind, value, calls)
+    )
 
 
 class OutputRefused(ValueError):

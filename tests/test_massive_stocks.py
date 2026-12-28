@@ -30,18 +30,17 @@ def test_listings_filter_before_returning_but_after_checking_the_count() -> None
     rows = [
         _stock(primary_exchange="XTST", share_class_figi="invented-class"),
         _stock(market="otc"), _stock(locale="global"), _stock(active=False),
-        _stock(type="ETF"), _stock(type="ADRC"), _stock(type="unknown"),
-        _stock(ticker="Fqzz", name="Paper Orchard"),
+        _stock(ticker="Fqzz", name="Paper Orchard Fund", type="ETF"),
     ]
     assert listings({"status": "OK", "count": len(rows), "results": rows}) == [
         {
             "kind": "stock", "symbol": "Zvqx.b", "base": "Zvqx.b", "quote": "USD",
-            "mintick": None, "first_day": None, "name": "Cloudberry Looms",
+            "mintick": None, "first_day": None, "name": "Cloudberry Looms", "type": "CS",
             "primary_exchange": "XTST", "share_class_figi": "invented-class",
         },
         {
             "kind": "stock", "symbol": "Fqzz", "base": "Fqzz", "quote": "USD",
-            "mintick": None, "first_day": None, "name": "Paper Orchard",
+            "mintick": None, "first_day": None, "name": "Paper Orchard Fund", "type": "ETF",
             "primary_exchange": None, "share_class_figi": None,
         },
     ]
@@ -49,25 +48,34 @@ def test_listings_filter_before_returning_but_after_checking_the_count() -> None
         listings({"status": "OK", "count": 2, "results": rows})
 
 
-@pytest.mark.parametrize("field", ["type", "active"])
-def test_do_not_guess_eligibility_when_an_optional_field_is_absent(field: str) -> None:
+def test_every_type_is_listed_in_massives_own_letters() -> None:
+    types = ["CS", "ETF", "ADRC", "a new one"]
+    found = listings({"results": [_stock(type=kind) for kind in types]})
+    assert [(listing["kind"], listing["type"]) for listing in found] == [
+        ("stock", kind) for kind in types]
+
+
+def test_a_row_that_does_not_say_whether_it_is_traded_is_left_out() -> None:
     row = _stock()
-    del row[field]
+    del row["active"]
     assert listings({"status": "OK", "results": [row]}) == []
 
 
 @pytest.mark.parametrize("missing", [None, "", "  "])
 def test_optional_listing_metadata(missing: str | None) -> None:
-    rows = [_stock(primary_exchange=missing, share_class_figi=missing), _stock(type=missing)]
-    (listing,) = listings({"results": rows})
+    (listing,) = listings({"results": [
+        _stock(primary_exchange=missing, share_class_figi=missing, type=missing, name=missing),
+    ]})
     assert listing["primary_exchange"] is None
     assert listing["share_class_figi"] is None
+    assert listing["type"] is None
+    assert listing["name"] == "Zvqx.b"  # The symbol has to do.
 
 
 @pytest.mark.parametrize(
     "row",
     [
-        None, [], {}, _stock(ticker=7), _stock(ticker=" "), _stock(name=None), _stock(name=""),
+        None, [], {}, _stock(ticker=7), _stock(ticker=" "), _stock(name=7), _stock(name=["x"]),
         _stock(market=None), _stock(locale=False), _stock(active=1), _stock(active="true"),
         _stock(type=[]),
         _stock(primary_exchange=True), _stock(share_class_figi=["untrusted"]),

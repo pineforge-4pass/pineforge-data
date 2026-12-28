@@ -304,7 +304,8 @@ def test_rust_layout_uses_bucket_seconds_and_low_high_open_order() -> None:
     label = coinbase.tag(pair, page)
     question = {"url": page.url, "a": page.start_ms, "b": page.stop_ms, "tag": label}
     assert coinbase.layout(question) == {
-        "format": "json", "path": [], "columns": [0, 3, 2, 1, 4, 5], "unit": "s", "skip": 0,
+        "format": "json", "path": [], "columns": [0, 3, 2, 1, 4, 5],
+        "unit": "s", "skip": 0, "width": 6,
     }
     with pytest.raises(FetchError) as bad:
         coinbase.layout({**question, "tag": "perpetual:ms"})

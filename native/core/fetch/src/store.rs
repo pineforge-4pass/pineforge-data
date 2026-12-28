@@ -890,7 +890,7 @@ impl Store {
                 #[cfg(windows)]
                 if replace && matches!(e.raw_os_error(), Some(5 | 32)) && self.output.is_file() {
                     return format!(
-                        "io: {} is open in another program. Close it and start the same command again: all bars are there",
+                        "io: {} is open in another program or write-protected. Close that program or take the protection off, then start the same command again. No bar is lost",
                         self.output.display()
                     );
                 }
@@ -1352,7 +1352,7 @@ mod tests {
         let expected = fs::read(&part).unwrap();
         let error = writer.finish().unwrap_err();
         assert!(error.contains("book.csv is open in another program"), "{error}");
-        assert!(error.contains("Close it and start the same command again: all bars are there"), "{error}");
+        assert!(error.contains("then start the same command again. No bar is lost"), "{error}");
         assert_eq!(fs::read(&path).unwrap(), b"old file");
         assert_eq!(fs::read(&part).unwrap(), expected);
         drop(reader);

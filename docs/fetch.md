@@ -133,8 +133,10 @@ those. On Windows two lines, in PowerShell:
 
 ```powershell
 $a = New-ScheduledTaskAction -Execute cmd -Argument "/c .venv\Scripts\pineforge-fetch.exe BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append >> fetch.log 2>&1" -WorkingDirectory "C:\my prices"
-Register-ScheduledTask btc-prices -Action $a -Trigger (New-ScheduledTaskTrigger -Daily -At 08:17)
+Register-ScheduledTask btc-prices -Action $a -Trigger (New-ScheduledTaskTrigger -Daily -At 08:17) -Force
 ```
+
+Typed again with another hour, they change the task; `Unregister-ScheduledTask btc-prices` ends it.
 
 Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
 once. The computer has to be running at that time, and on Windows such a task starts only while

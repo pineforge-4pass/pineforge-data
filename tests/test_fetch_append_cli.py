@@ -96,7 +96,7 @@ def test_the_guides_lines_for_every_day_can_be_typed():
         r'^\$a = New-ScheduledTaskAction -Execute cmd -Argument "/c \.venv\\Scripts\\'
         r'pineforge-fetch\.exe (.*) >> fetch\.log 2>&1" -WorkingDirectory "C:\\my prices"\n'
         r"Register-ScheduledTask btc-prices -Action \$a -Trigger "
-        r"\(New-ScheduledTaskTrigger -Daily -At \d\d:\d\d\)$",
+        r"\(New-ScheduledTaskTrigger -Daily -At \d\d:\d\d\) -Force$",  # good for a second time, too
         part, re.M,
     )
     assert "%" not in cron  # cron makes a new line of it

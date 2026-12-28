@@ -334,7 +334,7 @@ def test_layout_is_bound_to_the_question_and_uses_base_volume():
     for question, category in [(perp, "linear"), (spot, "spot")]:
         assert bybit.layout(question) == {
             "format": "json", "path": ["result", "list"], "columns": [0, 1, 2, 3, 4, 5],
-            "unit": "ms", "skip": 0, "width": 7, "witness": "exact",
+            "unit": "ms", "skip": 0, "width": 7,
         }
         bybit.check_identity(question, reply(category, symbol="INKUSDT"))
     with pytest.raises(FetchError):

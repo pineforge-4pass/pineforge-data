@@ -31,8 +31,6 @@ def core():
 
 OPEN_MS = 1_735_689_600_000
 EXPECTED = [[OPEN_MS, "9.25", "12.75", "8.125", "10.5", "5.125"]]
-# A wider row is refused there: no field proves where the others stand.
-EXACT = (bybit_source, coinbase)
 
 
 @pytest.fixture(params=[
@@ -88,65 +86,24 @@ def test_candle_width(core, candle):
     assert read(unusual) == [[OPEN_MS, "9.25", "7", "8.125", "10.5", "5.125"]]
 
     if venue is okx:
-        assert read([*row[:-1], "0", "extra"]) == []
-        assert read([*row[:-1], "2"]) == []
-        with pytest.raises(core.FetchError, match="expected 9 fields, found 10"):
-            read([*row[:-1], "2", row[-1]])
-        # Even a plausible flag must not hide a price shift in an open row.
-        with pytest.raises(core.FetchError, match="expected 9 fields, found 10"):
-            read([row[0], "20", *row[1:7], "0", "1"])
+        for flag in ("0", "2"):
+            assert read([*row[:-1], flag]) == []
 
 
-def test_trailing_candle_metadata(core, candle):
-    venue, row, read = candle
-    if venue in EXACT:
-        # Nothing behind the volume distinguishes appended metadata from shifted numbers.
-        too_wide = f"expected {len(row)} fields, found "
-        with pytest.raises(core.FetchError, match=f"{too_wide}{len(row) + 1}") as error:
-            read([*row, "extra"])
-        assert "a newer version of pineforge-data may know them" in str(error.value)
-        with pytest.raises(core.FetchError, match=f"{too_wide}{len(row) + 2}"):
-            read([*row, "extra", {"source": 2}])
-        return
-    assert read([*row, "extra"]) == EXPECTED
-    assert read([*row, "extra", {"source": 2}]) == EXPECTED
-    if venue is binance:
-        assert read([row[0], "0", *row[2:], "extra"]) == [
-            [OPEN_MS, "0", "12.75", "8.125", "10.5", "5.125"]
-        ]
-
-
-def test_numeric_candle_insertions(core, candle):
-    venue, row, read = candle
-    width = len(row)
-    too_wide = f"expected {width} fields, found {width + 1}"
-    # Below, inside and above the price range, a trade count and a timestamp.
-    # A new low of 7 or close of 11 still fits; a new volume never changes the bounds.
-    for value in (7, 11, 13, 37, int(row[0]) + 60):
-        for i in reversed(range(width + 1)):
-            cells = [*row[:i], value, *row[i:]]
-            try:
-                decoded = read(cells)
-            except core.FetchError as error:
-                assert error.code == "format" and too_wide in str(error), (i, value, error)
-                assert i < width or venue in EXACT, (i, value, error)
-            else:
-                assert venue not in EXACT, (i, value)
-                assert decoded == EXPECTED, (i, value)
-
-
-@pytest.mark.parametrize("candle", [
-    (bybit_source, [str(OPEN_MS), "0.25", "0.25", "0.25", "0.25", "0", "0"]),
-    (bybit_source, [str(OPEN_MS), "0.002", "0.003", "0.001", "0.0025", "400", "0.9"]),
-], indirect=True, ids=["no-trade", "traded"])
-def test_an_extra_number_in_a_cheap_market(core, candle):
-    # At such prices the turnover fits the moved numbers, too.
+def test_wider_candle(core, candle):
+    """No field of a wider row proves where the others stand, so none of it is read."""
     _, row, read = candle
-    assert read(row) == [[OPEN_MS, *row[1:6]]]
-    for value in ("37", "0", str(OPEN_MS + 59_999)):
-        for i in range(1, 7):
-            with pytest.raises(core.FetchError, match="expected 7 fields, found 8"):
-                read([*row[:i], value, *row[i:]])
+    width = len(row)
+    time = int(row[0]) + 60
+    # Words behind the row; a price, a zero, a flag, a count and a time in every place.
+    news = [["new"], ["new", {"source": 2}], ["11"], ["0"], ["1"], [37], [time], [37, time]]
+    for new in news:
+        says = (f"expected {width} fields, found {width + len(new)}; "
+                "a newer version of pineforge-data may know them")
+        for i in range(width + 1):
+            with pytest.raises(core.FetchError) as error:
+                read([*row[:i], *new, *row[i:]])
+            assert error.value.code == "format" and says in str(error.value), (i, new)
 
 
 @pytest.fixture

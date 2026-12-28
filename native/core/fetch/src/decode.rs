@@ -28,19 +28,11 @@ fn column(value: &Value) -> Result<Column<'_>, String> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Witness {
-    Prices,
-    End,
-    Exact,
-}
-
 struct Layout<'a> {
     columns: [Column<'a>; 6],
     header: Option<&'a [Value]>,
     closed: Option<(Column<'a>, &'a str)>,
     width: Option<usize>,
-    witness: Witness,
     unit: &'a str,
 }
 
@@ -74,17 +66,6 @@ impl<'a> Layout<'a> {
                 return Err("expected distinct columns of the same kind".into());
             }
         }
-        // The end occupies the cell immediately after the six selected
-        // fields. Do not accept a descriptor that reuses that cell.
-        let seventh = width.is_some_and(|n| n >= 7) && !columns.contains(&Column::Index(6))
-            && closed.is_none();
-        let witness = match spec.get("witness").map(Value::as_str) {
-            None => Witness::Prices,
-            Some(Some("closed")) if closed.is_some() && width.is_some() => Witness::Prices,
-            Some(Some("end")) if seventh => Witness::End,
-            Some(Some("exact")) if width.is_some() => Witness::Exact,
-            _ => return Err("invalid row width witness".into()),
-        };
         let unit = spec["unit"].as_str().ok_or("missing timestamp unit")?;
         if !matches!(unit, "s" | "ms" | "us" | "ns" | "auto") {
             return Err("unknown timestamp unit".into());
@@ -99,55 +80,22 @@ impl<'a> Layout<'a> {
                 Some(labels.as_slice())
             }
         };
-        Ok(Self { columns, header, closed, width, witness, unit })
+        Ok(Self { columns, header, closed, width, unit })
     }
 
-    fn check_width(&self, actual: usize) -> Result<Option<WidthMismatch>, String> {
+    // No field of a wider row proves where the others stand, so it is refused:
+    // a number too many in front would put prices into the wrong columns.
+    fn check_width(&self, actual: usize) -> Result<(), String> {
         let Some(expected) = self.width.filter(|n| *n != actual) else {
-            return Ok(None);
+            return Ok(());
         };
-        let mismatch = WidthMismatch { expected, actual };
-        if actual < expected {
-            return Err(mismatch.error());
-        }
-        if self.witness == Witness::Exact {
-            return Err(format!("{}; a newer version of pineforge-data may know them", mismatch.error()));
-        }
-        Ok(Some(mismatch))
+        let advice = if actual > expected {
+            "; a newer version of pineforge-data may know them"
+        } else {
+            ""
+        };
+        Err(format!("expected {expected} fields, found {actual}{advice}"))
     }
-}
-
-struct WidthMismatch {
-    expected: usize,
-    actual: usize,
-}
-
-impl WidthMismatch {
-    fn error(&self) -> String {
-        format!("expected {} fields, found {}", self.expected, self.actual)
-    }
-}
-
-// Compare raw ticks: an inclusive microsecond end need not land on a whole
-// millisecond. Automatic archive units are identified by the opening's length.
-fn later_end(start: &str, end: &str, unit: &str) -> bool {
-    if !end.bytes().all(|b| b.is_ascii_digit()) || (unit == "auto" && start.len() != end.len()) {
-        return false;
-    }
-    let (Ok(open), Ok(close)) = (start.parse::<u64>(), end.parse::<u64>()) else {
-        return false;
-    };
-    // Binance ends the bars of its 2017 standstill at their own opening.
-    close >= open && (unit != "ms" || close < 253_402_300_800_000)
-}
-
-fn prices_fit(fields: &[String; 5]) -> Result<bool, String> {
-    let [open, high, low, close, _] = fields;
-    let open = crate::value(open)?;
-    let high = crate::value(high)?;
-    let low = crate::value(low)?;
-    let close = crate::value(close)?;
-    Ok(high >= open && high >= close && low <= open && low <= close)
 }
 
 pub fn decode(body: &[u8], layout: &Value) -> Result<Vec<Row>, String> {
@@ -235,7 +183,6 @@ fn read_row<'data, 'spec>(
     spec: &Layout<'spec>,
     cell: impl Fn(Column<'spec>) -> Result<Cow<'data, str>, String>,
     auto_header: bool,
-    extra: Option<WidthMismatch>,
 ) -> Result<Option<Row>, String> {
     let time = cell(spec.columns[0])?;
     if auto_header && !decimal(&time) {
@@ -255,8 +202,7 @@ fn read_row<'data, 'spec>(
             return Ok(None);
         }
     }
-    let ms = timestamp(&time, spec.unit)
-        .map_err(|err| extra.as_ref().map_or(err, WidthMismatch::error))?;
+    let ms = timestamp(&time, spec.unit)?;
     let mut fields = [String::new(), String::new(), String::new(), String::new(), String::new()];
     for (target, &col) in fields.iter_mut().zip(&spec.columns[1..]) {
         let value = cell(col)?;
@@ -265,24 +211,8 @@ fn read_row<'data, 'spec>(
         }
         *target = value.into_owned();
     }
-    if let Some(extra) = &extra {
-        let fits = match spec.witness {
-            Witness::Prices => prices_fit(&fields),
-            Witness::End => cell(Column::Index(6)).map(|end| later_end(&time, &end, spec.unit)),
-            Witness::Exact => Ok(false),
-        };
-        if !matches!(fits, Ok(true)) {
-            return Err(extra.error());
-        }
-    }
     if let Some((col, expected)) = spec.closed {
-        let flag = cell(col);
-        if let Some(extra) = extra {
-            if !matches!(flag.as_deref(), Ok("0" | "1")) {
-                return Err(extra.error());
-            }
-        }
-        if flag? != expected {
+        if cell(col)? != expected {
             return Ok(None);
         }
     }
@@ -365,11 +295,10 @@ fn json_rows(body: &[u8], path: &[Value], spec: &Layout<'_>) -> Result<Vec<Row>,
     for (i, record) in records.into_iter().enumerate() {
         let row = Container::parse(record)
             .and_then(|cells| {
-                let extra = match &cells {
-                    Container::Array(values) => spec.check_width(values.len())?,
-                    Container::Object(_) => None,
-                };
-                read_row(spec, |col| cells.cell(col), false, extra)
+                if let Container::Array(values) = &cells {
+                    spec.check_width(values.len())?;
+                }
+                read_row(spec, |col| cells.cell(col), false)
             })
             .map_err(|e| format!("JSON row {}: {e}", i + 1))?;
         if let Some(row) = row {
@@ -392,7 +321,7 @@ fn csv_rows(body: &[u8], skip: Option<usize>, spec: &Layout<'_>) -> Result<Vec<R
         if i < skip.unwrap_or(0) {
             continue;
         }
-        let extra = spec.check_width(record.len())
+        spec.check_width(record.len())
             .map_err(|e| format!("CSV record {}: {e}", i + 1))?;
         if i == 0 && marked_time && record.get(0).is_some_and(decimal) {
             return Err("CSV record 1: expected an integer timestamp".into());
@@ -402,7 +331,7 @@ fn csv_rows(body: &[u8], skip: Option<usize>, spec: &Layout<'_>) -> Result<Vec<R
                 .ok_or_else(|| format!("missing CSV index {n}")),
             Column::Key(_) => Err("CSV columns must be indices".into()),
         };
-        let row = read_row(spec, cell, i == 0 && skip.is_none(), extra)
+        let row = read_row(spec, cell, i == 0 && skip.is_none())
             .map_err(|e| format!("CSV record {}: {e}", i + 1))?;
         if let Some(row) = row {
             rows.push(row);
@@ -450,91 +379,40 @@ mod tests {
     }
 
     #[test]
-    fn end_witness_uses_the_opening_unit_and_keeps_submillisecond_ends() {
-        let mut spec = layout("csv");
-        spec["width"] = json!(7);
-        spec["witness"] = json!("end");
-        spec["unit"] = json!("auto");
-        for (start, end) in [
-            ("1735689600000", "1738367999999"),
-            ("1735689600000000", "1735689659999999"),
-            ("1735689600000", "1735689600000"),
-        ] {
-            let line = format!("{start},0,12,8,10,3,{end},new");
-            let rows = decode(line.as_bytes(), &spec).unwrap();
-            assert_eq!(rows[0].ms, 1_735_689_600_000);
-            assert_eq!(rows[0].fields, ["0", "12", "8", "10", "3"]);
-        }
-        for end in ["1735689599999", "1735689659999.0",
-                    "1735689659999999", "1.736e12", "not-a-time"] {
-            let line = format!("1735689600000,9,12,8,10,3,{end},new");
-            assert_eq!(decode(line.as_bytes(), &spec).unwrap_err(),
-                       "CSV record 1: expected 7 fields, found 8");
-        }
-    }
-
-    #[test]
-    fn exact_width_explains_an_extension_but_not_a_short_row() {
+    fn a_declared_width_explains_an_extension_but_not_a_short_row() {
         let mut spec = layout("json");
         spec["width"] = json!(6);
-        spec["witness"] = json!("exact");
-        assert_eq!(decode(b"[[0,9,12,8,10,3,4]]", &spec).unwrap_err(),
-            "JSON row 1: expected 6 fields, found 7; a newer version of pineforge-data may know them");
+        assert_eq!(decode(b"[[0,9,7,8,10,3]]", &spec).unwrap()[0].fields, ["9", "7", "8", "10", "3"]);
+        for row in ["0,9,12,8,10,3,4", "0,9,12,8,10,3,\"new\"", "7,0,9,12,8,10,3"] {
+            assert_eq!(decode(format!("[[{row}]]").as_bytes(), &spec).unwrap_err(),
+                "JSON row 1: expected 6 fields, found 7; a newer version of pineforge-data may know them");
+        }
         assert_eq!(decode(b"[[0,9,12,8,10]]", &spec).unwrap_err(),
             "JSON row 1: expected 6 fields, found 5");
-        for bad in [json!("end"), json!("turnover"), json!("closed"), json!("typo"), json!(3)] {
-            spec["witness"] = bad;
-            assert!(decode(b"[]", &spec).is_err());
-        }
     }
 
     #[test]
-    fn extra_fields_use_exact_prices_before_the_closed_filter() {
-        let mut spec = layout("json");
-        spec["width"] = json!(7);
-        spec["closed"] = json!([6, "1"]);
-        spec["witness"] = json!("closed");
-        let rows = decode(br#"[
-            [0,9.00,1e1,-2,10,3,1,"extra"],
-            [1,9,10,8,10,3,"0",null],
-            [2,9,7,8,10,3,"1"],
-            [3,9,10,8,10,3,"other"]
-        ]"#, &spec).unwrap();
-        assert_eq!(rows, [
-            Row { ms: 0, fields: ["9.00", "1e1", "-2", "10", "3"].map(String::from) },
-            Row { ms: 2, fields: ["9", "7", "8", "10", "3"].map(String::from) },
-        ]);
-        for row in [
-            "0,10.000000000000000001,10,8,9,3,0,1",
-            "0,9,10,8,10.000000000000000001,3,0,1",
-            "0,8,10,8.000000000000000001,9,3,0,1",
-            "0,9,10,8.000000000000000001,8,3,0,1",
-            "0,9,10,8,9,3,2,1",
-            "0,9,10,8,9,3,null,1",
-        ] {
-            let err = decode(format!("[[{row}]]").as_bytes(), &spec).unwrap_err();
-            assert_eq!(err, "JSON row 1: expected 7 fields, found 8", "{row}");
-        }
-    }
-
-    #[test]
-    fn extra_fields_in_csv_allow_mixed_widths_and_still_check_headers() {
+    fn a_declared_width_holds_for_every_csv_row_and_the_header_names_the_columns() {
         let mut spec = layout("csv");
         spec["width"] = json!(6);
         spec["skip"] = json!("auto");
         spec["header"] = json!(["time", "open", "high", "low", "close", "volume"]);
-        let header = "time,open,high,low,close,volume,new\n";
-        let csv = format!("{header}0,9,7,8,10,3\n1,9,10,8,9,4,a,b\n");
+        let csv = "time,open,high,low,close,volume\n0,9,7,8,10,3\n1,9,10,8,9,4\n";
         let rows = decode(csv.as_bytes(), &spec).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].fields, ["9", "7", "8", "10", "3"]);
-        assert_eq!(rows[1].fields, ["9", "10", "8", "9", "4"]);
         let swapped = csv.replace("high,low", "low,high");
         assert!(decode(swapped.as_bytes(), &spec).unwrap_err().contains("CSV header"));
-        for (line, n) in [("2,9,10,8,9", 5), ("2,9,10,8,11,4,c", 7)] {
-            let err = decode(format!("{csv}{line}\n").as_bytes(), &spec).unwrap_err();
-            assert_eq!(err, format!("CSV record 4: expected 6 fields, found {n}"));
+        for (line, says) in [
+            ("2,9,10,8,9", "expected 6 fields, found 5"),
+            ("2,9,10,8,9,4,c",
+             "expected 6 fields, found 7; a newer version of pineforge-data may know them"),
+        ] {
+            assert_eq!(decode(format!("{csv}{line}\n").as_bytes(), &spec).unwrap_err(),
+                format!("CSV record 4: {says}"));
         }
+        assert!(decode(format!("{},new\n0,9,7,8,10,3,1\n", csv.lines().next().unwrap()).as_bytes(),
+            &spec).unwrap_err().contains("CSV record 1: expected 6 fields, found 7"));
     }
 
     #[test]

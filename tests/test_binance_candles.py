@@ -202,7 +202,7 @@ def test_rest_layout_uses_base_volume_and_milliseconds_for_both_products() -> No
         question = {"url": page.url, "a": page.start_ms, "b": page.stop_ms, "tag": tag}
         assert binance.layout(question) == {
             "format": "json", "path": [], "columns": [0, 1, 2, 3, 4, 5], "unit": "ms", "skip": 0,
-            "width": 12, "witness": "end",
+            "width": 12,
         }
         with pytest.raises(FetchError):
             binance.layout({**question, "tag": "unknown"})

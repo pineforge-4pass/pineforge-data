@@ -324,7 +324,7 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
             raise FetchError("form", "Binance archive layout does not match the request.")
         return {
             "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
-            "unit": "auto", "skip": "auto", "width": _CANDLE_WIDTH, "witness": "end",
+            "unit": "auto", "skip": "auto", "width": _CANDLE_WIDTH,
             "header": ["open_time", "open", "high", "low", "close", "volume"],
         }
     if not isinstance(kind, str) or kind not in _KLINES:
@@ -335,7 +335,7 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
             raise FetchError("form", "Binance candle layout does not match its endpoint.")
     return {
         "format": "json", "path": [], "columns": [0, 1, 2, 3, 4, 5],
-        "unit": "ms", "skip": 0, "width": _CANDLE_WIDTH, "witness": "end",
+        "unit": "ms", "skip": 0, "width": _CANDLE_WIDTH,
     }
 
 

@@ -509,9 +509,10 @@ compared with what was emitted: it is logged as `expired_duplicate_unverified`
 and ignored. Inside the retained journal every duplicate is still checked.
 
 **Going on after a stop sends the orders of everything that was missed now, at
-today's price, as late as the stop was long.** If that is too late for your real
-orders, begin anew by steps 3 and 5 of
-[the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810),
+today's price, as late as the stop was long, and all at one moment: they can reach
+you the wrong way round.** If that is too late for your real orders, or if your
+receiver doesn't act on them in the order of their `sequence`, begin anew by steps 3
+and 5 of [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810),
 first without the address for them.
 
 A pipe write is not a consumer acknowledgment. If the runner has committed N

@@ -325,5 +325,5 @@ def layout(question: dict[str, object]) -> dict[str, object]:
         _bad("Candle URL, tag and range disagree.")
     return {
         "format": "json", "path": ["data"], "columns": [0, 1, 2, 3, 4, 5 if kind == "spot" else 6],
-        "unit": "ms", "skip": 0, "closed": [8, "1"],
+        "unit": "ms", "skip": 0, "closed": [8, "1"], "width": 9,
     }

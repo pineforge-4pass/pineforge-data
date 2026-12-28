@@ -128,11 +128,11 @@ def _question(question: dict[str, Any]) -> tuple[str, str]:
 
 
 def layout(question: dict[str, Any]) -> dict[str, Any]:
-    """Both products report base volume at index 5; index 6 is turnover."""
+    """Both products report base volume at index 5; index 6, the last one, is turnover."""
     _question(question)
     return {
         "format": "json", "path": ["result", "list"], "columns": [0, 1, 2, 3, 4, 5],
-        "unit": "ms", "skip": 0,
+        "unit": "ms", "skip": 0, "width": 7,
     }
 
 

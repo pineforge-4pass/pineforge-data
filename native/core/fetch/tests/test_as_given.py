@@ -27,13 +27,13 @@ def core():
     return module
 
 
-@pytest.mark.parametrize(("venue", "symbol", "row", "required"), [
-    (bybit_source, "BCHUSDT", [FIRST[0], "2", "4", "1", "3", "5", "15"], 6),
-    (coinbase, "BCH-USDT", [int(FIRST[0]) // 1000, "1", "4", "2", "3", "5"], 6),
-    (okx, "BCH-USDT", [FIRST[0], "2", "4", "1", "3", "5", "5", "15", "1"], 9),
+@pytest.mark.parametrize(("venue", "symbol", "row"), [
+    (bybit_source, "BCHUSDT", [FIRST[0], "2", "4", "1", "3", "5", "15"]),
+    (coinbase, "BCH-USDT", [int(FIRST[0]) // 1000, "1", "4", "2", "3", "5"]),
+    (okx, "BCH-USDT", [FIRST[0], "2", "4", "1", "3", "5", "5", "15", "1"]),
 ])
-def test_new_trailing_fields_are_harmless_but_required_cells_cannot_be_missing(
-    core, venue, symbol, row, required,
+def test_a_field_too_many_or_too_few_never_moves_a_price_into_another_column(
+    core, venue, symbol, row,
 ):
     a = int(FIRST[0])
     b = a + 60_000
@@ -47,9 +47,13 @@ def test_new_trailing_fields_are_harmless_but_required_cells_cannot_be_missing(
             body = {key: body}
         return core.decode(json.dumps(body).encode(), layout, a, b, 60_000, b)
 
-    assert read([*row, "extra"]) == [[a, "2", "4", "1", "3", "5"]]
-    with pytest.raises(core.FetchError, match="missing JSON index"):
-        read(row[:required - 1])
+    assert read(row) == [[a, "2", "4", "1", "3", "5"]]
+    for place in range(len(row) + 1):
+        with pytest.raises(core.FetchError, match=f"expected {len(row)} fields"):
+            read([*row[:place], "6", *row[place:]])
+    for place in range(len(row)):
+        with pytest.raises(core.FetchError, match=f"expected {len(row)} fields"):
+            read([*row[:place], *row[place + 1:]])
 
 
 @pytest.fixture

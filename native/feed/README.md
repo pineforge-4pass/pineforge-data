@@ -75,8 +75,8 @@ tests; public qualification uses Python 3.10+.
 
 ## A verified warmup cut
 
-**If you run a strategy live at OKX with a `pineforge-feed` from before 0.6.3, the
-one of 2.0.0 and 2.0.2 among them: it gets no prices.** It asks at port 8443, and
+**If you run a strategy live at OKX with a `pineforge-feed` from before 0.6.3, those
+of `pineforge-live` 2.0.0 and 2.0.2 among them: it gets no prices.** It asks at port 8443, and
 11 January 2027 is the day on which OKX shuts that port
 ([its announcement](https://www.okx.com/help/okx-websocket-port-8443-discontinuation-announcement)).
 Before that day OKX greets every connection there with this news. Such a feed
@@ -88,7 +88,7 @@ two to four minutes.
 A run that has waited in the meantime holds its position without a price, so look
 at your account first. And don't just start your line again: with the first prices
 every order of the time that was missed leaves at once, at today's price. The feed
-that is built from this page uses port 443. For 2.0.2 it is there ready to run, and
+that is built from this page uses port 443. For `pineforge-live` 2.0.2 it is there ready to run, and
 [its page](https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2)
 says how to begin anew, first without the address for your orders, and when you can
 go on instead. The older one gets prices, too, with
@@ -107,8 +107,8 @@ then a market order leaves in time, but a stop, a limit or a target still waits
 for the end of its chart bar.
 
 **A script that has `request.security` or `varip` AND a stop, a limit or a target
-can't trade in time with 2.0.0 or 2.0.2 in either way: don't let it send real
-orders.**
+can't trade in time with `pineforge-live` 2.0.0 or 2.0.2 in either way: don't let it
+send real orders.**
 
 **Before you start a live run, give your inputs and settings to `pineforge-live`
 as options, such as `--input "Length=9" --override default_qty_type=fixed

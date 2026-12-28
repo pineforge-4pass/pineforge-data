@@ -41,10 +41,7 @@ def test_indexed_width_applies_to_every_row_before_filtering(fmt):
     expected = [[0, "2", "4", "1", "3", "7"], [60000, "7", "9", "6", "8", "1"]]
     assert read([first, second], dict(spec, width=12)) == expected
     assert read([first[:6], second[:6]], spec) == expected
-    extended = [*second, 0]
-    assert read([extended], dict(spec, width=12)) == expected[1:]
-    assert read([first, extended], dict(spec, width=12)) == expected
-    for bad in [second[:6], second[:7], second[:11]]:
+    for bad in [second[:6], second[:7], second[:11], [*second, 0]]:
         for rows in [[first, bad], [bad]]:
             with pytest.raises(core.FetchError) as exc:
                 read(rows, dict(spec, width=12))

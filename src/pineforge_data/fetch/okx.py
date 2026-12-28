@@ -2,6 +2,7 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation, localcontext
@@ -9,6 +10,7 @@ from html.parser import HTMLParser
 from typing import NoReturn
 from urllib.parse import parse_qs, urlencode
 
+from ._oldest import Question, Replies, discover
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, page, retry_message, unreadable, wait_message
 
@@ -45,14 +47,6 @@ _BARS = {
 }
 SIZES = {size: step for size, (_, step) in _BARS.items()}
 _SIZE_BY_BAR = {bar: size for size, (bar, _) in _BARS.items()}
-
-
-def notes(size: str) -> list[str]:
-    if size == "1s":
-        return [
-            "OKX advertises three months of one-second candles. Older bars may also be available."
-        ]
-    return []
 
 
 def _bad(message: str) -> NoReturn:
@@ -261,6 +255,25 @@ def _validate(market: Market) -> None:
         market.base, market.quote, market.ticker
     ):
         raise FetchError("market", "OKX: inconsistent market identifiers or volume unit.")
+
+
+def _before(market: Market, size: str, stop: int, single: bool) -> Question:
+    limit = 1 if single else _LIMIT
+    query = urlencode({"instId": market.symbol, "bar": _BARS[size][0],
+                       "after": stop, "limit": limit})
+    return {"url": f"{_HISTORY}?{query}", "tag": "first-before", "b": stop, "limit": limit}
+
+
+def oldest(
+    market: Market, size: str, replies: Replies, start: int, end: int,
+    exchange_ms: int | None = None,
+) -> int | Question | None:
+    _validate(market)
+    return discover(sys.modules[__name__], market, size, replies, 9, start, end, exchange_ms)
+
+
+def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[object]:
+    return _data(200, headers, body)
 
 
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:

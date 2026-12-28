@@ -7,8 +7,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -58,6 +59,15 @@ def _completed_error(completed: subprocess.CompletedProcess[str]) -> str:
     return failure_text(completed.stdout, completed.stderr) or "command failed without output"
 
 
+def _container_id(cid_path: Path) -> str:
+    """Empty before Docker has written it, and when the run is over."""
+
+    try:
+        return cid_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
 @dataclass(slots=True)
 class DockerBacktestRuntime:
     """Pull and execute an immutable pineforge-release image."""
@@ -65,6 +75,8 @@ class DockerBacktestRuntime:
     image: str = DEFAULT_RELEASE_IMAGE
     pull_policy: PullPolicy = "missing"
     timeout_seconds: float = 300.0
+    _running: set[Path] = field(default_factory=set, init=False, repr=False, compare=False)
+    _stopped: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not self.image.strip():
@@ -159,10 +171,7 @@ class DockerBacktestRuntime:
 
     @staticmethod
     def _remove_timed_out_container(cid_path: Path) -> None:
-        if not cid_path.is_file():
-            return
-        container_id = cid_path.read_text(encoding="utf-8").strip()
-        if container_id:
+        if container_id := _container_id(cid_path):
             subprocess.run(
                 # --volumes: a removal by hand leaves the unnamed /var/tmp volume
                 # behind unless asked.
@@ -171,6 +180,18 @@ class DockerBacktestRuntime:
                 stderr=subprocess.DEVNULL,
                 check=False,
             )
+
+    def stop(self) -> None:
+        """End the runs that go on in other threads with their containers, and start none again."""
+
+        self._stopped = True  # First: whoever enters itself below from now on sees it.
+        for cid_path in tuple(self._running):
+            until = time.monotonic() + 10  # Docker names a container a moment after it has begun.
+            while cid_path in self._running and not _container_id(cid_path):
+                if time.monotonic() > until:
+                    break
+                time.sleep(0.05)
+            self._remove_timed_out_container(cid_path)
 
     def run(
         self,
@@ -228,7 +249,10 @@ class DockerBacktestRuntime:
             for key, value in sorted(environment.items()):
                 command.extend(("--env", f"{key}={value}"))
             command.append(image)
+            self._running.add(cid_path)
             try:
+                if self._stopped:
+                    raise DockerExecutionError("this runtime was stopped")
                 completed = subprocess.run(
                     command,
                     text=True,
@@ -242,6 +266,8 @@ class DockerBacktestRuntime:
                 raise DockerExecutionError(
                     f"pineforge-release exceeded {self.timeout_seconds:g} seconds"
                 ) from exc
+            finally:
+                self._running.discard(cid_path)
         if completed.returncode != 0:
             phase = {2: "input", 3: "compile", 4: "backtest", 5: "transpile"}.get(
                 completed.returncode, "container"

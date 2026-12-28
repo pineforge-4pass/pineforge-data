@@ -181,6 +181,17 @@ def test_waits(status, body, headers, seconds):
     assert (caught.value.code, caught.value.wait) == ("wait", seconds)
 
 
+@pytest.mark.parametrize("status,body,kind", [
+    (500, b"Server error in this region", "retry"),
+    (503, b"Country lookup unavailable", "retry"),
+    (502, b"Bad gateway", "retry"),
+    (403, b"Access blocked from your country", "region"),
+])
+def test_http_status_before_location_words(status, body, kind):
+    venue = house("bybit")
+    assert venue.classify(venue.markets()[0], status, {}, body)["kind"] == kind
+
+
 def test_candle_pace_is_below_the_observed_too_many_visits_limit():
     venue = house("BYBIT")
     limits = venue.describe()

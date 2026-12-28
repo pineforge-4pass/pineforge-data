@@ -2,11 +2,13 @@
 
 import json
 import re
+import sys
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
 from typing import Any, NoReturn
 from urllib.parse import parse_qsl, quote_from_bytes, unquote_to_bytes, urlencode, urlsplit
 
+from ._oldest import Question, Replies, discover
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, retry_message, unreadable, wait_message
 from ._words import page as login_page
@@ -239,11 +241,44 @@ def _catalogue(url: str) -> str:
     raise FetchError("form", "Expected a Bybit instruments URL.")
 
 
+def _earlier(category: str, symbol: str, size: str, stop: int, limit: int) -> Question:
+    query = urlencode({"category": category, "symbol": symbol, "interval": _INTERVALS[size],
+                       "end": stop - 1, "limit": limit})
+    return {"url": f"{_KLINE}?{query}", "tag": "first-before", "b": stop,
+            "limit": limit, "size": size}
+
+
+def _before(market: Market, size: str, stop: int, single: bool) -> Question:
+    return _earlier(_category(market), market.symbol, size, stop, 1 if single else 1000)
+
+
+def oldest(
+    market: Market, size: str, replies: Replies, start: int, end: int,
+    exchange_ms: int | None = None,
+) -> int | Question | None:
+    return discover(sys.modules[__name__], market, size, replies, 7, start, end, exchange_ms)
+
+
+def _opening_rows(q: Question, headers: dict[str, str], body: bytes) -> list[Any]:
+    result = _result(body, headers)
+    check_identity(q, body)
+    rows: list[Any] = result["list"]
+    return rows
+
+
 def check_identity(question: dict[str, Any], body: bytes) -> None:
     result = _result(body, {})
     url = question.get("url")
     if not isinstance(url, str):
         raise FetchError("form", "Expected a Bybit URL.")
+    if question.get("tag") == "first-before":
+        symbol = result.get("symbol")
+        size, stop, limit = question.get("size"), question.get("b"), question.get("limit")
+        if (not isinstance(symbol, str) or not isinstance(size, str) or size not in SIZES
+                or type(stop) is not int or stop <= 0 or limit not in (1, 1000)
+                or question != _earlier(result["category"], symbol, size, stop, limit)):
+            _bad("the answer is for another market or interval")
+        return
     if url.startswith(_KLINE + "?"):
         category, symbol = _question(question)
         if result.get("symbol") != symbol:

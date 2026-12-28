@@ -13,9 +13,9 @@ import warnings
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
-from math import ceil
+from math import ceil, isfinite
 from pathlib import Path
-from typing import cast
+from typing import TypeGuard, cast
 
 from ..backtest import BacktestOptions, JsonValue
 from ..coverage import BarCoverage, IncompleteBarsWarning, bar_coverage
@@ -36,6 +36,7 @@ from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
 from ._output import OutputRefused, files_named, look_at_output
+from .fetch import _bars, _clock
 
 # The first bytes of a report, as it is and with --pretty.
 _REPORT = (
@@ -421,17 +422,22 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
             pull_policy=args.pull_policy,
             timeout_seconds=args.execution_timeout,
         )
-        container = await asyncio.to_thread(
-            runtime.run,
-            pine_source,
-            bars,
-            instrument=instrument,
-            source=provider_name,
-            options=options,
-            strategy_params=strategy_params,
-            strategy_overrides=strategy_overrides,
-            syminfo=said,
-        )
+        try:
+            container = await asyncio.to_thread(
+                runtime.run,
+                pine_source,
+                bars,
+                instrument=instrument,
+                source=provider_name,
+                options=options,
+                strategy_params=strategy_params,
+                strategy_overrides=strategy_overrides,
+                syminfo=said,
+            )
+        except asyncio.CancelledError:
+            # Ctrl-C. Docker hands it on, but the container doesn't heed it, and the thread waits.
+            runtime.stop()
+            raise
     required_sections = ("runtime", "backtest")
     if any(section not in container for section in required_sections):
         raise RuntimeError("Docker report is missing a required section")
@@ -473,6 +479,54 @@ async def run_harness(args: argparse.Namespace) -> dict[str, JsonValue]:
     }
 
 
+def _older_report(path: Path) -> bool:
+    """An explicit --overwrite can replace a file that isn't a report."""
+    if not path.is_file():
+        return False
+    try:
+        with path.open("rb") as stream:
+            return stream.read(max(map(len, _REPORT))).startswith(_REPORT)
+    except OSError:
+        # A write-only destination has no recognizable report.
+        return False
+
+
+def _finite_amount(value: JsonValue) -> TypeGuard[int | float]:
+    # JSON integers can be too large even for conversion to a float.
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and abs(value) <= sys.float_info.max
+    )
+
+
+def _say_result(path: Path, payload: dict[str, JsonValue]) -> None:
+    """Use the same net amount, including open-position entry fees, for both figures."""
+    backtest = payload.get("backtest")
+    match backtest:
+        case {"summary": {"total_trades": count, "net_pnl": net}}:
+            if type(count) is not int or not _finite_amount(net):
+                return
+        case _:
+            return
+
+    percentage = ""
+    match backtest:
+        case {"fingerprint": {"provenance": {"strategy": {"initial_capital": capital}}}}:
+            if _finite_amount(capital) and capital > 0:
+                pct = net / capital * 100
+                if isfinite(pct):
+                    percentage = f" ({pct:.1f} %)"
+    trades = "trade" if count == 1 else "trades"
+    span = ""
+    match payload.get("data"):
+        case {"requested_bars": bars, "last_bar_ms": last} if (
+            type(bars) is int and bars > 0 and type(last) is int and 0 <= last < 253_402_300_800_000
+        ):
+            span = f" {_bars(bars)}, to {_clock(last)} (UTC, the last bar's beginning)."
+    print(f"{path}: {count:,} {trades}, net profit {net:,.2f}{percentage}.{span}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -507,7 +561,11 @@ def main(argv: list[str] | None = None) -> int:
             print(rendered)
         else:
             look()  # a run takes its time, and somebody's file may have come since
+            replaced = _older_report(args.output)
             args.output.write_text(f"{rendered}\n", encoding="utf-8")
+            if replaced:
+                print("Your older report of this name was replaced.")
+            _say_result(args.output, payload)
         return 0
     except KeyboardInterrupt:
         print("stopped." if rendered else "stopped. No report was written.", file=sys.stderr)

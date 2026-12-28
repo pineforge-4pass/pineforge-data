@@ -239,8 +239,18 @@ def test_market_steps(core, capsys):
     assert "steps.json has Binance's new size step, 0.005 in place of 0.01." in text
 
 
+@pytest.mark.parametrize("typed", ["mistusd", "MIST-USD", "Mist-Usd"])
+def test_the_same_line_works_every_day_however_the_market_is_typed(core, capsys, typed):
+    """The exchange's own name and small letters are good for the first day, so for the next."""
+    line = [f"BINANCE:{typed}", *ARGS[1:], *MARKET]
+    for _ in range(3):
+        assert fetch.main(line) == 0
+        assert json.loads(Path("steps.json").read_bytes()) == STEPS
+    assert not capsys.readouterr().err
+
+
 @pytest.mark.parametrize("content", [
-    "mine", "[]", json.dumps({**STEPS, "ticker": "OTHER"}),
+    "mine", "[]", json.dumps({**STEPS, "ticker": 7}),
     json.dumps({**STEPS, "memo": "mine"}), json.dumps({**STEPS, "mintick": True}),
     json.dumps(STEPS) + " " * 1_000_000, '{"ticker":"OTHER",' + json.dumps(STEPS)[1:],
 ])
@@ -250,6 +260,19 @@ def test_protect_other_files(core, content):
     assert fetch.main([*ARGS, *MARKET]) == 2
     assert path.read_text() == content
     core.fetch.assert_not_called()
+
+
+def test_the_market_file_of_another_market_stays_as_it_is(core, capsys):
+    """Only the exchange's list says what a typed name stands for: so it is known behind it."""
+    path = Path("steps.json")
+    path.write_text(json.dumps({**STEPS, "ticker": "OTHER"}))
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert fetch.main([*ARGS, *MARKET]) == 2
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    assert capsys.readouterr().err == (
+        f"{WHEN}error: daily.csv is ready, but steps.json has changed or belongs to another "
+        "market.\n"
+    )
 
 
 def test_hardlink(core, capsys):

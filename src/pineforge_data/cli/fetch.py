@@ -473,10 +473,12 @@ def _existing_market(path: Path, market: str) -> dict[str, Any] | None:
         shapes = (fields, fields | {"mincontract", "pointvalue"})
         if not isinstance(old, dict) or set(old) not in shapes:
             raise ValueError
-        currencies = ("currency", "basecurrency")
-        if (old["ticker"] != market or old["type"] != "crypto" or old["timezone"] != "UTC"
+        # The market may be typed in small letters or by the exchange's own name. Whether
+        # this is its file is known behind the download, from the exchange's list.
+        names = ("ticker", "currency", "basecurrency")
+        if (old["type"] != "crypto" or old["timezone"] != "UTC"
                 or old["session"] != "24x7" or old.get("pointvalue", 1) != 1
-                or not all(isinstance(old[k], str) and old[k] for k in currencies)):
+                or not all(isinstance(old[k], str) and old[k] for k in names)):
             raise ValueError
         for key in ("mintick", "mincontract", "pointvalue"):
             value = old.get(key, 1)

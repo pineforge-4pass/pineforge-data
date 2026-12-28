@@ -28,6 +28,7 @@ JANUARY, FEBRUARY = (
 SPOT, PERP = "/api/v3/exchangeInfo", "/fapi/v1/exchangeInfo"
 PRICES, FACTS = Path("bars.csv"), Path("market.json")
 PREFIX, JOURNAL = Path("bars.csv.fetching"), Path("bars.csv.fetching.json")
+INTERRUPTED = "Ctrl-C"
 
 
 def catalogue(*, spot=True, base="MIST", quote="USD", tick="0.02", lot="0.005"):
@@ -82,7 +83,10 @@ def trial():
         if overwrite:
             options.append("--overwrite")
         with redirect_stdout(out), redirect_stderr(err):
-            code = fetch.main([*args, *options])
+            try:
+                code = fetch.main([*args, *options])
+            except KeyboardInterrupt:  # said already; the process would end by the signal now
+                code = INTERRUPTED
         output, errors = out.getvalue(), err.getvalue()
         assert code == status and calls == expected, (code, calls, errors)
         if status:
@@ -138,7 +142,7 @@ def trial():
         FACTS.write_bytes(b"old facts")
         replies[SPOT] = 200, catalogue(tick="0.01", lot="0.001")
         with patch.object(fetch._Progress, "__call__", side_effect=KeyboardInterrupt):
-            run([*head, JANUARY, first], 1, "stopped")
+            run([*head, JANUARY, first], INTERRUPTED, "stopped")
         saved = JOURNAL.read_bytes()
         journal = json.loads(saved)
         (version,) = journal.keys() & {"fetch_v1", "fetch_v2"}

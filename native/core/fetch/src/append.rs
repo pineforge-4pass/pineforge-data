@@ -58,6 +58,16 @@ fn traded(row: &Row) -> bool {
     !crate::archive::zero(&row.fields[4])
 }
 
+/// Whether two bars of one moment have any of the four prices in common.
+fn related(own: &Row, other: &Row) -> Result<bool, String> {
+    for (one, two) in own.fields[..4].iter().zip(&other.fields) {
+        if crate::value(one)? == crate::value(two)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Source {
     /// Keep both sets of openings, but only after verifying the market and
     /// the size on them. A bar that only the exchange has says nothing by
@@ -79,6 +89,15 @@ impl Source {
         let here: BTreeSet<i64> = self.overlap.iter().map(|row| row.ms).collect();
         let busy_here: BTreeSet<i64> = self.overlap.iter().filter(|row| traded(row)).map(|row| row.ms).collect();
         let busy_there = fresh.iter().filter(|row| traded(row) && here.contains(&row.ms)).count();
+        // A single bar needs one price in common: a trade that came late
+        // changes some of them, another market has none of them.
+        let stranger = match self.overlap.as_slice() {
+            [own] if traded(own) => match fresh.iter().find(|row| row.ms == own.ms) {
+                Some(row) => !related(own, row)?,
+                None => true,
+            },
+            _ => false,
+        };
         let mut rows = self.overlap.clone();
         // apply records each insertion and each numeric disagreement once,
         // including those where the file's higher volume wins.
@@ -95,8 +114,8 @@ impl Source {
         let (judges, kind) = if busy_here.len() > 1 { (&busy_here, " with a trade") } else { (&here, "") };
         let (all, alike) = (judges.len(), judges.intersection(&same).count());
         let strange = busy_here.len() < 2 && busy_here.is_disjoint(&same) && busy_there > 1;
-        // One bar alone never refuses a file: a trade that came late would
-        // shut the file of a quiet market for good.
+        // One bar that differs never refuses a file: a trade that came late
+        // would shut the file of a quiet market for good.
         let doubtful = |all: usize, same: usize| 2 * same < all && all > same + 1;
         let total = |count: usize| grouped(count as u64);
         // Between bars of five minutes the exchange has four minutes that the
@@ -112,6 +131,8 @@ impl Source {
             let count = if alike == 0 { "none".into() } else { format!("only {}", total(alike)) };
             let are = if alike == 0 { "is" } else { "are" };
             Some(format!("{count} of its last {} bars{kind} {are} what {title} has", total(all)))
+        } else if stranger {
+            Some(format!("its last bar isn't what {title} has"))
         } else if strange {
             Some(format!("{title} has {} bars with a trade where this file has {}", total(busy_there),
                          if busy_here.is_empty() { "none" } else { "one" }))
@@ -424,6 +445,25 @@ mod tests {
         // Nor does it shut a file that has only this one bar yet.
         let update = merge(&read("0,1,2,1,1,4\n").unwrap(), read("0,1,3,1,1,5\n").unwrap().overlap).unwrap();
         assert_eq!((update.added, update.changed), (0, 1));
+    }
+
+    #[test]
+    fn a_single_bar_needs_one_price_in_common_with_the_exchanges() {
+        let own = read("0,10,12,9,11,4\n").unwrap();
+        for late in ["0,10,13,8,12,5\n", "0,8,13,7,11.0,5\n", "0,8,12,7,9,5\n", "0,10.00,12,9,11,4\n"] {
+            assert!(merge(&own, read(late).unwrap().overlap).is_ok(), "{late}");
+        }
+        // Another market, and one that has nothing at this moment: of a coin that hardly
+        // anybody trades, a file of five minutes has a bar where the minutes have none.
+        for other in [read("0,100,120,90,110,4\n").unwrap().overlap, Vec::new()] {
+            assert_eq!(merge(&own, other).unwrap_err(), concat!(
+                "option: sample.csv doesn't look like OKX:XY in 1m: its last bar isn't what OKX has. ",
+                "It stays as it is. Name another file, or load this one anew with --overwrite.",
+            ));
+        }
+        // Without a trade it proves nothing.
+        let still = read("0,10,10,10,10,0\n").unwrap();
+        assert!(merge(&still, read("0,11,11,11,11,3\n").unwrap().overlap).is_ok());
     }
 
     #[test]

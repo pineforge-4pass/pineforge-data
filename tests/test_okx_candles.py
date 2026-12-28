@@ -265,7 +265,7 @@ def test_layout_depends_only_on_the_question_and_selects_base_quantity() -> None
     for question, index in [(questions[1], 6), (questions[0], 5)]:
         assert okx.layout(question) == {
             "format": "json", "path": ["data"], "columns": [0, 1, 2, 3, 4, index],
-            "unit": "ms", "skip": 0, "closed": [8, "1"], "width": 9,
+            "unit": "ms", "skip": 0, "closed": [8, "1"], "width": 9, "witness": "closed",
         }
     with pytest.raises(FetchError):
         okx.layout({"tag": "unknown"})

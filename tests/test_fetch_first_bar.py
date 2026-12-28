@@ -22,19 +22,23 @@ def listing(venue, first=None):
     }
 
 
-def reply(venue, times):
+def reply(venue, times, edit_row=None):
+    def candle(t):
+        tail = ["4"] if venue == "BYBIT" else ["2", "4", "1"]
+        row = [str(t), *(["2"] * 5), *tail]
+        return edit_row(row) if edit_row else row
+
+    rows = [candle(t) for t in times]
     if venue == "BYBIT":
         return json.dumps({"retCode": 0, "retMsg": "OK", "result": {
             "category": "spot", "symbol": "FOGBAR",
-            "list": [[str(t), *(["2"] * 6)] for t in times],
+            "list": rows,
         }}).encode()
     assert venue == "OKX"
-    return json.dumps({"code": "0", "data": [
-        [str(t), *(["2"] * 7), "1"] for t in times
-    ]}).encode()
+    return json.dumps({"code": "0", "data": rows}).encode()
 
 
-def run(venue, size, fine, start, end, *, listed=None, fault=None):
+def run(venue, size, fine, start, end, *, listed=None, fault=None, edit_row=None):
     adapter, item = house(venue), listing(venue, listed)
     sample = next(adapter.questions(item, size, start, end, True))
     key = "interval" if venue == "BYBIT" else "bar"
@@ -59,9 +63,33 @@ def run(venue, size, fine, start, end, *, listed=None, fault=None):
         times = sorted((t for t in fine if t < stop), reverse=True)[:limit]
         if fault:
             times = fault(stop, limit, times)
-        body = reply(venue, times)
+        body = reply(venue, times, edit_row)
         assert adapter.classify(q, 200, {}, body) == {"kind": "ok"}
         replies.append((q, {}, body))
+
+
+@pytest.mark.parametrize("venue", VENUES)
+def test_trailing_fields_preserve_the_first_bar_and_search_plan(venue):
+    first = MONTH + 20 * MINUTE
+    args = venue, "1m", [first, first + MINUTE], MONTH, MONTH + 30 * MINUTE
+    opening, plan = run(*args)
+    assert opening == first
+    assert run(*args, edit_row=lambda row: [*row, str(MONTH)]) == (first, plan)
+
+
+@pytest.mark.parametrize("venue", VENUES)
+@pytest.mark.parametrize("fault", ["short", "bad_stamp"])
+def test_one_unusable_row_in_the_final_page_preserves_the_whole_request(venue, fault):
+    first = MONTH + 20 * MINUTE
+
+    def damage(row):
+        if row[0] != str(first):
+            return row
+        return row[:-1] if fault == "short" else [str(first + 1), *row[1:], str(first)]
+
+    opening, plan = run(venue, "1m", [first, first + MINUTE], MONTH, MONTH + 30 * MINUTE,
+                        edit_row=damage)
+    assert opening is None and plan[-1]["limit"] > 1
 
 
 @pytest.mark.parametrize("venue", VENUES)

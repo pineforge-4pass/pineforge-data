@@ -1,5 +1,6 @@
 //! Decode one reply in source order. Windowing and bar validation follow this step.
 use crate::Row;
+use bigdecimal::BigDecimal;
 use serde::de::{Error, MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{value::RawValue, Value};
@@ -28,11 +29,20 @@ fn column(value: &Value) -> Result<Column<'_>, String> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Witness {
+    Prices,
+    End,
+    Turnover,
+    Exact,
+}
+
 struct Layout<'a> {
     columns: [Column<'a>; 6],
     header: Option<&'a [Value]>,
     closed: Option<(Column<'a>, &'a str)>,
     width: Option<usize>,
+    witness: Witness,
     unit: &'a str,
 }
 
@@ -66,6 +76,18 @@ impl<'a> Layout<'a> {
                 return Err("expected distinct columns of the same kind".into());
             }
         }
+        // End and turnover both occupy the cell immediately after the six
+        // selected fields. Do not accept a descriptor that reuses that cell.
+        let seventh = width.is_some_and(|n| n >= 7) && !columns.contains(&Column::Index(6))
+            && closed.is_none();
+        let witness = match spec.get("witness").map(Value::as_str) {
+            None => Witness::Prices,
+            Some(Some("closed")) if closed.is_some() && width.is_some() => Witness::Prices,
+            Some(Some("end")) if seventh => Witness::End,
+            Some(Some("turnover")) if seventh => Witness::Turnover,
+            Some(Some("exact")) if width.is_some() => Witness::Exact,
+            _ => return Err("invalid row width witness".into()),
+        };
         let unit = spec["unit"].as_str().ok_or("missing timestamp unit")?;
         if !matches!(unit, "s" | "ms" | "us" | "ns" | "auto") {
             return Err("unknown timestamp unit".into());
@@ -80,7 +102,7 @@ impl<'a> Layout<'a> {
                 Some(labels.as_slice())
             }
         };
-        Ok(Self { columns, header, closed, width, unit })
+        Ok(Self { columns, header, closed, width, witness, unit })
     }
 
     fn check_width(&self, actual: usize) -> Result<Option<WidthMismatch>, String> {
@@ -90,6 +112,9 @@ impl<'a> Layout<'a> {
         let mismatch = WidthMismatch { expected, actual };
         if actual < expected {
             return Err(mismatch.error());
+        }
+        if self.witness == Witness::Exact {
+            return Err(format!("{}; a newer version of pineforge-data may know them", mismatch.error()));
         }
         Ok(Some(mismatch))
     }
@@ -104,19 +129,42 @@ impl WidthMismatch {
     fn error(&self) -> String {
         format!("expected {} fields, found {}", self.expected, self.actual)
     }
+}
 
-    // Only a wider row needs evidence that its price columns have not shifted.
-    fn check_prices(&self, fields: &[String; 5]) -> Result<(), String> {
-        let [open, high, low, close, _] = fields;
-        let open = crate::value(open)?;
-        let high = crate::value(high)?;
-        let low = crate::value(low)?;
-        let close = crate::value(close)?;
-        if high < open || high < close || low > open || low > close {
-            return Err(self.error());
-        }
-        Ok(())
+// Compare raw ticks: an inclusive microsecond end need not land on a whole
+// millisecond. Automatic archive units are identified by the opening's length.
+fn later_end(start: &str, end: &str, unit: &str) -> bool {
+    if !end.bytes().all(|b| b.is_ascii_digit()) || (unit == "auto" && start.len() != end.len()) {
+        return false;
     }
+    let (Ok(open), Ok(close)) = (start.parse::<u64>(), end.parse::<u64>()) else {
+        return false;
+    };
+    close > open && (unit != "ms" || close < 253_402_300_800_000)
+}
+
+fn turnover_fits(fields: &[String; 5], text: &str) -> Result<bool, String> {
+    let [_, high, low, _, volume] = fields;
+    let volume = crate::value(volume)?;
+    let turnover = crate::value(text)?;
+    let zero = BigDecimal::default();
+    if volume <= zero {
+        return Ok(volume == zero && turnover == zero);
+    }
+    // Nearest rounding can move turnover half a unit in its last printed
+    // place. Keep the scale (including trailing zeros), not a relative fudge.
+    let half = BigDecimal::new(5.into(), turnover.fractional_digit_count() + 1);
+    Ok(&volume * crate::value(low)? - &half <= turnover
+        && turnover <= &volume * crate::value(high)? + half)
+}
+
+fn prices_fit(fields: &[String; 5]) -> Result<bool, String> {
+    let [open, high, low, close, _] = fields;
+    let open = crate::value(open)?;
+    let high = crate::value(high)?;
+    let low = crate::value(low)?;
+    let close = crate::value(close)?;
+    Ok(high >= open && high >= close && low <= open && low <= close)
 }
 
 pub fn decode(body: &[u8], layout: &Value) -> Result<Vec<Row>, String> {
@@ -224,7 +272,8 @@ fn read_row<'data, 'spec>(
             return Ok(None);
         }
     }
-    let ms = timestamp(&time, spec.unit)?;
+    let ms = timestamp(&time, spec.unit)
+        .map_err(|err| extra.as_ref().map_or(err, WidthMismatch::error))?;
     let mut fields = [String::new(), String::new(), String::new(), String::new(), String::new()];
     for (target, &col) in fields.iter_mut().zip(&spec.columns[1..]) {
         let value = cell(col)?;
@@ -234,7 +283,15 @@ fn read_row<'data, 'spec>(
         *target = value.into_owned();
     }
     if let Some(extra) = &extra {
-        extra.check_prices(&fields)?;
+        let fits = match spec.witness {
+            Witness::Prices => prices_fit(&fields),
+            Witness::End => cell(Column::Index(6)).map(|end| later_end(&time, &end, spec.unit)),
+            Witness::Turnover => cell(Column::Index(6)).and_then(|t| turnover_fits(&fields, &t)),
+            Witness::Exact => Ok(false),
+        };
+        if !matches!(fits, Ok(true)) {
+            return Err(extra.error());
+        }
     }
     if let Some((col, expected)) = spec.closed {
         let flag = cell(col);
@@ -411,10 +468,69 @@ mod tests {
     }
 
     #[test]
+    fn end_witness_uses_the_opening_unit_and_keeps_submillisecond_ends() {
+        let mut spec = layout("csv");
+        spec["width"] = json!(7);
+        spec["witness"] = json!("end");
+        spec["unit"] = json!("auto");
+        for (start, end) in [
+            ("1735689600000", "1738367999999"),
+            ("1735689600000000", "1735689659999999"),
+        ] {
+            let line = format!("{start},0,12,8,10,3,{end},new");
+            let rows = decode(line.as_bytes(), &spec).unwrap();
+            assert_eq!(rows[0].ms, 1_735_689_600_000);
+            assert_eq!(rows[0].fields, ["0", "12", "8", "10", "3"]);
+        }
+        for end in ["1735689600000", "1735689599999", "1735689659999.0",
+                    "1735689659999999", "1.736e12", "not-a-time"] {
+            let line = format!("1735689600000,9,12,8,10,3,{end},new");
+            assert_eq!(decode(line.as_bytes(), &spec).unwrap_err(),
+                       "CSV record 1: expected 7 fields, found 8");
+        }
+    }
+
+    #[test]
+    fn turnover_witness_allows_only_rounding_at_the_printed_scale() {
+        let mut spec = layout("json");
+        spec["width"] = json!(7);
+        spec["witness"] = json!("turnover");
+        let read = |v: &str, t: &str| {
+            let row = json!([[0, 0, "2.0125", "1.9875", 2, v, t, "new"]]);
+            decode(row.to_string().as_bytes(), &spec)
+        };
+        for (v, t) in [("2", "3.97"), ("2", "4.03"), ("2", "4.02500"), ("0", "0.00")] {
+            assert_eq!(read(v, t).unwrap()[0].fields[4], v);
+        }
+        for (v, t) in [("2", "3.970"), ("2", "4.030"), ("2", "4.04"), ("0", "0.01"),
+                       ("-1", "-2"), ("2", "NaN"), ("2", "1e9999999")] {
+            assert_eq!(read(v, t).unwrap_err(), "JSON row 1: expected 7 fields, found 8");
+        }
+        // No witness or price checks on known-width data.
+        assert_eq!(decode(b"[[0,0,1,9,2,3,0]]", &spec).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn exact_width_explains_an_extension_but_not_a_short_row() {
+        let mut spec = layout("json");
+        spec["width"] = json!(6);
+        spec["witness"] = json!("exact");
+        assert_eq!(decode(b"[[0,9,12,8,10,3,4]]", &spec).unwrap_err(),
+            "JSON row 1: expected 6 fields, found 7; a newer version of pineforge-data may know them");
+        assert_eq!(decode(b"[[0,9,12,8,10]]", &spec).unwrap_err(),
+            "JSON row 1: expected 6 fields, found 5");
+        for bad in [json!("end"), json!("turnover"), json!("closed"), json!("typo"), json!(3)] {
+            spec["witness"] = bad;
+            assert!(decode(b"[]", &spec).is_err());
+        }
+    }
+
+    #[test]
     fn extra_fields_use_exact_prices_before_the_closed_filter() {
         let mut spec = layout("json");
         spec["width"] = json!(7);
         spec["closed"] = json!([6, "1"]);
+        spec["witness"] = json!("closed");
         let rows = decode(br#"[
             [0,9.00,1e1,-2,10,3,1,"extra"],
             [1,9,10,8,10,3,"0",null],

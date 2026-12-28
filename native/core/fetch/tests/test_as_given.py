@@ -1,8 +1,10 @@
 """The exchange supplies prices; the checker, not fetch, judges them."""
 
 import importlib.util
+import io
 import json
 import os
+import zipfile
 from hashlib import sha256
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -27,53 +29,107 @@ def core():
     return module
 
 
-@pytest.mark.parametrize(("venue", "symbol", "row"), [
-    (bybit_source, "BCHUSDT", [FIRST[0], "9", "12", "8", "10", "5", "50"]),
-    (coinbase, "BCH-USDT", [int(FIRST[0]) // 1000, 8, 12, 9, 10, 5]),
-    # A shift moves "0" into the flag: check prices before dropping an open row.
-    (okx, "BCH-USDT", [FIRST[0], "9", "12", "8", "10", "5", "50", "0", "1"]),
-    (binance, "BCHUSDT", [int(FIRST[0]), "9", "12", "8", "10", "5",
-                          int(FIRST[0]) + 59_999, "50", 3, "2", "20", "0"]),
-], ids=["bybit", "coinbase", "okx", "binance"])
-def test_json_candle_width(core, venue, symbol, row):
-    a = int(FIRST[0])
+OPEN_MS = 1_735_689_600_000
+EXPECTED = [[OPEN_MS, "9.25", "12.75", "8.125", "10.5", "5.125"]]
+
+
+@pytest.fixture(params=[
+    (bybit_source, [str(OPEN_MS), "9.25", "12.75", "8.125", "10.5", "5.125", "51.25"]),
+    (coinbase, [OPEN_MS // 1000, 8.125, 12.75, 9.25, 10.5, 5.125]),
+    (okx, [str(OPEN_MS), "9.25", "12.75", "8.125", "10.5", "5.125", "51.25", "51.25", "1"]),
+    (binance, [OPEN_MS, "9.25", "12.75", "8.125", "10.5", "5.125",
+               OPEN_MS + 59_999, "51.25", 3, "2", "20", "0"]),
+    (binance, [OPEN_MS * 1000, "9.25", "12.75", "8.125", "10.5", "5.125",
+               OPEN_MS * 1000 + 59_999_999, "51.25", 3, "2", "20", "0"]),
+], ids=["bybit", "coinbase", "okx", "binance", "binance-spot-month"])
+def candle(request, core):
+    venue, row = request.param
+    a = OPEN_MS
     b = a + 60_000
-    market = Market(symbol, "BCHUSDT", "BCH", "USDT", "spot")
-    page, = venue.pages(market, "1m", a, b)
-    layout = venue.layout(dict(url=page.url, a=a, b=b, tag=venue.tag(market, page)))
-    width = len(row)
-    assert layout["width"] == width
+    symbol = "MIST-USDT" if venue in (coinbase, okx) else "MISTUSDT"
+    market = Market(symbol, "MISTUSDT", "MIST", "USDT", "spot")
+    archive = venue is binance and row[0] == OPEN_MS * 1000
+    pages = venue.archive_pages if archive else venue.pages
+    page, = pages(market, "1m", a, b)
+    question = dict(url=page.url, a=a, b=b, tag=venue.tag(market, page))
+    if archive:
+        question["checksum_url"] = page.checksum_url
+    layout = venue.layout(question)
+    assert layout["width"] == len(row)
 
     def read(cells):
-        body = [cells]
-        for key in reversed(layout["path"]):
-            body = {key: body}
-        return core.decode(json.dumps(body).encode(), layout, a, b, 60_000, b)
+        if archive:
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as month:
+                month.writestr("MISTUSDT-1m-2025-01.csv", ",".join(map(str, cells)) + "\n")
+            body = stream.getvalue()
+        else:
+            rows = [cells]
+            for key in reversed(layout["path"]):
+                rows = {key: rows}
+            body = json.dumps(rows).encode()
+        return core.decode(body, layout, a, b, 60_000, b)
 
-    known = read(row)
-    assert known == [[a, "9", "12", "8", "10", "5"]]
-    assert read([*row, "extra"]) == known
-    assert read([*row, "extra", {"source": 2}]) == known
+    return venue, row, read
 
+
+def test_candle_width(core, candle):
+    venue, row, read = candle
+    width = len(row)
+    assert read(row) == EXPECTED
     for i in range(width):
         with pytest.raises(core.FetchError, match=f"expected {width} fields, found {width - 1}"):
             read(row[:i] + row[i + 1:])
 
-    # Bybit and Coinbase cannot detect a number inserted just before volume.
-    too_wide = f"expected {width} fields, found {width + 1}"
-    for i, value in enumerate([row[0], 20, 1, 20, 20]):
-        with pytest.raises(core.FetchError, match=too_wide):
-            read([*row[:i], value, *row[i:]])
-
     unusual = row.copy()
     unusual[2] = "7"
-    assert read(unusual) == [[a, "9", "7", "8", "10", "5"]]
+    assert read(unusual) == [[OPEN_MS, "9.25", "7", "8.125", "10.5", "5.125"]]
 
     if venue is okx:
         assert read([*row[:-1], "0", "extra"]) == []
         assert read([*row[:-1], "2"]) == []
-        with pytest.raises(core.FetchError, match=too_wide):
+        with pytest.raises(core.FetchError, match="expected 9 fields, found 10"):
             read([*row[:-1], "2", row[-1]])
+        # Even a plausible flag must not hide a price shift in an open row.
+        with pytest.raises(core.FetchError, match="expected 9 fields, found 10"):
+            read([row[0], "20", *row[1:7], "0", "1"])
+
+
+def test_trailing_candle_metadata(core, candle):
+    venue, row, read = candle
+    if venue is coinbase:
+        # Nothing follows volume to distinguish appended metadata from a shifted volume.
+        with pytest.raises(core.FetchError, match="expected 6 fields, found 7") as error:
+            read([*row, "extra"])
+        assert "a newer version of pineforge-data may know them" in str(error.value)
+        with pytest.raises(core.FetchError, match="expected 6 fields, found 8"):
+            read([*row, "extra", {"source": 2}])
+        return
+    assert read([*row, "extra"]) == EXPECTED
+    assert read([*row, "extra", {"source": 2}]) == EXPECTED
+    if venue in (binance, bybit_source):
+        assert read([row[0], "0", *row[2:], "extra"]) == [
+            [OPEN_MS, "0", "12.75", "8.125", "10.5", "5.125"]
+        ]
+
+
+def test_numeric_candle_insertions(core, candle):
+    venue, row, read = candle
+    width = len(row)
+    too_wide = f"expected {width} fields, found {width + 1}"
+    # Below, inside and above the price range, a trade count and a timestamp.
+    # A new low of 7 or close of 11 still fits; a new volume never changes the bounds.
+    for value in (7, 11, 13, 37, int(row[0]) + 60):
+        for i in reversed(range(width + 1)):
+            cells = [*row[:i], value, *row[i:]]
+            try:
+                decoded = read(cells)
+            except core.FetchError as error:
+                assert error.code == "format" and too_wide in str(error), (i, value, error)
+                assert i < width or venue is coinbase, (i, value, error)
+            else:
+                assert venue is not coinbase, (i, value)
+                assert decoded == EXPECTED, (i, value)
 
 
 @pytest.fixture

@@ -26,9 +26,12 @@ def test_first_bar_uses_the_market_and_interval(market, endpoint):
     row = [START, "3", "5", "2", "4", "7", START + MINUTE - 1, "28", 1, "1", "4", "0"]
     # As BTCTUSD, ETHTUSD and TRXBNB have it: one trade, and the bar ends with it.
     early = [*row[:6], START + 35_524, *row[7:]]
-    for first in (row, early):
+    for first in (row, early, [*row, START + MINUTE], [*early, "extra", "more"]):
         assert binance.oldest(market, "1m", [(q, {}, json.dumps([first]).encode())]) == START
-    for bad in ([], [row, row], [row[:-1]], [[START+1, *row[1:]]], [[str(START), *row[1:]]]):
+    for bad in (
+        [], [row, row], [row[:-1]], [[START + 1, *row[1:]]], [[str(START), *row[1:]]],
+        [[START + 1, *row[1:], START]],
+    ):
         with pytest.raises(FetchError) as err:
             binance.oldest(market, "1m", [(q, {}, json.dumps(bad).encode())])
         assert err.value.code == ("market" if not bad else "form")
@@ -199,7 +202,7 @@ def test_rest_layout_uses_base_volume_and_milliseconds_for_both_products() -> No
         question = {"url": page.url, "a": page.start_ms, "b": page.stop_ms, "tag": tag}
         assert binance.layout(question) == {
             "format": "json", "path": [], "columns": [0, 1, 2, 3, 4, 5], "unit": "ms", "skip": 0,
-            "width": 12,
+            "width": 12, "witness": "end",
         }
         with pytest.raises(FetchError):
             binance.layout({**question, "tag": "unknown"})

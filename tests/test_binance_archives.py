@@ -46,7 +46,7 @@ def test_archive_across_year_with_exact_rest_fallback_and_recheck(kind, path):
     assert month["checksum_url"] == month["url"] + ".CHECKSUM"
     assert BINANCE.layout(month) == {
         "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
-        "unit": "auto", "skip": "auto", "width": 12,
+        "unit": "auto", "skip": "auto", "width": 12, "witness": "end",
         "header": ["open_time", "open", "high", "low", "close", "volume"],
     }
     left, right = month["a"], month["b"]

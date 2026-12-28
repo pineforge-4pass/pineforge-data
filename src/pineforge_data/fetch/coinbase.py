@@ -281,7 +281,7 @@ def layout(question: dict[str, object]) -> dict[str, object]:
     # Exchange rows: opening second, low, high, open, close, base volume.
     return {
         "format": "json", "path": [], "columns": [0, 3, 2, 1, 4, 5],
-        "unit": "s", "skip": 0, "width": 6,
+        "unit": "s", "skip": 0, "width": 6, "witness": "exact",
     }
 
 

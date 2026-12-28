@@ -86,8 +86,10 @@ def test_append(monkeypatch, tmp_path, origin, case):
                 [urls[0], urls[0]] if case in ("wrong", "half") else []))
             if case in ("wrong", "half"):
                 assert "doesn't look like COINBASE:MISTUSD in 1h" in str(bad.value)
-                same = "only 10" if case == "half" else "none"
-                assert f"in 1h: {same} of its last 22 bars are" in str(bad.value)
+                # Nothing was traded in the hour of 32, so 21 of the 22 bars judge.
+                same, are = ("only 10", "are") if case == "half" else ("none", "is")
+                words = f"in 1h: {same} of its last 21 bars with a trade {are} what Coinbase has."
+                assert words in str(bad.value)
             if case == "torn":
                 assert "its last line has no line end, so it may be cut off" in str(bad.value)
             if case == "grid":

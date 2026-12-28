@@ -113,7 +113,7 @@ impl Source {
             let are = if alike == 0 { "is" } else { "are" };
             Some(format!("{count} of its last {} bars{kind} {are} what {title} has", total(all)))
         } else if strange {
-            Some(format!("{title} has {} bars with a trade where it has {}", total(busy_there),
+            Some(format!("{title} has {} bars with a trade where this file has {}", total(busy_there),
                          if busy_here.is_empty() { "none" } else { "one" }))
         } else {
             None
@@ -191,7 +191,8 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
         digest.update(&raw);
         if start == 0 {
             if raw.starts_with(b"\xef\xbb\xbf") {
-                return Err("option: an editor has put an invisible mark (BOM) in front of its first line".into());
+                return Err("option: an editor has put an invisible mark (BOM) in front of its first \
+                            line. Save it as UTF-8 without that mark".into());
             }
             if raw != HEADER.as_bytes() {
                 return Err(BAD_HEADER.into());
@@ -384,7 +385,7 @@ mod tests {
         }
         assert_eq!(merge(&here, answer(0, 5)).unwrap().added, 0);
         let err = merge(&read(&bars((0..300).map(|n| n * 60_000), |_| 0)).unwrap(), answer(0, 2)).unwrap_err();
-        assert!(err.contains(": OKX has 2 bars with a trade where it has none. It stays"), "{err}");
+        assert!(err.contains(": OKX has 2 bars with a trade where this file has none. It stays"), "{err}");
     }
 
     #[test]
@@ -407,7 +408,7 @@ mod tests {
         let mut other = still(9).overlap;
         other[1].fields[4] = "4".into();
         let err = merge(&still(0), other).unwrap_err();
-        assert!(err.contains(": OKX has 10 bars with a trade where it has one. It stays"), "{err}");
+        assert!(err.contains(": OKX has 10 bars with a trade where this file has one. It stays"), "{err}");
     }
 
     #[test]
@@ -585,7 +586,8 @@ mod tests {
         }
         assert!(scan(HEADER.as_bytes(), 1, 0).is_err());
         assert_eq!(scan(format!("\u{feff}{HEADER}0,1,2,1,1,0\n").as_bytes(), 1, 0).unwrap_err(),
-                   "option: an editor has put an invisible mark (BOM) in front of its first line");
+                   "option: an editor has put an invisible mark (BOM) in front of its first line. \
+                    Save it as UTF-8 without that mark");
         let windows = HEADER.replace('\n', "\r\n");
         let reason = "option: another program has saved it with Windows' line ends";
         assert_eq!(scan(windows.as_bytes(), 1, 0).unwrap_err(), reason);

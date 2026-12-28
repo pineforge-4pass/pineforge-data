@@ -81,17 +81,15 @@ def test_earlier_clock_on_either_page_cuts_rows_and_gaps(monkeypatch, early_page
 
 
 @pytest.mark.parametrize("age", [DAY - 1, DAY])
-def test_delayed_last_bar_ages_by_the_caller_clock(monkeypatch, age):
+def test_delayed_last_bar_already_proven_by_source_clock(monkeypatch, age):
     end = MONDAY + 3 * MINUTE
     monkeypatch.setattr(time, "time_ns", lambda: (end + age) * 1_000_000)
     reply = _reply("XMPL", end + DAY - 90_000, MONDAY, end - MINUTE, status="DELAYED")
     source = provider("massive", request=AsyncMock(return_value=reply))
     data, facts = asyncio.run(source.month("stock", "XMPL", "1m", MONDAY, end))
-    expected = [f"{MONDAY},7,13,6,8,21".encode()]
-    if age == DAY:
-        expected.append(f"{end - MINUTE},7,13,6,8,21".encode())
+    expected = [f"{MONDAY},7,13,6,8,21".encode(), f"{end - MINUTE},7,13,6,8,21".encode()]
     assert data.splitlines()[1:] == expected
-    assert facts["covered_through_ms"] == (end if age == DAY else end - MINUTE)
+    assert facts["covered_through_ms"] == end
     # The source's own clock stands 90 seconds before a day behind the end.
     assert facts["settled_through_ms"] == end + DAY - 2 * MINUTE - WEEK
     assert facts["rows"] == len(expected)

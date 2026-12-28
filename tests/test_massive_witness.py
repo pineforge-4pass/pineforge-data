@@ -25,10 +25,17 @@ def reply(*times, **extra):
 
 def read(monkeypatch, pages, end, now, frame="1m"):
     monkeypatch.setattr(time, "time_ns", lambda: now * 1000000)
-    request = AsyncMock(side_effect=pages)
+    answers = iter(pages)
+
+    def answer(method, url, headers, body):
+        if url == "https://api.massive.com/v1/marketstatus/now":
+            return 403, {}, b""
+        return next(answers)
+
+    request = AsyncMock(side_effect=answer)
     source = provider("massive", request=request)
     result = asyncio.run(source.month("spot", "X:ABCUSD", frame, START, end))
-    assert request.await_count == len(pages)
+    assert request.await_count == len(pages) + int(now == end)
     return result
 
 

@@ -102,7 +102,8 @@ Send the key in the header `Authorization`, never in an address: addresses end u
 failed answer, because it can quote the key. And don't follow a redirect: Python's `urllib` does that by itself and
 takes the key along. These functions keep to all three. `send` asks one question and returns the status, the headers
 with their names in small letters, and the answer as bytes. A function of your own that does the same can take its
-place.
+place. If it lets only certain addresses pass, let `https://api.massive.com/v1/marketstatus/now` pass, too: the reader
+asks there for the time if an answer doesn't show it.
 
 ```python
 import asyncio
@@ -309,12 +310,14 @@ What the program takes care of, for one that you write yourself:
   its bars reach. The next month is asked for only when that is the end of the month.
 - **No old price stays after a split.** If most of the bars that it loads a second time have other values now, the
   program loads the whole file anew. If your plan no longer reaches back to the file's first bar, it stops with `plan`
-  and leaves the file as it is: then begin a new file, with a later first day.
+  and leaves the file as it is: then begin a new file, with a later first day. A split that Massive shows more than two
+  trading days late isn't noticed. So load a new file now and then.
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
-  long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen, and the prices
-  of some plans come with a delay. Then a bar counts once a later one has begun at least a quarter of an hour after its
-  end, or once a day has passed by your computer's clock, which has to be right.
+  long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen: then the reader
+  asks Massive for the time. If the prices of your plan come with a delay, a bar counts from an hour after its end. And
+  if no time is to be had, it counts once a later one has begun at least a quarter of an hour after its end, or once a
+  day has passed by your computer's clock, which has to be right.
 
 ## Is something missing?
 

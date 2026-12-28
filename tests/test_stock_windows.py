@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from pineforge_data.download._request import Reply
+from pineforge_data.download._request import Reply, Request
 from pineforge_data.page import Refusal, provider
 
 MINUTE = 60_000
@@ -31,6 +31,17 @@ def _page(*times: int, **fields: object) -> Reply:
         "queryCount": len(rows), "resultsCount": len(rows), **fields,
     }
     return 200, {}, json.dumps(page).encode()
+
+
+def _timeless(prices: AsyncMock) -> Request:
+    """Refuse the question for the time, so that only the prices tell how late it is."""
+    async def request(method: str, url: str, headers: dict[str, str], body: bytes | None) -> Reply:
+        if url.endswith("/v1/marketstatus/now"):
+            return 403, {}, b""
+        reply: Reply = await prices(method, url, headers, body)
+        return reply
+
+    return request
 
 
 @pytest.mark.parametrize("pages", [
@@ -79,7 +90,7 @@ def test_any_delayed_page_cuts_coverage_at_the_last_safe_minute(
     monkeypatch: pytest.MonkeyPatch, pages: list[Reply],
 ) -> None:
     monkeypatch.setattr(time, "time_ns", lambda: (STOP + DAY - 1) * 1_000_000)
-    source = provider("massive", request=AsyncMock(side_effect=pages))
+    source = provider("massive", request=_timeless(AsyncMock(side_effect=pages)))
     data, facts = asyncio.run(source.month(*STOCK, START, STOP))
     assert data.splitlines()[1:] == [f"{START},5,8,4,6,12".encode()]
     assert facts["last_ms"] == START and facts["rows"] == 1
@@ -120,7 +131,7 @@ def test_no_period_old_enough_has_its_own_reason(monkeypatch, frame, days):
     if days > 28:
         pages.append(_page(ticker="X:ABCUSD", adjusted=False, status="DELAYED"))
     request = AsyncMock(side_effect=pages)
-    source = provider("massive", request=request)
+    source = provider("massive", request=_timeless(request))
     with pytest.raises(Refusal) as error:
         asyncio.run(source.month("spot", "X:ABCUSD", frame, start, end))
     assert request.await_count == len(pages)
@@ -136,7 +147,7 @@ def test_monthly_repeat_from_an_earlier_window_is_not_a_delay(monkeypatch):
     monkeypatch.setattr(time, "time_ns", lambda: (end + DAY - 1) * 1_000_000)
     page = _page(START, ticker="X:ABCUSD", adjusted=False, status="DELAYED")
     request = AsyncMock(return_value=page)
-    source = provider("massive", request=request)
+    source = provider("massive", request=_timeless(request))
     with pytest.raises(Refusal) as error:
         asyncio.run(source.month("spot", "X:ABCUSD", "1M", START, end))
     assert error.value.code == "quality"
@@ -152,7 +163,7 @@ def test_a_delayed_window_exactly_one_day_old_can_precede_a_quiet_window(
     recent = _page()
     recent[1]["date"] = formatdate(end / 1000, usegmt=True)
     request = AsyncMock(side_effect=[_page(split - MINUTE, status="DELAYED"), recent])
-    source = provider("massive", request=request)
+    source = provider("massive", request=_timeless(request))
     _, facts = asyncio.run(source.month(*STOCK, START, end))
     assert facts["covered_through_ms"] == end - 15 * MINUTE
     assert facts["settled_through_ms"] == end - 7 * DAY

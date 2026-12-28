@@ -129,16 +129,18 @@ with your own folder:
 ```
 
 On a Mac take a folder outside of Documents, Desktop and Downloads: `cron` isn't let into
-those. On Windows, in PowerShell:
+those. On Windows two lines, in PowerShell:
 
 ```powershell
-schtasks /Create /SC DAILY /ST 08:17 /TN btc-prices /TR "cmd /c C:\prices\.venv\Scripts\pineforge-fetch.exe BINANCE:BTCUSDT.P 1m 2021-01-01 -o C:\prices\btc.csv --append >> C:\prices\fetch.log 2>&1"
+$a = New-ScheduledTaskAction -Execute cmd -Argument "/c .venv\Scripts\pineforge-fetch.exe BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append >> fetch.log 2>&1" -WorkingDirectory "C:\my prices"
+Register-ScheduledTask btc-prices -Action $a -Trigger (New-ScheduledTaskTrigger -Daily -At 08:17)
 ```
 
 Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
 once. The computer has to be running at that time, and on Windows such a task starts only while
 you are logged in and the computer isn't running on battery. What it missed comes with the next
-run. What the command said stands in `fetch.log`, each run with its time.
+run. What the command said stands in `fetch.log`, each run with its time. Look into it after the
+first day: if there is no such file, the line didn't find its folder.
 
 For a backtest of all that has come so far, name an `--end` that lies ahead, such as
 `2030-01-01T00:00:00Z`.

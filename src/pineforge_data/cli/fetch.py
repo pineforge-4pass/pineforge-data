@@ -191,6 +191,9 @@ class _Progress:
         self.said = self.begun - 10
         self.found: tuple[float, float] | None = None  # When it first spoke, and how far it was.
         self.live = sys.stderr.isatty()
+        # How long the line on the screen is. Blanks take it away: the older
+        # console of Windows shows the code that clears a line as letters.
+        self.wide = 0
 
     def resumed(self, bars: int, last_ms: int) -> None:
         if self.show_resume:
@@ -221,12 +224,13 @@ class _Progress:
             if percent < 99 and had > 0 and since >= 15:
                 left = since * (1 - share) / had / 60
                 words += f", about {left:.0f} minutes left" if left >= 1.5 else ", a minute left"
-        print(f"\r{words}\x1b[K" if self.live else words, end="" if self.live else "\n",
+        print(f"\r{words.ljust(self.wide)}" if self.live else words, end="" if self.live else "\n",
               file=sys.stderr, flush=True)
+        self.wide = len(words)
 
     def close(self) -> None:
         if self.live and self.said >= self.begun:
-            print("\r\x1b[K", end="", file=sys.stderr, flush=True)
+            print(f"\r{' ' * self.wide}\r", end="", file=sys.stderr, flush=True)
 
 
 def _mended(runs: Sequence[Sequence[Any]], venue: str) -> list[str]:

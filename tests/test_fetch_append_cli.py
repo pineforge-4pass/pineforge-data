@@ -54,6 +54,24 @@ def test_percent_counts_only_the_days_asked_for(core, capsys, monkeypatch, appen
     assert "2025-01-02: 1,440 bars, 10 %" in capsys.readouterr().err
 
 
+def test_the_line_that_renews_itself_goes_away_without_a_code(capsys, monkeypatch):
+    """The older console of Windows shows such codes as letters."""
+    monkeypatch.setattr(fetch.sys.stderr, "isatty", lambda: True)
+    seconds = iter(range(0, 1000, 20))
+    monkeypatch.setattr(fetch, "monotonic", lambda: next(seconds))
+    day = 86_400_000
+    progress = fetch._Progress(0, 10 * day, show_resume=True)
+    for days in (2, 9, 10):
+        progress(dict(next_ms=days * day, bars=days * 1440))
+    progress.close()
+    said = capsys.readouterr().err
+    assert "\x1b" not in said and ", a minute left\r1970-01-11: 14,400 bars, 100 %  " in said
+    screen = ""
+    for part in said.split("\r"):
+        screen = part + screen[len(part):]
+    assert not screen.strip()
+
+
 def test_incompatible_flags(core, capsys):
     Path("daily.csv").write_bytes(b"mine")
     with pytest.raises(SystemExit) as stop:
@@ -73,9 +91,14 @@ def test_the_guides_lines_for_every_day_can_be_typed():
         r"^\d+ \d+ \* \* \* cd \S+ && \.venv/bin/pineforge-fetch (.*) >> fetch\.log 2>&1$",
         part, re.M,
     )
-    task, = re.findall(r'^schtasks /Create /SC DAILY /ST \d\d:\d\d /TN \S+ /TR "(.*)"$', part, re.M)
-    windows, = re.findall(r"^cmd /c \S+\\pineforge-fetch\.exe (.*) >> \S+\\fetch\.log 2>&1$", task)
-    assert len(task) <= 261  # the Task Scheduler takes no more
+    # The folder stands by itself, so a blank in its name does no harm.
+    windows, = re.findall(
+        r'^\$a = New-ScheduledTaskAction -Execute cmd -Argument "/c \.venv\\Scripts\\'
+        r'pineforge-fetch\.exe (.*) >> fetch\.log 2>&1" -WorkingDirectory "C:\\my prices"\n'
+        r"Register-ScheduledTask btc-prices -Action \$a -Trigger "
+        r"\(New-ScheduledTaskTrigger -Daily -At \d\d:\d\d\)$",
+        part, re.M,
+    )
     assert "%" not in cron  # cron makes a new line of it
     typed = [fetch.build_parser().parse_args(line.split()) for line in (by_hand, cron, windows)]
     for args in typed:

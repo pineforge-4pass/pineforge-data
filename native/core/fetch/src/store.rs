@@ -888,7 +888,7 @@ impl Store {
                     return io_error(e);
                 }
                 #[cfg(windows)]
-                if self.overwrite && matches!(e.raw_os_error(), Some(5 | 32)) && self.output.is_file() {
+                if replace && matches!(e.raw_os_error(), Some(5 | 32)) && self.output.is_file() {
                     return format!(
                         "io: {} is open in another program. Close it and start the same command again: all bars are there",
                         self.output.display()

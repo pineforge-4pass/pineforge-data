@@ -59,6 +59,8 @@ class Market:
                     self.right[at] = _ms(morning, 12, NEW_YORK)
         self.split = None
         self.asked = []
+        self.clock_requests = []
+        self.price_ends = []
         self.busy = 0
         self.silent_after = None
 
@@ -73,15 +75,27 @@ class Market:
 
         return [(at, price, volume(at)) for at in self.right if first <= at < end and at <= now]
 
-    def answers(self, monkeypatch, now, *, header=True, status="OK", free=False, since=0):
+    def answers(
+        self, monkeypatch, now, *, header=True, status="OK", free=False, since=0, clock=True,
+    ):
         """A function that answers as Massive does at that moment, and the moment of its prices."""
         monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000)
         monkeypatch.setattr(time, "time", lambda: now / 1000)
         seen = now - QUARTER if status == "DELAYED" else now
+        price_end = None
 
         async def request(method, url, headers, body):
+            nonlocal price_end
+            if url == "https://api.massive.com/v1/marketstatus/now":
+                self.clock_requests.append((method, price_end))
+                if not clock:
+                    return 403, {}, b""
+                stamp = datetime.fromtimestamp(now / 1000, NEW_YORK).isoformat()
+                return 200, {}, json.dumps({"serverTime": stamp}).encode()
             path = url.partition("?")[0].split("/")
             first, last = int(path[-2]), int(path[-1])
+            price_end = last + 1
+            self.price_ends.append(price_end)
             self.asked.append(first)
             if self.busy:
                 self.busy -= 1
@@ -111,19 +125,71 @@ def _file(path):
     return [(int(row[0]), int(row[1]), int(row[5])) for row in cells]
 
 
-@pytest.mark.parametrize("header,status", [(True, "OK"), (False, "OK"), (True, "DELAYED")])
+def _check_file(path, expected):
+    assert _file(path) == expected
+    assert all(volume > 1 for _, _, volume in expected)
+    lines = [f"{at},{p},{p + 1},{p - 1},{p},{v}\n" for at, p, v in expected]
+    assert path.read_bytes() == ("timestamp,open,high,low,close,volume\n" + "".join(lines)).encode()
+
+
+@pytest.mark.parametrize("clock", [True, False])
+def test_quiet_share_at_nine_in_new_york(guide, monkeypatch, tmp_path, clock):
+    market, path = Market(), tmp_path / "xmpl.csv"
+    day = BEGIN + timedelta(2)
+    last = _ms(day, 16, NEW_YORK)
+    evening = _ms(day, 20, NEW_YORK)
+    market.right = {at: fixed for at, fixed in market.right.items() if at <= last}
+    source, seen = market.at(monkeypatch, evening + HOUR, header=False, clock=clock, free=True)
+    parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST, evening))
+    end = evening if clock else last - QUARTER
+    assert parts[-1]["covered_through_ms"] == end
+    _check_file(path, market.says(seen, FIRST, end))
+    assert _file(path)[-1][0] == (last if clock else last - 2 * QUARTER)
+    assert market.clock_requests == [("GET", evening)]
+
+
+def test_old_months_need_no_clock_even_without_a_header(guide, monkeypatch, tmp_path):
+    market, path = Market(), tmp_path / "xmpl.csv"
+    source, seen = market.at(monkeypatch, FIRST + 42 * DAY, header=False)
+    end = FIRST + 36 * DAY
+    parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST, end))
+    assert parts[-1]["covered_through_ms"] == end
+    _check_file(path, market.says(seen, FIRST, end))
+    assert not market.clock_requests
+
+
+@pytest.mark.parametrize("header,status,clock", [
+    (True, "OK", True), (False, "OK", True), (False, "OK", False),
+    (True, "DELAYED", True), (False, "DELAYED", True), (False, "DELAYED", False),
+])
 @pytest.mark.parametrize("start", [6 * MINUTE, 10 * HOUR, 22 * HOUR])
 def test_after_every_start_the_file_is_what_massive_says_then(
-    guide, monkeypatch, tmp_path, start, header, status,
+    guide, monkeypatch, tmp_path, start, header, status, clock,
 ):
     market, path = Market(), tmp_path / "xmpl.csv"
+    # No time passes between the price and clock answers in this market.
+    monkeypatch.setattr(time, "monotonic_ns", lambda: 0)
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
     for n in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 15, 24, 25, 36, 37, 38, 39, 40, 41, 42]:
-        source, seen = market.at(monkeypatch, FIRST + n * DAY + start, header=header, status=status)
+        now = FIRST + n * DAY + start
+        market.clock_requests.clear()
+        market.price_ends.clear()
+        source, seen = market.at(monkeypatch, now, header=header, status=status, clock=clock)
         parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
         until = parts[-1]["covered_through_ms"]
         # No hole, no bar that is still open, and none that Massive has put right since.
-        assert _file(path) == market.says(seen, FIRST, until)
-        assert all(volume > 1 for _, _, volume in _file(path))
+        _check_file(path, market.says(seen, FIRST, until))
+        assert until <= seen - QUARTER
+        if status == "OK" and (header or clock):
+            assert until == now // QUARTER * QUARTER - QUARTER
+        if header:
+            assert not market.clock_requests
+        else:
+            (method, price_end), = market.clock_requests
+            # A date near a month boundary can look more than a day old
+            # on a machine 26 hours fast. Ask on the first eligible answer.
+            first_recent = next(end for end in market.price_ends if end > now - 2 * DAY)
+            assert method == "GET" and price_end == first_recent <= now
         assert [part["to_ms"] for part in parts[:-1]] == [part["from_ms"] for part in parts[1:]]
         assert FIRST + n * DAY + start - until <= 4 * DAY
     assert [entry.name for entry in tmp_path.iterdir()] == ["xmpl.csv"]

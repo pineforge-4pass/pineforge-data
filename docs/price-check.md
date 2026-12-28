@@ -161,7 +161,7 @@ Milliseconds under the header `timestamp,open,high,low,close,volume` are taken a
 beginning of each day, unless the weekdays in the file say something else. The command
 tells you so. `check_file` and `--json` read them in the same way, and their report doesn't
 mention it. If such a file comes from elsewhere and its times mark the end of the day, say so
-yourself: `--day-stamp end`, or `told={"dayStamp": "end"}` in Python.
+yourself: `--day-stamp end`, or `told={"day_stamp": "end"}` in Python.
 
 The bars may stand oldest first or newest first, in a file of any length. Rows
 without a volume may end at the close, if the whole file has none or if Excel left

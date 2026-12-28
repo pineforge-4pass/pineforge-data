@@ -166,6 +166,26 @@ def test_a_program_still_gets_the_question(run: Run) -> None:
     assert [finding["values"] for finding in asked] == [{"ask": "day_stamp"}] and not err
 
 
+def test_a_program_answers_by_the_name_it_is_asked_by() -> None:
+    text = _text(COIN)
+    end = check_file(text, told={"dayStamp": "end"})
+    assert check_file(text, told={"day_stamp": "end"}) == end != check_file(text)
+
+
+@pytest.mark.parametrize("told,words", [
+    ({"daystamp": "end"}, "told has no 'daystamp'. It can have clock, closing, columns, "
+                          "day_first, day_stamp, decimal and market"),
+    ({"day_stamp": "ending"}, "day_stamp is 'beginning', 'end' or 'unknown', not 'ending'"),
+    ({"decimal": "comma"}, "decimal is ',' or '.', not 'comma'"),
+])
+def test_a_slip_in_an_answer_isn_t_taken_for_no_answer(
+    told: dict[str, object], words: str
+) -> None:
+    with pytest.raises(ValueError) as caught:
+        check_file(_text(COIN), told=told)
+    assert str(caught.value) == words
+
+
 def test_a_question_that_nothing_can_be_read_without_still_stops(run: Run) -> None:
     Path("coin.csv").write_text(_text(COIN[:12], "date,open,high,low,close,volume",
                                       lambda at: f"{at.day - 5:02}/02/2025"))

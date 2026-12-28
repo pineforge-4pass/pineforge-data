@@ -9,6 +9,8 @@ from .check import PriceCheck
 from .reader import File, _read_into
 from .report import Facts, Report
 
+_TOLD = ("clock", "closing", "columns", "day_first", "day_stamp", "decimal", "market")
+
 
 def check_file(
     file: File,
@@ -22,7 +24,28 @@ def check_file(
 ) -> Report:
     """Return a price report, stopping at any question that requires an answer."""
     check = implementation("check_file", _check_file)
-    return check(file, facts=facts, told=told, bar=bar, gaps=gaps, prices=prices, asked=asked)
+    return check(file, facts=facts, told=_answers(told), bar=bar, gaps=gaps, prices=prices,
+                 asked=asked)
+
+
+def _answers(told: Mapping[str, object] | None) -> dict[str, object] | None:
+    """The answers by the reader's names. A slip in one must not pass for no answer."""
+    if told is None:
+        return None
+    answers: dict[str, object] = {}
+    for name, answer in told.items():
+        # The report asks by the names in _TOLD; the two older spellings stay.
+        name = {"dayStamp": "day_stamp", "dayFirst": "day_first"}.get(name, name)
+        if name not in _TOLD:
+            known = f"{', '.join(_TOLD[:-1])} and {_TOLD[-1]}"
+            raise ValueError(f"told has no {name!r}. It can have {known}")
+        answers["dayStamp" if name == "day_stamp" else name] = answer
+    stamp, sign = answers.get("dayStamp"), answers.get("decimal")
+    if stamp not in (None, "beginning", "end", "unknown"):
+        raise ValueError(f"day_stamp is 'beginning', 'end' or 'unknown', not {stamp!r}")
+    if sign not in (None, ",", "."):
+        raise ValueError(f"decimal is ',' or '.', not {sign!r}")
+    return answers
 
 
 def _check_file(

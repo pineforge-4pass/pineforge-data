@@ -59,6 +59,11 @@ cmake --build build-feed -j4
 ctest --test-dir build-feed --output-on-failure
 ```
 
+For a computer without these packages, build on Ubuntu 22.04 with
+`bash native/feed/archive.sh NEW_FOLDER` (it needs `zlib1g-dev`, too): the folder
+gets an archive with a program that has curl, OpenSSL and zlib inside and runs on
+every Linux with glibc 2.35 or newer, on the kind of processor that built it.
+
 With a qualified curl of your own, leave out the second command and point
 `-DCURL_DIR` at its `lib/cmake/CURL`. `tests/build_ci_curl.sh PREFIX` builds
 curl with WebSockets and OpenSSL; it needs `curl`, `xz`, Ninja, and `shasum`,

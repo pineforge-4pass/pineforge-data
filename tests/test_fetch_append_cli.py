@@ -262,6 +262,18 @@ def test_market_steps(core, capsys):
     assert "steps.json has Binance's new size step, 0.005 in place of 0.01." in text
 
 
+def test_a_finer_step_written_by_hand_stays(core, capsys):
+    path = Path("steps.json")
+    path.write_text(json.dumps({**STEPS, "mintick": 0.001}))
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    for price, size in (("0.1", "0.01"), ("1", "0.1")):  # today's steps, and coarser ones later
+        core.fetch.return_value.update(price_step=price, size_step=size)
+        assert fetch.main([*ARGS, *MARKET]) == 0
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    said = capsys.readouterr()
+    assert " step" not in said.out and not said.err
+
+
 @pytest.mark.parametrize("typed", ["mistusd", "MIST-USD", "Mist-Usd"])
 def test_the_same_line_works_every_day_however_the_market_is_typed(core, capsys, typed):
     """The exchange's own name and small letters are good for the first day, so for the next."""
@@ -294,7 +306,7 @@ def test_the_market_file_of_another_market_stays_as_it_is(core, capsys):
     assert (path.read_bytes(), path.stat().st_mtime_ns) == before
     assert capsys.readouterr().err == (
         f"{WHEN}error: daily.csv is ready, but steps.json has changed or belongs to another "
-        "market.\n"
+        "market. Name another one.\n"
     )
 
 

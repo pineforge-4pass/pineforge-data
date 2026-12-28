@@ -159,7 +159,8 @@ pineforge-check btc.csv
 ```
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
-with the size step, both currencies and the point value.
+with the size step, both currencies and the point value. With `--append` only a finer step takes
+the place of the one that stands there.
 
 If you already have a `btc.csv`, use a new name for this example and put that name
 in `btc-bars.json` below.

@@ -715,7 +715,15 @@ def _download(core: Any, args: argparse.Namespace) -> int:
                 _existing_market(args.market_file, market) != old or old.keys() != steps.keys()
                 or any(old[k] != steps[k] for k in old if k not in ("mintick", "mincontract"))
             ):
-                raise Refused(f"{args.market_file} has changed or belongs to another market.")
+                raise Refused(
+                    f"{args.market_file} has changed or belongs to another market. "
+                    "Name another one."
+                )
+            # Old bars need the finest step that there was, and somebody can have
+            # written it into the file by hand: a coarser one never takes its place.
+            for key in ("mintick", "mincontract"):
+                if old is not None and key in old and old[key] < steps[key]:
+                    steps[key] = old[key]
             if old != steps:
                 _write_market(args.market_file, steps, args.overwrite or old is not None)
                 if old is not None:

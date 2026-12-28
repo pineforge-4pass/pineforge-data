@@ -242,6 +242,17 @@ def test_preserve_the_provider_reason(status: int, message: str, code: str) -> N
     assert str(bad.value) == expected[code]
 
 
+@pytest.mark.parametrize("status,body,kind", [
+    (500, b'{"message":"Server error in this region"}', "retry"),
+    (503, b"Country lookup unavailable", "retry"),
+    (502, b"Bad gateway", "retry"),
+    (403, b'{"message":"Access blocked from your country"}', "region"),
+])
+def test_http_status_before_location_words(status, body, kind):
+    venue = house("coinbase")
+    assert venue.classify(venue.markets()[0], status, {}, body)["kind"] == kind
+
+
 def test_long_wait_is_not_shortened() -> None:
     with pytest.raises(FetchError) as limited:
         coinbase.check(429, {"retry-after": "3600"}, b"")

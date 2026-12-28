@@ -46,19 +46,51 @@ pub fn select<'a>(items: &'a [Value], query: &str) -> Result<&'a Value, String> 
 }
 
 fn unknown_market(items: &[Value], query: &str) -> String {
+    #[derive(Eq, Ord, PartialEq, PartialOrd)]
+    enum Rank {
+        Base(usize),
+        Contains,
+        OtherKind,
+        Typo(usize),
+    }
+    const QUOTES: [&str; 3] = ["USDT", "USDC", "USD"];
+
+    let typed = query.to_ascii_uppercase();
+    let stem = typed.strip_suffix(".P").unwrap_or(&typed);
     let mut nearby = Vec::new();
-    for tv in items.iter().filter(|item| item.get("fault").is_none())
-        .filter_map(|item| item["tv"].as_str()) {
-        if let Some(distance) = edit_distance(query, tv, 2) {
-            nearby.push((distance, tv.to_ascii_uppercase(), tv));
-            nearby.sort_unstable();
-            nearby.dedup_by(|a, b| a.1 == b.1);
-            nearby.truncate(5);
-        }
+    for item in items.iter().filter(|item| item.get("fault").is_none()) {
+        let Some(tv) = item["tv"].as_str() else { continue };
+        let upper = tv.to_ascii_uppercase();
+        let name = upper.strip_suffix(".P").unwrap_or(&upper);
+        // A chart prefix alone could also be the start of a longer coin.
+        let base = item["base"].as_str().unwrap_or_default();
+        let rank = if !stem.is_empty() && base.eq_ignore_ascii_case(stem) {
+            let quote = item["quote"].as_str().unwrap_or_default();
+            let priority = QUOTES.iter().position(|q| quote.eq_ignore_ascii_case(q));
+            Rank::Base(priority.unwrap_or(QUOTES.len()))
+        } else if !stem.is_empty() && name.contains(stem) {
+            // An exact chart would already have been selected, so an
+            // equal stem here is the other kind of the same market.
+            if name == stem { Rank::OtherKind } else { Rank::Contains }
+        } else if let Some(distance) = edit_distance(query, tv, 2) {
+            Rank::Typo(distance)
+        } else {
+            continue;
+        };
+        nearby.push((rank, upper, tv, item["kind"].as_str()));
+        nearby.sort_unstable();
+        nearby.dedup_by(|a, b| a.1 == b.1);
+        nearby.truncate(5);
     }
     let mut message = format!("unknown market '{query}'");
     if !nearby.is_empty() {
-        let names: Vec<_> = nearby.iter().map(|entry| entry.2).collect();
+        let names: Vec<_> = nearby
+            .into_iter()
+            .map(|(rank, _, tv, kind)| match (rank, kind) {
+                (Rank::OtherKind, Some(kind)) => format!("{tv} ({kind})"),
+                _ => tv.to_owned(),
+            })
+            .collect();
         message.push_str(". Similar names: ");
         message.push_str(&names.join(", "));
     }
@@ -195,16 +227,73 @@ mod tests {
         assert_eq!(select(&[], "Q").unwrap_err(), "unknown market 'Q'");
     }
 
+    fn charts(names: &[&str]) -> Vec<Value> {
+        names.iter().map(|name| {
+            let kind = if name.ends_with(".P") { "perpetual" } else { "spot" };
+            json!({"id":name, "tv":name, "kind":kind})
+        }).collect()
+    }
+
+    #[test]
+    fn base_markets_come_before_quote_matches_and_longer_coins() {
+        for (base, suffix, query) in [("RIME", "", "rime"), ("SNOW", ".P", "sNow.p")] {
+            let pair = |coin: &str, quote: &str| {
+                json!({
+                    "id":format!("{coin}-{quote}"), "tv":format!("{coin}{quote}{suffix}"),
+                    "base":coin, "quote":quote
+                })
+            };
+            let mut listings: Vec<_> = ["A", "B", "C", "D", "E", "F"]
+                .iter()
+                .map(|coin| pair(coin, base))
+                .collect();
+            listings.push(pair(&format!("{base}A"), "USDT"));
+            let mut broken = pair(base, "AAA");
+            broken["fault"] = json!("Unknown size step.");
+            listings.push(broken);
+            for quote in ["EUR", "USD", "USDC", "USDT"] {
+                listings.push(pair(base, quote));
+            }
+            both_orders(listings, |items| {
+                let names = format!(
+                    "{base}USDT{suffix}, {base}USDC{suffix}, {base}USD{suffix}, \
+                     {base}EUR{suffix}, A{base}{suffix}"
+                );
+                assert_eq!(
+                    select(items, query).unwrap_err(),
+                    format!("unknown market '{query}'. Similar names: {names}")
+                );
+                assert_eq!(
+                    select(items, &format!("{base}USDT{suffix}")),
+                    Ok(&pair(base, "USDT"))
+                );
+                assert!(select(items, &format!("{base}US{suffix}")).is_err());
+            });
+        }
+    }
+
+    #[test]
+    fn suggestions_put_the_typed_name_then_its_other_kind_before_near_misses() {
+        let listings = charts(&[
+            "RIMEUSDT", "RIMXUSDT.P", "RIMYUSDT.P", "RIMZUSDT.P", "RIMAUSDT.P",
+            "10000RIMEUSDT.P", "10000RIMEUSDT.P", "RIMBUSDT.P",
+        ]);
+        both_orders(listings, |items| {
+            assert_eq!(
+                select(items, "rimeusdt.p").unwrap_err(),
+                "unknown market 'rimeusdt.p'. Similar names: 10000RIMEUSDT.P, \
+                 RIMEUSDT (spot), RIMAUSDT.P, RIMBUSDT.P, RIMXUSDT.P"
+            );
+        });
+    }
+
     #[test]
     fn suggestions_are_distinct_and_sorted_by_distance_then_name() {
-        let listings = ["FOGGY", "FOX", "FOE", "FOG.P", "FON", "FOD", "FOE", "FOL"]
-            .iter()
-            .map(|name| json!({"id":name, "tv":name}))
-            .collect();
+        let listings = charts(&["FOGGY", "FOX", "FOE", "FOG.P", "FON", "FOD", "FOE", "FOL"]);
         both_orders(listings, |items| {
             assert_eq!(
                 select(items, "fog").unwrap_err(),
-                "unknown market 'fog'. Similar names: FOD, FOE, FOL, FON, FOX"
+                "unknown market 'fog'. Similar names: FOGGY, FOG.P (perpetual), FOD, FOE, FOL"
             );
         });
     }

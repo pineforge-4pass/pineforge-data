@@ -50,6 +50,13 @@ class House:
     def size_label(self, size: str) -> str:
         return str(getattr(self.source, "SIZE_LABELS", {}).get(size, size))
 
+    def first_trade_ms(self, body: bytes) -> int | None:
+        stamp: int | None = self.source.first_trade_ms(body)
+        return stamp
+
+    def spot_only(self, size: str) -> bool:
+        return size in getattr(self.source, "SPOT_ONLY", ())
+
     def explain(self, code: str, words: str, market: str) -> str:
         if hasattr(self.source, "explain"):
             return str(self.source.explain(code, words, market))
@@ -96,20 +103,21 @@ class House:
         }
 
     def oldest(
-        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]]
+        self, market: Record, size: str, replies: list[tuple[Record, dict[str, str], bytes]],
+        start: int = 0, end: int | None = None, exchange_ms: int | None = None,
     ) -> int | Record | None:
         listing = _market(market)
+        if hasattr(self.source, "oldest"):
+            result: int | Record | None = self.source.oldest(
+                listing, size, replies, start, end, exchange_ms,
+            )
+            return result
         if listing.first_ms is not None:
-            # A listing between openings cannot identify the first candle.
             step = self.source.SIZES[size]
             anchor = getattr(self.source, "ANCHOR_MS", {}).get(size, 0)
-            if (listing.first_ms - anchor) % step:
-                return None
-            return listing.first_ms
-        if not hasattr(self.source, "oldest"):
-            return None
-        result: int | Record | None = self.source.oldest(listing, size, replies)
-        return result
+            if not (listing.first_ms - anchor) % step:
+                return listing.first_ms
+        return None
 
     def _question(self, listing: Market, page: Page) -> Record:
         return {
@@ -158,7 +166,13 @@ class House:
             elif hasattr(self.source, "check_question"):
                 self.source.check_question(question, status, headers, body)
             else:
-                self.source.check(status, headers, body)
+                try:
+                    self.source.check(status, headers, body)
+                except FetchError as error:
+                    if (question.get("tag") == "first-before" and status == 200
+                            and error.code in ("form", "market")):
+                        return {"kind": "missing", "message": str(error)}
+                    raise
                 if hasattr(self.source, "check_identity"):
                     self.source.check_identity(question, body)
         except FetchError as error:

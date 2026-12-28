@@ -1,7 +1,8 @@
 use super::net::{Queue, Reply};
 use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
-use crate::{archive, market, ordered, store::Store, Row};
+use crate::store::{Store, CHANGED_PART, NO_JOURNAL};
+use crate::{archive, market, ordered, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
@@ -28,30 +29,57 @@ fn file_error(py: Python<'_>, why: String) -> PyErr {
 }
 
 fn first_opening<'py>(
-    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, queue: &mut Queue,
-) -> PyResult<Option<i64>> {
+    house: &Bound<'py, PyAny>, item: &Bound<'py, PyAny>, size: &str, start: i64, end: i64,
+    exchange_ms: Option<i64>, queue: &mut Queue,
+) -> PyResult<(Option<i64>, Option<i64>)> {
     let py = house.py();
     let replies = PyList::empty(py);
     let mut seen = HashSet::new();
     let mut bytes = 0;
+    let mut first_trade: Option<i64> = None;
     loop {
-        let answer = house.call_method1("oldest", (item, size, &replies))?;
+        let answer = house.call_method1("oldest", (item, size, &replies, start, end, exchange_ms))
+            .map_err(|error| {
+                let value = error.value(py);
+                if value.getattr("code").and_then(|code| code.eq("option")).unwrap_or(false) {
+                    failure(py, "option", &value.to_string(), None)
+                } else {
+                    error
+                }
+            })?;
         if answer.is_none() {
-            return Ok(None);
+            return Ok((None, None));
         }
         if !answer.is_instance_of::<PyDict>() {
-            return integer(&answer, "first opening").map(Some);
+            return Ok((Some(integer(&answer, "first opening")?), first_trade));
         }
         let url: String = answer.get_item("url")?.extract()?;
-        if seen.len() >= 32 || !seen.insert(url) {
+        // One trade probe plus at most one question for each 300 UTC days.
+        let limit = first_trade.map_or(48, |ms| {
+            let days = (ms / 86_400_000 - start / 86_400_000).max(0) as usize;
+            1 + days.div_ceil(300)
+        });
+        if seen.len() >= limit || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));
         }
-        let reply = queue.ask(house, &answer)?;
+        let tag = answer.get_item("tag").and_then(|tag| tag.extract::<String>()).ok();
+        let reply = match queue.ask(house, &answer) {
+            Ok(reply) => reply,
+            Err(error) if matches!(tag.as_deref(), Some("first-trade" | "first-before"))
+                && error.value(py).getattr("code")
+                .and_then(|code| code.extract::<String>()).is_ok_and(|code| code == "missing")
+                => return Ok((None, None)),
+            Err(error) => return Err(error),
+        };
         bytes += reply.body.len();
         if bytes > 64 * 1024 * 1024 {
             return Err(failure(py, "format", "Listing history exceeds 64 MiB", None));
         }
-        replies.append((answer, reply.headers, PyBytes::new(py, &reply.body)))?;
+        let body = PyBytes::new(py, &reply.body);
+        if tag.as_deref() == Some("first-trade") {
+            first_trade = house.call_method1("first_trade_ms", (&body,))?.extract()?;
+        }
+        replies.append((answer, reply.headers, body))?;
     }
 }
 
@@ -432,8 +460,15 @@ fn run<'py>(
         if s.contains("checkpoint") || s.contains("CSV prefix") || s.contains("partial CSV")
             || s.starts_with("missing ") || s.starts_with("io: missing ")
             || s.starts_with("unverified final") {
+            let reason = match s.as_str() {
+                CHANGED_PART => format!("The half file {output}.fetching was changed since."),
+                NO_JOURNAL => format!(
+                    "The note {output}.fetching.json for the half file {output}.fetching is missing."
+                ),
+                _ => "This download can't safely go on.".into(),
+            };
             return option(&format!(
-                "This download can't safely go on. Move {output}.fetching and {output}.fetching.json away, then start again."
+                "{reason} Move {output}.fetching and {output}.fetching.json away, then start again."
             ));
         }
         file_error(py, s)
@@ -505,14 +540,39 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let opening = first_opening(house, &item, size, &mut queue)?;
+    let (found, first_trade) =
+        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?;
+    let title = facts["title"].as_str().unwrap_or(name.0);
+    // A journal describes the prefix actually scanned, even across adapter upgrades.
+    let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {
+        None => found,
+        Some(Value::Null) => None,
+        Some(saved) => {
+            let prior = saved.as_i64().filter(|&ms| ms >= 0 && aligned(ms))
+                .ok_or_else(|| io("invalid checkpoint opening".into()))?;
+            if found.is_none() && start < prior {
+                return Err(option(&format!(
+                    "{title} can't confirm the first bar with which this download began. \
+                     Try again in a minute. What has come stays where it is."
+                )));
+            }
+            if found.is_some_and(|ms| ms < prior) {
+                return Err(option(&format!(
+                    "{title} now names another first bar for this market than when this download began. \
+                     Start again with another file name; what has come stays where it is"
+                )));
+            }
+            Some(prior)
+        }
+    };
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
-    let title = facts["title"].as_str().unwrap_or(name.0);
     if first >= end || start >= last {
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
             format!("The market ended on {}", crate::clock::opening_utc(last))
+        } else if let Some(ms) = first_trade {
+            format!("Its first trade was at {}", crate::clock::opening_utc(ms / 60_000 * 60_000))
         } else {
             format!("Its first one is of {}", crate::clock::opening_utc(first))
         };
@@ -522,13 +582,6 @@ fn run<'py>(
         return Err(option("No complete bars within the known listing range"));
     }
     let quiet = facts["quiet"] == true;
-    // Before this field existed only the clipped prefix can be checked below.
-    if pending.checkpoint().and_then(|prior| prior.get("opening_ms")).is_some_and(|v| *v != json!(opening)) {
-        return Err(option(&format!(
-            "{title} now names another first bar for this market than when this download began. \
-             Start again with another file name; what has come stays where it is"
-        )));
-    }
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
     let mut store = Store::start(pending).map_err(io)?;
@@ -557,7 +610,7 @@ fn run<'py>(
     let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
-    if cursor < first || cursor > last || last > end || end > now || !aligned(cursor)
+    if cursor < first || cursor > last || last > end || end >= crate::clock::CALENDAR_END || !aligned(cursor)
         || requested.is_some_and(|limit| end != limit)
         || last != listing["end_ms"].as_i64().unwrap_or(end).min(end)
         || !aligned(last) || !aligned(end) || !state["gaps"].is_array()
@@ -577,6 +630,9 @@ fn run<'py>(
     if cursor == last && state["plan_complete"] != true {
         return Err(io("unverified final page; restart with a new output path".into()));
     }
+    if end > now {
+        return Err(option(&clock.behind(title, end, cursor)));
+    }
     // Extend only a verified, unpublished open request, together with its next page.
     if requested.is_none() && store.checkpoint().is_some() && !store.published() && current_end > end {
         end = current_end;
@@ -585,6 +641,15 @@ fn run<'py>(
         state["stop_ms"] = json!(last);
     }
     if cursor < last {
+        // Only the checked prefix can tell us the last saved row: the cursor
+        // may be many quiet intervals later. Keep page callbacks page-only.
+        if store.checkpoint().is_some() && !store.published() {
+            let notice = progress.and_then(|callback| callback.getattr("resumed").ok())
+                .filter(|method| method.is_callable());
+            if let (Some(notice), Some(ms)) = (notice, state["last_ms"].as_i64()) {
+                notice.call1((state["bars"].as_u64(), ms))?;
+            }
+        }
         let questions = download.questions(cursor, last, false)?;
         let mut plan = questions.try_iter()?;
         while let Some(q) = plan.next().transpose()? {

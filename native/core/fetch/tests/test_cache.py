@@ -101,7 +101,7 @@ def test_direct_page_age(prices, accept):
 
 
 @pytest.mark.parametrize("field,value", [("X-Cache", "Hit"), ("CF-Cache-Status", "SOMETHING-NEW")])
-def test_recent_coinbase_changes_start(monkeypatch, tmp_path, field, value):
+def test_recent_coinbase_changes_start(monkeypatch, tmp_path, field, value, coinbase_opening):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
     import loopback
 
@@ -121,8 +121,9 @@ def test_recent_coinbase_changes_start(monkeypatch, tmp_path, field, value):
     first, second = [url.removeprefix("https://localhost")
                      for url in (initial, source.fresh(question, 1))]
     assert first != second
+    opening = coinbase_opening(start)
     replies = {"/products": (200, [product]), first: (200, [[start//1000, 1, 9, 2, 3, 4]]),
-               second: (200, [[start//1000, 1, 9, 2, 5, 6]])}
+               second: (200, [[start//1000, 1, 9, 2, 5, 6]]), **opening}
     original = loopback.Origin.end_headers
 
     def headers(handler):
@@ -135,7 +136,7 @@ def test_recent_coinbase_changes_start(monkeypatch, tmp_path, field, value):
     with loopback.server(replies) as calls:
         core.fetch(dict(market="COINBASE:MISTUSD", size="1m", start_ms=start, end_ms=stop,
                         output=str(path)), adapter)
-    assert calls == ["/products", first, second]
+    assert calls == ["/products", *opening, first, second]
     expected = f"timestamp,open,high,low,close,volume\n{start},2,9,1,5,6\n"
     assert path.read_bytes() == expected.encode()
 

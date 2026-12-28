@@ -13,6 +13,9 @@ pub type VolumeSummary = (i64, Vec<(i64, i64)>);
 
 const HEADER: &[u8] = b"timestamp,open,high,low,close,volume\n";
 const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
+const MISMATCH: &str = "io: CSV prefix does not match the checkpoint";
+pub(crate) const CHANGED_PART: &str = "io: partial CSV prefix does not match the checkpoint";
+pub(crate) const NO_JOURNAL: &str = "io: partial CSV has no checkpoint";
 
 pub struct Store {
     output: PathBuf,
@@ -224,8 +227,15 @@ fn lock(file: &File) -> Result<(), String> {
 
 fn open_journal(path: &Path) -> Result<File, String> {
     let file = File::open(path).map_err(io_error)?;
+    lock_named(&file, path)?;
+    Ok(file)
+}
+
+fn lock_named(file: &File, path: &Path) -> Result<(), String> {
     #[cfg(not(windows))]
-    lock(&file)?;
+    lock(file)?;
+    #[cfg(not(unix))]
+    let _ = (file, path);
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -235,7 +245,55 @@ fn open_journal(path: &Path) -> Result<File, String> {
             return Err("lock: another download is updating this file".into());
         }
     }
-    Ok(file)
+    Ok(())
+}
+
+fn disposable_stage(file: &mut File, identity: &str) -> bool {
+    let mut bytes = Vec::new();
+    if file.take(MAX_JOURNAL + 1).read_to_end(&mut bytes).is_err()
+        || bytes.len() as u64 > MAX_JOURNAL
+    {
+        return false;
+    }
+    // A kill can leave any prefix, including zero bytes. Never resume from it.
+    const BEGIN: &[u8] = br#"{"fetch_v1":{"#;
+    if BEGIN.starts_with(&bytes) {
+        return true;
+    }
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(envelope) => envelope["fetch_v1"]["identity"].as_str()
+            .is_some_and(|owner| check_download(owner, identity).is_ok()),
+        Err(e) => e.is_eof() && bytes.starts_with(BEGIN),
+    }
+}
+
+fn staging_file(path: &Path, identity: &str) -> Result<NamedTempFile, String> {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().ok_or("io: missing journal name")?);
+    name.push(".new");
+    let stage = path.with_file_name(&name);
+    let parent = path.parent().unwrap();
+    let preferred = || -> Option<NamedTempFile> {
+        if regular(&stage).ok()? {
+            let mut held = open_journal(&stage).ok()?;
+            if !disposable_stage(&mut held, identity) {
+                return None;
+            }
+            file_step(|| fs::remove_file(&stage)).ok()?;
+        }
+        let mut temp = tempfile::Builder::new().prefix(&name).rand_bytes(0)
+            .tempfile_in(parent).ok()?;
+        // Two first starts can race before the journal exists. A losing
+        // creator must not clean up a name now held by its successor.
+        temp.disable_cleanup(true);
+        lock_named(temp.as_file(), &stage).ok()?;
+        temp.disable_cleanup(false);
+        Some(temp)
+    };
+    match preferred() {
+        Some(temp) => Ok(temp),
+        None => NamedTempFile::new_in(parent).map_err(io_error),
+    }
 }
 
 fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File>, String> {
@@ -250,7 +308,7 @@ fn save_journal(path: &Path, record: &Value, create: bool) -> Result<Option<File
     if bytes.len() as u64 > MAX_JOURNAL {
         return Err("io: checkpoint exceeds 64 MiB".into());
     }
-    let mut temp = NamedTempFile::new_in(path.parent().unwrap()).map_err(io_error)?;
+    let mut temp = staging_file(path, record["identity"].as_str().ok_or("io: missing command")?)?;
     temp.write_all(&bytes).map_err(io_error)?;
     temp.as_file().sync_all().map_err(io_error)?;
     let claim_error = |e: io::Error| {
@@ -346,7 +404,7 @@ fn read_journal(file: &mut File) -> Result<Value, String> {
     Ok(record)
 }
 
-fn verify(csv: &mut File, len: u64, expected: &str) -> Result<Sha256, String> {
+fn verify(csv: &mut File, len: u64, expected: &str, mismatch: &str) -> Result<Sha256, String> {
     csv.rewind().map_err(io_error)?;
     let mut hash = Sha256::new();
     let mut buf = [0; 64 * 1024];
@@ -358,7 +416,7 @@ fn verify(csv: &mut File, len: u64, expected: &str) -> Result<Sha256, String> {
         left -= n as u64;
     }
     if format!("{:x}", hash.clone().finalize()) != expected {
-        return Err("io: CSV prefix does not match the checkpoint".into());
+        return Err(mismatch.into());
     }
     Ok(hash)
 }
@@ -428,7 +486,7 @@ impl Store {
                 return Err(exists());
             }
             if regular(&part)? {
-                return Err(format!("io: {} has no checkpoint", part.display()));
+                return Err(NO_JOURNAL.into());
             }
             // Claim the name before creating the CSV. A restart can safely
             // complete a missing or partially written header at this stage.
@@ -472,9 +530,9 @@ impl Store {
         } else {
             let digest = record["csv_sha256"].as_str().ok_or("io: missing CSV digest")?;
             if csv.metadata().map_err(io_error)?.len() < len {
-                return Err("io: incomplete CSV prefix".into());
+                return Err(if published { "io: incomplete CSV prefix" } else { CHANGED_PART }.into());
             }
-            let hash = verify(&mut csv, len, digest)?;
+            let hash = verify(&mut csv, len, digest, if published { MISMATCH } else { CHANGED_PART })?;
             if csv.metadata().map_err(io_error)?.len() != len {
                 if published {
                     return Err("io: published CSV length changed".into());
@@ -665,7 +723,7 @@ impl Store {
             if file.metadata().map_err(io_error)?.len() != self.len {
                 return Err("io: CSV length changed before publication".into());
             }
-            verify(&mut file, self.len, &digest)?;
+            verify(&mut file, self.len, &digest, MISMATCH)?;
             Ok(())
         };
         if self.published {
@@ -731,6 +789,83 @@ mod tests {
             ms,
             fields: ["7.00", "10", "6", "8.1", "3e-2"].map(String::from),
         }
+    }
+
+    #[test]
+    fn renewal_discards_only_a_checked_sibling_of_this_download() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let note = dir.path().join("bars.csv.fetching.json");
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        fs::copy(&note, &stage).unwrap();
+        drop(writer);
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(60000)], &json!(2)).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(writer.checkpoint(), Some(&json!(2)));
+        writer.finish().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 3);
+    }
+
+    #[test]
+    fn a_torn_stage_never_advances_the_committed_cursor() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let note = dir.path().join("bars.csv.fetching.json");
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        let saved = fs::read(&note).unwrap();
+        for (i, n) in [0, 1, 40, saved.len() - 1].into_iter().enumerate() {
+            drop(writer);
+            fs::write(&stage, &saved[..n]).unwrap();
+            writer = Store::open(&path, "X", false).unwrap();
+            assert_eq!(writer.checkpoint(), Some(&json!(i + 1)));
+            writer.append(&[row((i as i64 + 1) * 60000)], &json!(i + 2)).unwrap();
+            assert!(!stage.exists());
+        }
+        writer.finish().unwrap();
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 6);
+    }
+
+    #[test]
+    fn a_complete_foreign_stage_survives_claim_and_renewal() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let other = dir.path().join("other.csv");
+        let mut original = Store::open(&other, "other", false).unwrap();
+        original.append(&[row(0)], &json!(7)).unwrap();
+        drop(original);
+        let foreign = fs::read(dir.path().join("other.csv.fetching.json")).unwrap();
+        fs::write(&stage, &foreign).unwrap();
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        writer.append(&[row(60000)], &json!(1)).unwrap();
+        writer.finish().unwrap();
+        assert_eq!(fs::read(stage).unwrap(), foreign);
+        assert_eq!(fs::read_to_string(path).unwrap().lines().nth(1), Some("60000,7.00,10,6,8.1,3e-2"));
+    }
+
+    #[test]
+    fn renewal_never_consumes_a_foreign_file() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("bars.csv");
+        let stage = dir.path().join(".bars.csv.fetching.json.new");
+        let note = dir.path().join("bars.csv.fetching.json");
+        let mut writer = Store::open(&path, "X", false).unwrap();
+        fs::write(&stage, b"mine").unwrap();
+        writer.append(&[row(0)], &json!(1)).unwrap();
+        drop(writer);
+        let writer = Store::open(&path, "X", false).unwrap();
+        assert_eq!(writer.checkpoint(), Some(&json!(1)));
+        writer.finish().unwrap();
+        assert_eq!(fs::read(stage).unwrap(), b"mine");
+        assert!(!note.exists());
+        assert_eq!(fs::read_to_string(path).unwrap().lines().count(), 2);
     }
 
     #[test]

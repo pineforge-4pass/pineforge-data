@@ -16,13 +16,11 @@ SPOT = Market("FEN-USDT", "FENUSDT", "FEN", "USDT", "spot")
 SWAP = Market("FEN-USDT-SWAP", "FENUSDT.P", "FEN", "USDT", "perpetual")
 
 
-def test_seconds_limit_is_not_a_general_history_limit() -> None:
+def test_no_fixed_history_warning_when_the_search_uses_actual_seconds() -> None:
     venue = house("OKX")
     assert venue.describe()["notes"] == []
     assert venue.notes("1m") == []
-    assert venue.notes("1s") == [
-        "OKX advertises three months of one-second candles. Older bars may also be available."
-    ]
+    assert venue.notes("1s") == []
     assert venue.notes("1d") == []
     assert house("BINANCE").notes("1s") == []
     assert venue.notes("1m") == []

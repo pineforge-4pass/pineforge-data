@@ -67,6 +67,7 @@ def test_a_file_of_somebody_elses_stays_and_nothing_runs(
     )
     assert folder.write("mine.txt", "--overwrite") == 0
     assert json.loads(mine.read_bytes()) == REPORT
+    assert not capsys.readouterr().out
 
 
 @pytest.mark.parametrize("output", [[], ["--output", "report.json"]])
@@ -130,12 +131,15 @@ def test_a_file_that_the_command_reads_is_never_its_output(
 
 
 @pytest.mark.parametrize("pretty", [[], ["--pretty"]])
-def test_an_older_report_is_replaced_without_a_word(
+def test_an_older_report_is_replaced_and_says_so_even_without_statistics(
     folder: Folder, capsys: pytest.CaptureFixture[str], pretty: list[str],
 ) -> None:
     for more in (pretty, [], ["--pretty"]):
         assert folder.write("report.json", *more) == 0
-    assert (folder.runs, capsys.readouterr().err) == (3, "")
+    assert folder.runs == 3
+    said = capsys.readouterr()
+    assert not said.err
+    assert said.out == "Your older report of this name was replaced.\n" * 2
     assert json.loads((folder.path / "report.json").read_bytes()) == REPORT
 
 

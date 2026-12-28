@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlencode
 
+from ._oldest import Question, Replies
 from ._types import FetchError, ListingFault, Market, Page, catalogue, retry_after
 from ._words import location, retry_message, unreadable, wait_message
 from ._words import page as login_page
@@ -28,7 +29,10 @@ SIZES = {
     "1d": 86_400_000,
 }
 _PRODUCTS = f"https://{HOSTS[0]}/products"
+_DAY = SIZES["1d"]
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_TRADE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+                         r"(?:\.[0-9]{1,9})?(?:Z|\+00:00)")
 _CURRENCY = re.compile(r"[A-Z0-9]+")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # Each alternate start is inside the preceding minute. Even if the server
@@ -137,6 +141,83 @@ def _url(symbol: str, step: int, start: int, stop: int) -> str:
     return f"{_PRODUCTS}/{symbol}/candles?{query}"
 
 
+def _first_trade(symbol: str) -> Question:
+    return {"url": f"{_PRODUCTS}/{symbol}/trades?limit=1&after=2", "tag": "first-trade"}
+
+
+def first_trade_ms(body: bytes, symbol: str | None = None) -> int | None:
+    """Return the timestamp of a single, dated trade number one."""
+    try:
+        rows = _json(body)
+    except FetchError:
+        return None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    trade = rows[0]
+    number, stamp = trade.get("trade_id"), trade.get("time")
+    if ("message" in trade or "error" in trade or type(number) is not int or number != 1
+            or (symbol is not None and trade.get("product_id", symbol) != symbol)
+            or not isinstance(stamp, str) or not _TRADE_TIME.fullmatch(stamp)):
+        return None
+    try:
+        elapsed = datetime.fromisoformat(stamp) - _EPOCH
+    except ValueError:
+        return None
+    return elapsed // timedelta(milliseconds=1) if elapsed.days >= 0 else None
+
+
+def _days(symbol: str, start: int, stop: int) -> Question:
+    return {"url": _url(symbol, _DAY, start, stop), "tag": "first-before",
+            "a": start, "b": stop}
+
+
+def oldest(
+    market: Market, size: str, replies: Replies, start: int = 0, end: int | None = None,
+    exchange_ms: int | None = None,
+) -> int | Question | None:
+    _validate_market(market)
+    if size not in SIZES:
+        raise FetchError("size", f"{TITLE} has no bars of {size}.")
+    # Most products have an hour at 00:00 of the month and of the Monday of
+    # trade one, before that trade: it is the month's or the week's bar.
+    # Nothing is left out where Coinbase has such candles.
+    if SIZES[size] >= SIZES["1h"]:
+        return None
+    question = _first_trade(market.symbol)
+    if not replies:
+        return question
+    if replies[0][0] != question:
+        raise FetchError("form", "First trade reply belongs to another request.")
+    trade = first_trade_ms(replies[0][2], market.symbol)
+    if trade is None or (exchange_ms is not None and trade > exchange_ms):
+        return None
+    # Coinbase can fill candles before trade one. Their starting point
+    # depends on the page and size, so a daily row cannot bound other sizes.
+    cursor = start // _DAY * _DAY
+    trade_day = trade // _DAY * _DAY
+    index = 1
+    while cursor < trade_day:
+        stop = min(cursor + 300 * _DAY, trade_day)
+        question = _days(market.symbol, cursor, stop)
+        if index == len(replies):
+            return question
+        actual, _, body = replies[index]
+        if actual != question:
+            raise FetchError("form", "Daily reply belongs to another request.")
+        index += 1
+        try:
+            if _json(body) != []:
+                return None
+        except FetchError:
+            return None
+        cursor = stop
+    if index != len(replies):
+        raise FetchError("form", "Unexpected reply after the first trade.")
+    # A minute can precede the trade on its own UTC day. None was ever seen on
+    # an earlier one, not even in the hours that Coinbase has there.
+    return trade_day
+
+
 def pages(market: Market, size: str, start_ms: int, stop_ms: int) -> Iterator[Page]:
     _validate_market(market)
     step = SIZES.get(size)
@@ -204,6 +285,26 @@ def layout(question: dict[str, object]) -> dict[str, object]:
 def check_question(
     question: dict[str, object], status: int, headers: dict[str, str], body: bytes,
 ) -> None:
+    if question.get("tag") in ("first-trade", "first-before"):
+        url = question.get("url")
+        symbol = url.split("/")[-2] if isinstance(url, str) and "/" in url else ""
+        if not re.fullmatch(r"[A-Z0-9]+-[A-Z0-9]+", symbol):
+            raise FetchError("form", "Expected a Coinbase market.")
+        if question.get("tag") == "first-before":
+            start, stop = question.get("a"), question.get("b")
+            if (type(start) is not int or type(stop) is not int or not 0 <= start < stop
+                    or start % _DAY or stop % _DAY or stop - start > 300 * _DAY
+                    or question != _days(symbol, start, stop)):
+                raise FetchError("form", "Expected a Coinbase daily opening request.")
+        elif question != _first_trade(symbol):
+            raise FetchError("form", "Expected a Coinbase first trade request.")
+        try:
+            check(status, headers, body)
+        except FetchError as error:
+            if error.code in ("market", "form") and status in (200, 404):
+                raise FetchError("missing", "Coinbase did not confirm an opening.") from None
+            raise
+        return
     products = question.get("tag") == "markets" and question.get("url") == _PRODUCTS
     check(status, headers, body, products=products)
     if not products:
@@ -222,7 +323,7 @@ def check(
             raise
         reply = None
     if isinstance(reply, list):
-        # Both endpoints return arrays. Check the envelope, leaving candle values to Rust.
+        # Check the envelope, leaving candle values to Rust.
         for item in reply:
             if isinstance(item, dict) and ("message" in item or "error" in item):
                 reply = item
@@ -243,10 +344,10 @@ def check(
     if status == 429 or "too many requests" in detail or "rate limit" in detail:
         wait = retry_after(headers, TITLE)
         raise FetchError("wait", wait_message(TITLE, words), wait=wait)
-    if status == 451 or re.search(r"\b(region|country|geographic|jurisdiction)\b", detail):
-        raise FetchError("country", location(TITLE, words))
     if status == 408 or 500 <= status < 600:
         raise FetchError("retry", retry_message(TITLE, status, words))
+    if status == 451 or re.search(r"\b(region|country|geographic|jurisdiction)\b", detail):
+        raise FetchError("country", location(TITLE, words))
     if detail == "notfound" or re.search(r"(unknown|invalid) product|product not found", detail):
         raise FetchError("market", f"{TITLE}: {words}")
     raise FetchError("form", unreadable(TITLE, words or f"HTTP {status}"))

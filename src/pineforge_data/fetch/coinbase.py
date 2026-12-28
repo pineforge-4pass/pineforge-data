@@ -30,7 +30,6 @@ SIZES = {
 }
 _PRODUCTS = f"https://{HOSTS[0]}/products"
 _DAY = SIZES["1d"]
-_HOUR = SIZES["1h"]
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _TRADE_TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
                          r"(?:\.[0-9]{1,9})?(?:Z|\+00:00)")
@@ -167,23 +166,9 @@ def first_trade_ms(body: bytes, symbol: str | None = None) -> int | None:
     return elapsed // timedelta(milliseconds=1) if elapsed.days >= 0 else None
 
 
-def _before(symbol: str, step: int, start: int, stop: int) -> Question:
-    return {"url": _url(symbol, step, start, stop), "tag": "first-before",
+def _days(symbol: str, start: int, stop: int) -> Question:
+    return {"url": _url(symbol, _DAY, start, stop), "tag": "first-before",
             "a": start, "b": stop}
-
-
-def _first_opening(rows: object, step: int, start: int, stop: int) -> int | None:
-    """Return the first opening on a page of candles, or the page's end if it is empty."""
-    if not isinstance(rows, list):
-        return None
-    for row in rows:  # newest first
-        if not isinstance(row, list) or len(row) != 6 or type(row[0]) is not int:
-            return None
-        opening = row[0] * 1000
-        if opening % step or not start <= opening < stop:
-            return None
-        stop = opening
-    return stop
 
 
 def oldest(
@@ -193,9 +178,10 @@ def oldest(
     _validate_market(market)
     if size not in SIZES:
         raise FetchError("size", f"{TITLE} has no bars of {size}.")
-    # Coinbase can return hours before trade one even on days with no daily
-    # candle. Read these sizes directly from the requested start.
-    if SIZES[size] >= _HOUR:
+    # Most products have an hour at 00:00 of the month and of the Monday of
+    # trade one, before that trade: it is the month's or the week's bar.
+    # Nothing is left out where Coinbase has such candles.
+    if SIZES[size] >= SIZES["1h"]:
         return None
     question = _first_trade(market.symbol)
     if not replies:
@@ -205,32 +191,30 @@ def oldest(
     trade = first_trade_ms(replies[0][2], market.symbol)
     if trade is None or (exchange_ms is not None and trade > exchange_ms):
         return None
-    # Check the cheaper daily history first, then the hours. Include the
-    # opening of a partial first day or hour. Only empty lists prove absence.
+    # Coinbase can fill candles before trade one. Their starting point
+    # depends on the page and size, so a daily row cannot bound other sizes.
+    cursor = start // _DAY * _DAY
     trade_day = trade // _DAY * _DAY
     index = 1
-    for step in (_DAY, _HOUR):
-        for cursor in range(start // step * step, trade_day, 300 * step):
-            stop = min(cursor + 300 * step, trade_day)
-            question = _before(market.symbol, step, cursor, stop)
-            if index == len(replies):
-                return question
-            actual, _, body = replies[index]
-            if actual != question:
-                raise FetchError("form", "Candle reply belongs to another request.")
-            index += 1
-            try:
-                first = _first_opening(_json(body), step, cursor, stop)
-            except FetchError:
+    while cursor < trade_day:
+        stop = min(cursor + 300 * _DAY, trade_day)
+        question = _days(market.symbol, cursor, stop)
+        if index == len(replies):
+            return question
+        actual, _, body = replies[index]
+        if actual != question:
+            raise FetchError("form", "Daily reply belongs to another request.")
+        index += 1
+        try:
+            if _json(body) != []:
                 return None
-            if first != stop:
-                # Most products have an hour at the very beginning of the month
-                # and of the week of trade one, and nothing else before that day.
-                # Where neither a day nor an hour has a candle, no minute has one.
-                return first if step == _HOUR else None
+        except FetchError:
+            return None
+        cursor = stop
     if index != len(replies):
         raise FetchError("form", "Unexpected reply after the first trade.")
-    # Smaller candles can also precede the trade on its own UTC day.
+    # A minute can precede the trade on its own UTC day. None was ever seen on
+    # an earlier one, not even in the hours that Coinbase has there.
     return trade_day
 
 
@@ -309,10 +293,9 @@ def check_question(
         if question.get("tag") == "first-before":
             start, stop = question.get("a"), question.get("b")
             if (type(start) is not int or type(stop) is not int or not 0 <= start < stop
-                    or not any(start % step == stop % step == 0 and stop - start <= 300 * step
-                               and question == _before(symbol, step, start, stop)
-                               for step in (_DAY, _HOUR))):
-                raise FetchError("form", "Expected a Coinbase daily or hourly opening request.")
+                    or start % _DAY or stop % _DAY or stop - start > 300 * _DAY
+                    or question != _days(symbol, start, stop)):
+                raise FetchError("form", "Expected a Coinbase daily opening request.")
         elif question != _first_trade(symbol):
             raise FetchError("form", "Expected a Coinbase first trade request.")
         try:

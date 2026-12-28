@@ -77,9 +77,8 @@ impl Source {
         }
         let received: BTreeSet<i64> = fresh.iter().map(|row| row.ms).collect();
         let here: BTreeSet<i64> = self.overlap.iter().map(|row| row.ms).collect();
-        let active: BTreeSet<i64> = self.overlap.iter().chain(&fresh)
-            .filter(|row| traded(row) && received.contains(&row.ms) && here.contains(&row.ms))
-            .map(|row| row.ms).collect();
+        let busy_here: BTreeSet<i64> = self.overlap.iter().filter(|row| traded(row)).map(|row| row.ms).collect();
+        let busy_there = fresh.iter().filter(|row| traded(row) && here.contains(&row.ms)).count();
         let mut rows = self.overlap.clone();
         // apply records each insertion and each numeric disagreement once,
         // including those where the file's higher volume wins.
@@ -87,33 +86,35 @@ impl Source {
         let differs: BTreeSet<i64> = changes.iter().map(|&(ms, _)| ms).collect();
         let same: BTreeSet<i64> = received.difference(&differs).copied().collect();
         let (last, added) = (self.overlap.len(), rows.len() - self.overlap.len());
-        // Where nothing was traded, a bar looks alike in every size and in
-        // every market that stands at this price. So the bars with a trade
-        // have to agree by themselves; half of them, because they can be few.
-        let vouching = active.intersection(&same).count();
+        // A bar without a trade proves nothing: it looks alike in every size
+        // and in every market that stands at this price, and what was traded
+        // in it can be filled in later. So the file's own bars with a trade
+        // judge, and half of them have to be the same. With fewer than two of
+        // them all bars judge, and the exchange may have no two with a trade,
+        // unless the file's only one is among them.
+        let (judges, kind) = if busy_here.len() > 1 { (&busy_here, " with a trade") } else { (&here, "") };
+        let (all, alike) = (judges.len(), judges.intersection(&same).count());
+        let strange = busy_here.len() < 2 && busy_here.is_disjoint(&same) && busy_there > 1;
         // One bar alone never refuses a file: a trade that came late would
         // shut the file of a quiet market for good.
-        let doubtful = |all: usize, same: usize| all > same + 1;
-        let words = |count: usize| {
-            if count == 0 { "none".into() } else { format!("only {}", grouped(count as u64)) }
-        };
+        let doubtful = |all: usize, same: usize| 2 * same < all && all > same + 1;
         let total = |count: usize| grouped(count as u64);
         // Between bars of five minutes the exchange has four minutes that the
         // file lacks. Only where the file's own distances leave its size open
         // does that count, or a pause filled in later would shut it for good.
         let open = self.longer.is_some() || self.bars < ENOUGH;
-        let doubt = if !doubtful(last + added, same.len()) {
-            None
-        } else if open && 2 * same.len() <= last + added && added > 0 {
+        let doubt = if open && added > 0 && doubtful(last + added, same.len()) {
             Some(match &self.longer {
                 Some(distance) => format!("it has bars of {distance}"),
                 None => format!("{title} has {} more bars between its last {}", total(added), total(last)),
             })
-        } else if 2 * same.len() <= last {
-            Some(format!("{} of its last {} bars are what {title} has", words(same.len()), total(last)))
-        } else if doubtful(active.len(), vouching) && 2 * vouching < active.len() {
-            Some(format!("{} of the last {} bars with a trade {} the same at {title}",
-                         words(vouching), total(active.len()), if vouching == 0 { "is" } else { "are" }))
+        } else if doubtful(all, alike) {
+            let count = if alike == 0 { "none".into() } else { format!("only {}", total(alike)) };
+            let are = if alike == 0 { "is" } else { "are" };
+            Some(format!("{count} of its last {} bars{kind} {are} what {title} has", total(all)))
+        } else if strange {
+            Some(format!("{title} has {} bars with a trade where it has {}", total(busy_there),
+                         if busy_here.is_empty() { "none" } else { "one" }))
         } else {
             None
         };
@@ -189,6 +190,9 @@ pub(crate) fn scan(mut input: impl BufRead, step: i64, anchor: i64) -> Result<So
             .ok_or("option: the file is too large")?;
         digest.update(&raw);
         if start == 0 {
+            if raw.starts_with(b"\xef\xbb\xbf") {
+                return Err("option: an editor has put an invisible mark (BOM) in front of its first line".into());
+            }
             if raw != HEADER.as_bytes() {
                 return Err(BAD_HEADER.into());
             }
@@ -304,7 +308,7 @@ mod tests {
     }
 
     #[test]
-    fn append_requires_a_strict_majority_of_shared_openings() {
+    fn append_requires_at_least_half_of_the_files_last_bars_with_a_trade() {
         let source = read(concat!(
             "0,1,3,1,2,1\n60000,1,3,1,2,2\n120000,1,3,1,2,3\n",
             "180000,1,3,1,2,4\n240000,1,3,1,2,5\n",
@@ -313,9 +317,9 @@ mod tests {
         for row in &mut fresh[1..] {
             row.fields[3] = "3".into();
         }
-        assert!(merge(&source, fresh.clone()).is_err(), "one still minute shared");
+        assert!(merge(&source, fresh.clone()).is_err(), "one of five is the same");
         fresh[1] = source.overlap[1].clone();
-        assert!(merge(&source, fresh.clone()).is_err(), "exactly half shared");
+        assert!(merge(&source, fresh.clone()).is_err(), "two of five are the same");
         fresh[2] = source.overlap[2].clone();
         let update = merge(&source, fresh).unwrap();
         assert_eq!((update.added, update.changed), (0, 1));
@@ -370,8 +374,8 @@ mod tests {
             read(&bars((0..300).map(|n| n * 60_000), volume)).unwrap().overlap
         };
         for (other, words) in [
-            (answer(60_000, 10), "none of the last 20 bars with a trade is the same at OKX"),
-            (answer(0, 4), "only 4 of the last 10 bars with a trade are the same at OKX"),
+            (answer(60_000, 10), "none of its last 10 bars with a trade is what OKX has"),
+            (answer(0, 4), "only 4 of its last 10 bars with a trade are what OKX has"),
         ] {
             assert_eq!(merge(&here, other).unwrap_err(), format!(
                 "option: sample.csv doesn't look like OKX:XY in 1m: {words}. It stays as it is. \
@@ -380,7 +384,30 @@ mod tests {
         }
         assert_eq!(merge(&here, answer(0, 5)).unwrap().added, 0);
         let err = merge(&read(&bars((0..300).map(|n| n * 60_000), |_| 0)).unwrap(), answer(0, 2)).unwrap_err();
-        assert!(err.contains("none of the last 2 bars with a trade is the same at OKX"), "{err}");
+        assert!(err.contains(": OKX has 2 bars with a trade where it has none. It stays"), "{err}");
+    }
+
+    #[test]
+    fn trades_that_an_exchange_fills_in_later_never_shut_the_file() {
+        // It was down for ten hours of a busy market, and of a quiet one, and wrote minutes without a trade.
+        for every in [1, 40] {
+            let normal = |n: i64| i64::from(n % every == 0);
+            let minutes = |down: bool| read(&bars((0..1000).map(|n| n * 60_000), |ms| {
+                let n = ms / 60_000;
+                if !(300..900).contains(&n) { normal(n) } else if down { 0 } else { 5 }
+            })).unwrap();
+            let update = merge(&minutes(true), minutes(false).overlap).unwrap();
+            assert_eq!((update.added, update.changed), (0, 600));
+        }
+        // One trade in a thousand minutes that is the same at the exchange is enough to know the market.
+        let still = |more: i64| read(&bars((0..1000).map(|n| n * 60_000), |ms| {
+            i64::from(ms == 60_000 || (1..=more).contains(&(ms / 6_000_000)) && ms % 6_000_000 == 0)
+        })).unwrap();
+        assert_eq!(merge(&still(0), still(9).overlap).unwrap().changed, 9);
+        let mut other = still(9).overlap;
+        other[1].fields[4] = "4".into();
+        let err = merge(&still(0), other).unwrap_err();
+        assert!(err.contains(": OKX has 10 bars with a trade where it has one. It stays"), "{err}");
     }
 
     #[test]
@@ -421,8 +448,8 @@ mod tests {
             }
             let err = merge(&source, fresh).unwrap_err();
             assert_eq!(err, concat!(
-                "option: sample.csv doesn't look like OKX:XY in 1m: none of its last 2 bars ",
-                "are what OKX has. It stays as it is. Name another file, or load this one anew with --overwrite.",
+                "option: sample.csv doesn't look like OKX:XY in 1m: none of its last 2 bars with a trade ",
+                "is what OKX has. It stays as it is. Name another file, or load this one anew with --overwrite.",
             ));
         }
     }
@@ -557,6 +584,8 @@ mod tests {
                        "option: its first line isn't timestamp,open,high,low,close,volume");
         }
         assert!(scan(HEADER.as_bytes(), 1, 0).is_err());
+        assert_eq!(scan(format!("\u{feff}{HEADER}0,1,2,1,1,0\n").as_bytes(), 1, 0).unwrap_err(),
+                   "option: an editor has put an invisible mark (BOM) in front of its first line");
         let windows = HEADER.replace('\n', "\r\n");
         let reason = "option: another program has saved it with Windows' line ends";
         assert_eq!(scan(windows.as_bytes(), 1, 0).unwrap_err(), reason);

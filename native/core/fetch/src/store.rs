@@ -16,6 +16,7 @@ const MAX_JOURNAL: u64 = 64 * 1024 * 1024;
 const MISMATCH: &str = "io: CSV prefix does not match the checkpoint";
 pub(crate) const CHANGED_PART: &str = "io: partial CSV prefix does not match the checkpoint";
 pub(crate) const NO_JOURNAL: &str = "io: partial CSV has no checkpoint";
+pub(crate) const CHANGED_MEANWHILE: &str = "io: original CSV changed before append";
 #[cfg(feature = "python")]
 pub(crate) const CHANGED_ORIGINAL: &str = "io: original changed since append checkpoint";
 #[cfg(feature = "python")]
@@ -578,7 +579,7 @@ impl Store {
             return Err(exists());
         }
         if !published && original.is_some() && (!has_output || record["append_source"][1] != original.unwrap()) {
-            return Err("option: original CSV changed before append".into());
+            return Err(CHANGED_MEANWHILE.into());
         }
         if !published && !has_part && len != 0 {
             return Err("io: missing CSV prefix".into());
@@ -868,13 +869,13 @@ impl Store {
             check(&self.part)?;
             if let Some((len, expected)) = &self.append_source {
                 if self.checkpoint.is_none() || !regular(&self.output)? || same_file(&self.part, &self.output)? {
-                    return Err("io: incomplete append or missing original CSV".into());
+                    return Err(CHANGED_MEANWHILE.into());
                 }
                 let mut input = File::open(&self.output).map_err(io_error)?;
                 if input.metadata().map_err(io_error)?.len() != *len {
-                    return Err("io: original CSV length changed before append".into());
+                    return Err(CHANGED_MEANWHILE.into());
                 }
-                verify(&mut input, *len, expected, "io: original CSV changed before append")?;
+                verify(&mut input, *len, expected, CHANGED_MEANWHILE)?;
             }
             let checkpoint = self.checkpoint.take();
             self.commit(checkpoint.as_ref(), true)?;

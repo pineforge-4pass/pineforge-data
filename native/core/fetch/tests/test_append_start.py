@@ -29,7 +29,7 @@ def csv(stop):
 
 @pytest.mark.parametrize("case", [
     "header", "header-cut", "header-edited", "header-gone",
-    "plain-to-append", "append-to-plain", "existing-to-plain",
+    "plain-to-append", "append-to-plain", "existing-to-plain", "edited-at-work", "gone-at-work",
 ])
 def test_append_start(monkeypatch, tmp_path, coinbase_opening, case):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
@@ -48,7 +48,8 @@ def test_append_start(monkeypatch, tmp_path, coinbase_opening, case):
     opening = coinbase_opening(START)
     replies = {"/products": (200, [product]), **opening}
     pages = {}
-    for a, b in [(0, 299), (298, 299), (299, END), (0, 10), (10, 309), (309, END)]:
+    for a, b in [(0, 299), (298, 299), (299, END), (0, 10), (10, 309), (309, END),
+                 (0, 11), (11, 310), (310, END)]:
         url = urlsplit(source._url("MIST-USD", MINUTE, stamp(a), stamp(b)))
         pages[a] = url.path + "?" + url.query
         replies[pages[a]] = (200, [
@@ -62,7 +63,7 @@ def test_append_start(monkeypatch, tmp_path, coinbase_opening, case):
     plain = dict(market="COINBASE:MISTUSD", size="1m", start_ms=START,
                  end_ms=stamp(END), output=str(path))
     append = dict(plain, append=True)
-    existing = case == "existing-to-plain"
+    existing = case == "existing-to-plain" or case.endswith("at-work")
     original = csv(10) if existing else HEADER if case.startswith("header") else None
     if original is not None:
         path.write_bytes(original)
@@ -72,7 +73,32 @@ def test_append_start(monkeypatch, tmp_path, coinbase_opening, case):
         assert (update["next_ms"], update["bars"]) == (stamp(cursor), cursor - 1)
         raise KeyboardInterrupt
 
+    def someone_else(update):
+        if case == "gone-at-work":
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(csv(11))
+
     with loopback.server(replies) as calls:
+        if case.endswith("at-work"):
+            theirs = csv(11) if case == "edited-at-work" else None
+            again = ("has changed since the last start was stopped" if theirs else
+                     "was there when the last start was stopped, and now it is gone")
+            for words in ("was changed while this command was at work", again):
+                with pytest.raises(core.FetchError) as refusal:
+                    core.fetch(append, adapter, someone_else)
+                # Not a stop that the same command could go on from.
+                assert (refusal.value.code, refusal.value.exit_code) == ("option", 2)
+                assert str(refusal.value).endswith(
+                    f"{path} {words}. Move {part} and {note} away, then start again."
+                )
+                assert (path.read_bytes() if path.exists() else None) == theirs
+            part.unlink()
+            note.unlink()
+            calls.clear()
+            core.fetch(append, adapter)
+            assert path.read_bytes() == csv(END)
+            return
         if case != "header":
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(plain if case == "plain-to-append" else append, adapter, cut)

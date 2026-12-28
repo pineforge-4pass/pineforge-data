@@ -1,7 +1,7 @@
 use super::net::{Queue, Reply};
 use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
-use crate::store::{Store, CHANGED_ORIGINAL, CHANGED_PART, LOST_ORIGINAL, NO_JOURNAL};
+use crate::store::{Store, CHANGED_MEANWHILE, CHANGED_ORIGINAL, CHANGED_PART, LOST_ORIGINAL, NO_JOURNAL};
 use crate::{archive, market, ordered, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -472,8 +472,9 @@ fn run<'py>(
         }
         if s.contains("checkpoint") || s.contains("CSV prefix") || s.contains("partial CSV")
             || s.starts_with("missing ") || s.starts_with("io: missing ")
-            || s.starts_with("unverified final") {
+            || s.starts_with("unverified final") || s == CHANGED_MEANWHILE {
             let reason = match s.as_str() {
+                CHANGED_MEANWHILE => format!("{output} was changed while this command was at work."),
                 CHANGED_PART => format!("The half file {output}.fetching was changed since."),
                 NO_JOURNAL => format!(
                     "The note {output}.fetching.json for the half file {output}.fetching is missing."
@@ -611,8 +612,13 @@ fn run<'py>(
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
     if let Some(old) = source.filter(|s| s.last >= last) {
+        let why = if requested.is_some() {
+            "past the last day that you named"
+        } else {
+            "and that bar isn't over yet"
+        };
         return Err(option(&format!(
-            "{output} goes to {} already, past the last day that you named. It stays as it is.",
+            "{output} goes to {} already, {why}. It stays as it is.",
             crate::clock::opening_utc(old.last)
         )));
     }

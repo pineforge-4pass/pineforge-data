@@ -31,6 +31,8 @@ def core():
 
 OPEN_MS = 1_735_689_600_000
 EXPECTED = [[OPEN_MS, "9.25", "12.75", "8.125", "10.5", "5.125"]]
+# A wider row is refused there: no field proves where the others stand.
+EXACT = (bybit_source, coinbase)
 
 
 @pytest.fixture(params=[
@@ -97,17 +99,18 @@ def test_candle_width(core, candle):
 
 def test_trailing_candle_metadata(core, candle):
     venue, row, read = candle
-    if venue is coinbase:
-        # Nothing follows volume to distinguish appended metadata from a shifted volume.
-        with pytest.raises(core.FetchError, match="expected 6 fields, found 7") as error:
+    if venue in EXACT:
+        # Nothing behind the volume distinguishes appended metadata from shifted numbers.
+        too_wide = f"expected {len(row)} fields, found "
+        with pytest.raises(core.FetchError, match=f"{too_wide}{len(row) + 1}") as error:
             read([*row, "extra"])
         assert "a newer version of pineforge-data may know them" in str(error.value)
-        with pytest.raises(core.FetchError, match="expected 6 fields, found 8"):
+        with pytest.raises(core.FetchError, match=f"{too_wide}{len(row) + 2}"):
             read([*row, "extra", {"source": 2}])
         return
     assert read([*row, "extra"]) == EXPECTED
     assert read([*row, "extra", {"source": 2}]) == EXPECTED
-    if venue in (binance, bybit_source):
+    if venue is binance:
         assert read([row[0], "0", *row[2:], "extra"]) == [
             [OPEN_MS, "0", "12.75", "8.125", "10.5", "5.125"]
         ]
@@ -126,10 +129,24 @@ def test_numeric_candle_insertions(core, candle):
                 decoded = read(cells)
             except core.FetchError as error:
                 assert error.code == "format" and too_wide in str(error), (i, value, error)
-                assert i < width or venue is coinbase, (i, value, error)
+                assert i < width or venue in EXACT, (i, value, error)
             else:
-                assert venue is not coinbase, (i, value)
+                assert venue not in EXACT, (i, value)
                 assert decoded == EXPECTED, (i, value)
+
+
+@pytest.mark.parametrize("candle", [
+    (bybit_source, [str(OPEN_MS), "0.25", "0.25", "0.25", "0.25", "0", "0"]),
+    (bybit_source, [str(OPEN_MS), "0.002", "0.003", "0.001", "0.0025", "400", "0.9"]),
+], indirect=True, ids=["no-trade", "traded"])
+def test_an_extra_number_in_a_cheap_market(core, candle):
+    # At such prices the turnover fits the moved numbers, too.
+    _, row, read = candle
+    assert read(row) == [[OPEN_MS, *row[1:6]]]
+    for value in ("37", "0", str(OPEN_MS + 59_999)):
+        for i in range(1, 7):
+            with pytest.raises(core.FetchError, match="expected 7 fields, found 8"):
+                read([*row[:i], value, *row[i:]])
 
 
 @pytest.fixture

@@ -132,7 +132,7 @@ def layout(question: dict[str, Any]) -> dict[str, Any]:
     _question(question)
     return {
         "format": "json", "path": ["result", "list"], "columns": [0, 1, 2, 3, 4, 5],
-        "unit": "ms", "skip": 0, "width": 7, "witness": "turnover",
+        "unit": "ms", "skip": 0, "width": 7, "witness": "exact",
     }
 
 

@@ -1,6 +1,5 @@
 //! Decode one reply in source order. Windowing and bar validation follow this step.
 use crate::Row;
-use bigdecimal::BigDecimal;
 use serde::de::{Error, MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{value::RawValue, Value};
@@ -33,7 +32,6 @@ fn column(value: &Value) -> Result<Column<'_>, String> {
 enum Witness {
     Prices,
     End,
-    Turnover,
     Exact,
 }
 
@@ -76,15 +74,14 @@ impl<'a> Layout<'a> {
                 return Err("expected distinct columns of the same kind".into());
             }
         }
-        // End and turnover both occupy the cell immediately after the six
-        // selected fields. Do not accept a descriptor that reuses that cell.
+        // The end occupies the cell immediately after the six selected
+        // fields. Do not accept a descriptor that reuses that cell.
         let seventh = width.is_some_and(|n| n >= 7) && !columns.contains(&Column::Index(6))
             && closed.is_none();
         let witness = match spec.get("witness").map(Value::as_str) {
             None => Witness::Prices,
             Some(Some("closed")) if closed.is_some() && width.is_some() => Witness::Prices,
             Some(Some("end")) if seventh => Witness::End,
-            Some(Some("turnover")) if seventh => Witness::Turnover,
             Some(Some("exact")) if width.is_some() => Witness::Exact,
             _ => return Err("invalid row width witness".into()),
         };
@@ -142,21 +139,6 @@ fn later_end(start: &str, end: &str, unit: &str) -> bool {
     };
     // Binance ends the bars of its 2017 standstill at their own opening.
     close >= open && (unit != "ms" || close < 253_402_300_800_000)
-}
-
-fn turnover_fits(fields: &[String; 5], text: &str) -> Result<bool, String> {
-    let [_, high, low, _, volume] = fields;
-    let volume = crate::value(volume)?;
-    let turnover = crate::value(text)?;
-    let zero = BigDecimal::default();
-    if volume <= zero {
-        return Ok(volume == zero && turnover == zero);
-    }
-    // Nearest rounding can move turnover half a unit in its last printed
-    // place. Keep the scale (including trailing zeros), not a relative fudge.
-    let half = BigDecimal::new(5.into(), turnover.fractional_digit_count() + 1);
-    Ok(&volume * crate::value(low)? - &half <= turnover
-        && turnover <= &volume * crate::value(high)? + half)
 }
 
 fn prices_fit(fields: &[String; 5]) -> Result<bool, String> {
@@ -287,7 +269,6 @@ fn read_row<'data, 'spec>(
         let fits = match spec.witness {
             Witness::Prices => prices_fit(&fields),
             Witness::End => cell(Column::Index(6)).map(|end| later_end(&time, &end, spec.unit)),
-            Witness::Turnover => cell(Column::Index(6)).and_then(|t| turnover_fits(&fields, &t)),
             Witness::Exact => Ok(false),
         };
         if !matches!(fits, Ok(true)) {
@@ -490,26 +471,6 @@ mod tests {
             assert_eq!(decode(line.as_bytes(), &spec).unwrap_err(),
                        "CSV record 1: expected 7 fields, found 8");
         }
-    }
-
-    #[test]
-    fn turnover_witness_allows_only_rounding_at_the_printed_scale() {
-        let mut spec = layout("json");
-        spec["width"] = json!(7);
-        spec["witness"] = json!("turnover");
-        let read = |v: &str, t: &str| {
-            let row = json!([[0, 0, "2.0125", "1.9875", 2, v, t, "new"]]);
-            decode(row.to_string().as_bytes(), &spec)
-        };
-        for (v, t) in [("2", "3.97"), ("2", "4.03"), ("2", "4.02500"), ("0", "0.00")] {
-            assert_eq!(read(v, t).unwrap()[0].fields[4], v);
-        }
-        for (v, t) in [("2", "3.970"), ("2", "4.030"), ("2", "4.04"), ("0", "0.01"),
-                       ("-1", "-2"), ("2", "NaN"), ("2", "1e9999999")] {
-            assert_eq!(read(v, t).unwrap_err(), "JSON row 1: expected 7 fields, found 8");
-        }
-        // No witness or price checks on known-width data.
-        assert_eq!(decode(b"[[0,0,1,9,2,3,0]]", &spec).unwrap().len(), 1);
     }
 
     #[test]

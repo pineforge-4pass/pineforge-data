@@ -12,6 +12,7 @@ class Listing(TypedDict):
     mintick: None
     first_day: None
     name: str
+    type: str | None  # As Massive writes it, such as CS for a common share.
     primary_exchange: str | None
     share_class_figi: str | None
 
@@ -54,7 +55,7 @@ def _optional_text(value: object) -> str | None:
 
 
 def listings(payload: object) -> list[Listing]:
-    """Keep only active US common shares, in the order reported by All Tickers."""
+    """Keep what is traded in the US, funds and receipts too, in the order of All Tickers."""
     page = _object(payload)
     if page.get("status", "OK") != "OK" or "error" in page:
         raise ValueError("Unsuccessful stock listing response")
@@ -68,12 +69,13 @@ def listings(payload: object) -> list[Listing]:
         if not isinstance(active, bool):
             raise ValueError("Expected a boolean active flag")
         kind = _optional_text(row.get("type"))
-        if market != "stocks" or locale != "us" or not active or kind != "CS":
+        if market != "stocks" or locale != "us" or not active:
             continue
         ticker = _text(row.get("ticker"))
         stocks.append({
             "kind": "stock", "symbol": ticker, "base": ticker, "quote": "USD",
-            "mintick": None, "first_day": None, "name": _text(row.get("name")),
+            "mintick": None, "first_day": None,
+            "name": _optional_text(row.get("name")) or ticker, "type": kind,
             "primary_exchange": _optional_text(row.get("primary_exchange")),
             "share_class_figi": _optional_text(row.get("share_class_figi")),
         })

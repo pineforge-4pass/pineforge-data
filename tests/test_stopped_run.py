@@ -86,5 +86,6 @@ def test_ctrl_c_ends_the_command_and_leaves_no_container(tmp_path: Path, moment:
     assert any(words[0] == "run" for words in asked) != early
     assert (["rm", "--force", "--volumes", "c0ffee"] in asked) != early
     assert said.splitlines()[-1] == "stopped. No report was written." and "Traceback" not in said
-    assert (run.returncode, printed) == (1, "")
+    assert said.count("stopped.") == 1
+    assert (run.returncode, printed) == (-signal.SIGINT, "")
     assert not (tmp_path / "report.json").exists()

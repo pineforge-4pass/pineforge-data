@@ -125,7 +125,8 @@ impl Source {
         let doubt = if open && added > 0 && doubtful(last + added, same.len()) {
             Some(match &self.longer {
                 Some(distance) => format!("it has bars of {distance}"),
-                None => format!("{title} has {} more bars between its last {}", total(added), total(last)),
+                None => format!("{title} has {} more bar{} between its last {}", total(added),
+                                if added == 1 { "" } else { "s" }, total(last)),
             })
         } else if doubtful(all, alike) {
             let count = if alike == 0 { "none".into() } else { format!("only {}", total(alike)) };
@@ -386,6 +387,9 @@ mod tests {
             "option: sample.csv doesn't look like OKX:XY in 1m: OKX has 44 more bars between its last 12. ",
             "It stays as it is. Name another file, or load this one anew with --overwrite.",
         ));
+        let other = read("0,8,8,8,8,1\n60000,8,8,8,8,1\n120000,8,8,8,8,1\n").unwrap().overlap;
+        let err = merge(&read("0,7,7,7,7,1\n120000,7,7,7,7,1\n").unwrap(), other).unwrap_err();
+        assert!(err.contains(": OKX has 1 more bar between its last 2. It stays"), "{err}");
     }
 
     #[test]

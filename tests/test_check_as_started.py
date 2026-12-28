@@ -10,6 +10,7 @@ import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -80,7 +81,27 @@ def heard() -> Iterator[None]:
     signal.signal(signal.SIGINT, before)
 
 
+def test_a_host_catching_ctrl_c_still_hears_its_next_interrupt(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    previous = Mock()
+    monkeypatch.setattr(sys, "excepthook", previous)
+    monkeypatch.setattr("pineforge_data.cli.check._check", Mock(side_effect=KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt) as stopped:
+        main([])
+    assert capsys.readouterr().err == "stopped.\n"
+    first = stopped.value
+    sys.excepthook(type(first), first, first.__traceback__)
+    previous.assert_not_called()
+    try:
+        raise KeyboardInterrupt
+    except KeyboardInterrupt as later:
+        sys.excepthook(type(later), later, later.__traceback__)
+        previous.assert_called_once_with(type(later), later, later.__traceback__)
+
+
 @pytest.mark.usefixtures("heard")
+@pytest.mark.skipif(os.name == "nt", reason="sending SIGINT to a process group requires POSIX")
 def test_ctrl_c_ends_a_check_with_one_line() -> None:
     run = subprocess.Popen(
         [sys.executable, "-m", "pineforge_data.cli.check", "-"],

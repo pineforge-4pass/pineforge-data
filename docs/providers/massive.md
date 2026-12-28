@@ -170,9 +170,14 @@ work as they stand.
 | bars | `1m`, `5m`, `15m`, `1h` | the same, and `1d`, `1w`, `1M` |
 | prices | adjusted for splits | as traded |
 
-`markets` finds the common shares of US companies. A fund such as SPY or a foreign company's receipt such as TSM isn't
-in that list; give its symbol to `month` yourself, letter for letter as Massive writes it: `spy` isn't `SPY`. For a
-symbol that it doesn't know, Massive may send no error, only an answer without bars.
+`markets` finds what is traded on US exchanges: shares, funds such as SPY and the receipts of foreign companies such as
+TSM. Each entry has its `type` in Massive's own letters, `CS` for a common share. You can also give `month` a symbol
+without looking it up, letter for letter as Massive writes it: `spy` isn't `SPY`. For a symbol that it doesn't know,
+Massive may send no error, only an answer without bars; the file then has its head line alone.
+
+A short search can have thousands of entries, sorted by symbol, and each thousand is one more
+request to Massive. `markets("F", pages=1)` ends after the first thousand, `markets("F", exact=True)`
+asks for that one symbol.
 
 `await source.coin("BTC/USD", historical=True)` finds a pair that isn't traded any more, too. Use the symbol exactly as
 it comes back.

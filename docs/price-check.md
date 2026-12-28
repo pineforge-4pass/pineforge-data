@@ -203,9 +203,11 @@ with open("prices.csv", "rb") as stream:
 print(report_text(report))
 ```
 
-`told` takes the answers for which the command has options, such as
-`told={"clock": "UTC", "day_first": True}`. It counts columns from 0, the command and the
-report from 1: `{"columns": {"close": 4}}` means the same as `--column close=5`.
+`told` takes what the file doesn't say itself: `clock`, `closing`, `columns`, `day_first`,
+`day_stamp` and `decimal`, such as `told={"clock": "UTC", "day_first": True}`. It counts
+columns from 0, the command and the report from 1: `{"columns": {"close": 4}}` means the
+same as `--column close=5`. `bar`, `gaps`, `prices` and `asked` stand beside `told`, as
+`facts` does.
 
 `report` is a dictionary. Its `data` gives the bar count, length, first and last
 opening in UTC, and whether any volume was present. `findings` carries grades,

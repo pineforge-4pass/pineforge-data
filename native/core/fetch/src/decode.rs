@@ -30,6 +30,7 @@ fn column(value: &Value) -> Result<Column<'_>, String> {
 
 struct Layout<'a> {
     columns: [Column<'a>; 6],
+    header: Option<&'a [Value]>,
     closed: Option<(Column<'a>, &'a str)>,
     width: Option<usize>,
     unit: &'a str,
@@ -69,7 +70,17 @@ impl<'a> Layout<'a> {
         if !matches!(unit, "s" | "ms" | "us" | "ns" | "auto") {
             return Err("unknown timestamp unit".into());
         }
-        Ok(Self { columns, closed, width, unit })
+        let header = match spec.get("header") {
+            None => None,
+            Some(names) => {
+                let labels = names.as_array().filter(|labels| {
+                    csv && spec["skip"] == "auto" && labels.len() == columns.len()
+                        && labels.iter().all(Value::is_string)
+                }).ok_or("expected six header names for automatic CSV detection")?;
+                Some(labels.as_slice())
+            }
+        };
+        Ok(Self { columns, header, closed, width, unit })
     }
 
     fn check_width(&self, actual: usize) -> Result<(), String> {
@@ -174,6 +185,13 @@ fn read_row<'data, 'spec>(
             header &= !decimal(&cell(col)?);
         }
         if header {
+            if let Some(names) = spec.header {
+                for (&column, name) in spec.columns.iter().zip(names) {
+                    if name.as_str() != Some(cell(column)?.as_ref()) {
+                        return Err("CSV header does not match the expected columns".into());
+                    }
+                }
+            }
             return Ok(None);
         }
     }

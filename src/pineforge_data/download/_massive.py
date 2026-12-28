@@ -152,10 +152,10 @@ class Massive:
         return stamp + min(sent[0] - running, sent[1] - wall)
 
     async def _pages(
-        self, url: str, *, now: int = 0, stop: int = 0,
+        self, url: str, *, now: int = 0, stop: int = 0, most: int | None = None,
     ) -> AsyncIterator[tuple[str, dict[str, object], int | None]]:
-        seen: set[str] = set()
-        while True:
+        seen: set[str] = set()  # one for each page that came before this one
+        while most is None or len(seen) < most:
             sent = _clocks()
             reply, source_time = await get(self._request, url, _PER_MINUTE, decimal=True)
             if not isinstance(reply, dict):
@@ -167,18 +167,24 @@ class Massive:
                 return
             url = _continuation(reply["next_url"], url, seen)
 
-    async def markets(self, search: str, *, exact: bool = False) -> list[Listing]:
-        """Find active US common stocks by ticker or company name."""
-        if not isinstance(search, str):
+    async def markets(
+        self, search: str, *, exact: bool = False, pages: int | None = None,
+    ) -> list[Listing]:
+        """Find what is traded on US exchanges, by ticker or name: shares, funds, receipts.
+
+        A page has up to 1,000 of them and is one question; `pages` ends behind so many.
+        """
+        if not isinstance(search, str) or (
+                pages is not None and (type(pages) is not int or pages < 1)):
             raise Refusal("invalid_request")
         params = {
-            "market": "stocks", "type": "CS", "active": "true", "limit": "1000",
+            "market": "stocks", "active": "true", "limit": "1000",
             "order": "asc", "sort": "ticker",
         }
         if search:
             params["ticker" if exact else "search"] = search
         stocks: list[Listing] = []
-        async for _, reply, _ in self._pages(_TICKERS + "?" + urlencode(params)):
+        async for _, reply, _ in self._pages(_TICKERS + "?" + urlencode(params), most=pages):
             try:
                 stocks.extend(listings(reply))
             except ValueError:

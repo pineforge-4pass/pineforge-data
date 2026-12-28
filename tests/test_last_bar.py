@@ -2,6 +2,7 @@
 
 import asyncio
 import signal
+import sys
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -138,41 +139,53 @@ def heard() -> Iterator[None]:
     """What a shell starts with & ignores Ctrl-C, and so does everything that it starts itself."""
 
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    hook = sys.excepthook
     yield
+    sys.excepthook = hook
     signal.signal(signal.SIGINT, before)
 
 
 @pytest.mark.usefixtures("heard")
-@pytest.mark.parametrize("moment", ["it waits for the newest bar", "the strategy runs"])
+@pytest.mark.parametrize(
+    "moment",
+    ["it starts", "it waits for the newest bar", "the strategy runs", "the report is written"],
+)
 def test_ctrl_c_ends_a_run_with_one_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], moment: str
 ) -> None:
     pine, report = tmp_path / "strategy.pine", tmp_path / "report.json"
     pine.write_text('//@version=6\nstrategy("X")\n', encoding="utf-8")
     waits, sleep = moment == "it waits for the newest bar", asyncio.sleep
+    written = moment == "the report is written"
     exchange = Exchange(ENDED + (5 if waits else 31) * SECOND, 60 * SECOND)
 
     async def pressed_while_it_waits(_wait: float) -> None:
         signal.raise_signal(signal.SIGINT)
         await sleep(60)
 
-    def pressed_while_it_runs(*_: object, **__: object) -> dict[str, Any]:
-        signal.raise_signal(signal.SIGINT)
+    def run(*_: object, **__: object) -> dict[str, Any]:
+        if not written:
+            signal.raise_signal(signal.SIGINT)
         return {"runtime": {}, "backtest": {}}
 
     monkeypatch.setattr(asyncio, "sleep", pressed_while_it_waits)
+    if moment == "it starts":
+        monkeypatch.setattr(backtest, "build_parser", lambda: signal.raise_signal(signal.SIGINT))
     monkeypatch.setattr(
         backtest, "create_provider", lambda *_, **__: CcxtProvider("made", exchange=exchange)
     )
-    monkeypatch.setattr(backtest.DockerBacktestRuntime, "run", pressed_while_it_runs)
+    monkeypatch.setattr(backtest.DockerBacktestRuntime, "run", run)
+    monkeypatch.setattr(backtest, "_say_result", lambda *_: signal.raise_signal(signal.SIGINT))
     monkeypatch.delenv("PINEFORGE_SERVER_URL", raising=False)
     words = "--provider ccxt --venue made --symbol BTC/USDT --timeframe 1m"
     times = ["--start", str(ENDED - 600 * SECOND), "--end", str(ENDED + 600 * SECOND)]
     files = ["--pine", str(pine), "--output", str(report)]
-    assert backtest.main([*words.split(), *times, *files]) == 1
+    with pytest.raises(KeyboardInterrupt):
+        backtest.main([*words.split(), *times, *files])
 
     printed, said = capsys.readouterr()
-    assert said.splitlines()[-1] == "stopped. No report was written."
+    assert said.splitlines()[-1] == ("stopped." if written else "stopped. No report was written.")
+    assert said.count("stopped.") == 1
     assert "Traceback" not in said
     assert said.startswith("Waiting 25 seconds") == waits
-    assert not printed and not report.exists()
+    assert not printed and report.exists() == written

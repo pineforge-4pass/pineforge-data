@@ -325,6 +325,7 @@ def layout(question: Mapping[str, object]) -> dict[str, object]:
         return {
             "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
             "unit": "auto", "skip": "auto", "width": _CANDLE_WIDTH,
+            "header": ["open_time", "open", "high", "low", "close", "volume"],
         }
     if not isinstance(kind, str) or kind not in _KLINES:
         raise FetchError("form", "Unknown Binance candle layout.")

@@ -63,7 +63,7 @@ def test_order_spelling_clock_and_boundaries():
 
 @pytest.mark.parametrize("body", [
     b'{"error": "wait"}', b"[[0,1,3,2,2]]", b"[[1,1,3,2,2,0]]",
-    b"[[0,1,3,2,4,0]]", b"[[0,1,3,2,2,1],[0,1,3,2,2,1.00000000000000001]]",
+    b'[[0,1,3,2,"4e-",0]]', b"[[0,1,3,2,2,1],[0,1,3,2,2,1.00000000000000001]]",
 ])
 def test_malformed_is_not_empty(body):
     with pytest.raises(core.FetchError) as raised:
@@ -72,6 +72,13 @@ def test_malformed_is_not_empty(body):
     assert error.code in {"format", "conflict"} and error.exit_code == 1
     assert error.details == {"a": 0, "b": 60000}
     assert error.message == str(error) and error.message
+
+
+def test_prices_outside_the_range_and_negative_volume_are_data():
+    body = b"[[0,1,3,2,4,-0.5],[60,0,3,-1.00,0,1]]"
+    assert core.decode(body, LAYOUT, 0, 120000, 60000, 120000) == [
+        [0, "2", "3", "1", "4", "-0.5"], [60000, "-1.00", "3", "0", "0", "1"],
+    ]
 
 
 @pytest.mark.parametrize("step", [0, True, 1.5, 2**64])

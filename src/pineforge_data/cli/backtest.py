@@ -35,7 +35,7 @@ from ..providers import CcxtProvider, create_provider
 from ..release_contract import DEFAULT_RELEASE_IMAGE
 from ..requests import BarRequest
 from ..server_client import FastApiBacktestClient
-from ._output import OutputRefused, files_named, look_at_output
+from ._output import OutputRefused, files_named, look_at_output, quiet_interrupt
 from .fetch import _bars, _clock
 
 # The first bytes of a report, as it is and with --pretty.
@@ -528,10 +528,10 @@ def _say_result(path: Path, payload: dict[str, JsonValue]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
     rendered = None
     try:
+        parser = build_parser()
+        args = parser.parse_args(argv)
         if args.output is not None:
             named = [
                 args.pine, args.provider_config, args.strategy_params, args.strategy_overrides,
@@ -567,9 +567,10 @@ def main(argv: list[str] | None = None) -> int:
                 print("Your older report of this name was replaced.")
             _say_result(args.output, payload)
         return 0
-    except KeyboardInterrupt:
+    except KeyboardInterrupt as error:
         print("stopped." if rendered else "stopped. No report was written.", file=sys.stderr)
-        return 1
+        quiet_interrupt(error)
+        raise
     except Exception as exc:
         if rendered is not None and args.output is not None:
             print(rendered)  # the run is done: its report isn't lost

@@ -47,6 +47,7 @@ def test_archive_across_year_with_exact_rest_fallback_and_recheck(kind, path):
     assert BINANCE.layout(month) == {
         "format": "zip_csv", "path": [], "columns": [0, 1, 2, 3, 4, 5],
         "unit": "auto", "skip": "auto", "width": 12,
+        "header": ["open_time", "open", "high", "low", "close", "volume"],
     }
     left, right = month["a"], month["b"]
     wire = list(BINANCE.questions(market, "1m", left, right, True))

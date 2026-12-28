@@ -359,6 +359,7 @@ def heard() -> Iterator[None]:
 
 
 @pytest.mark.usefixtures("heard")
+@pytest.mark.skipif(os.name == "nt", reason="sending SIGINT to a process group requires POSIX")
 def test_ctrl_c_ends_a_real_run_with_its_container(tmp_path: Path) -> None:
     """While the strategy runs, the image doesn't heed the Ctrl-C that Docker hands on to it."""
 
@@ -397,4 +398,5 @@ def test_ctrl_c_ends_a_real_run_with_its_container(tmp_path: Path) -> None:
         subprocess.run(["docker", "rm", "--force", "--volumes", container], capture_output=True)
     assert time.monotonic() - pressed < 20 and not left
     assert said.splitlines()[-1] == "stopped. No report was written." and "Traceback" not in said
-    assert (run.returncode, printed) == (1, "")
+    assert said.count("stopped.") == 1
+    assert (run.returncode, printed) == (-signal.SIGINT, "")

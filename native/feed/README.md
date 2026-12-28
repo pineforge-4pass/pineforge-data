@@ -92,10 +92,10 @@ that is built from this page uses port 443. For 2.0.2 it is there ready to run, 
 [its page](https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2)
 says how to begin anew, first without the address for your orders, and when you can
 go on instead. The older one gets prices, too, with
-`--ws-url wss://ws.okx.com:443`, a new folder behind `--state-dir` and no
-`--resume`, for it refuses the folder of the old port (`resume source identity
-changed`): bars and trades came at once in our test. Begin anew with it in the same
-way.
+`--ws-url wss://ws.okx.com:443` (behind `warmup`, too, or it never ends), a new
+folder behind `--state-dir` and no `--resume`, for it refuses the folder of the old
+port (`resume source identity changed`): bars and trades came at once in our test.
+Begin anew with it in the same way.
 
 **Don't let `pineforge-live` 2.0.0 or 2.0.2 send real orders from closed bars
 (`--mode bars`): every market order leaves one chart bar late,** on an hourly
@@ -616,8 +616,9 @@ failed), or about 7 seconds of failed REST attempts, end with 20 and the
 verified cursor retained. Run the feed under a supervisor (a systemd unit with
 `Restart=on-failure`, or a container restart policy) that restarts on 20 with
 backoff, as `--resume --output-from N` with the runner's committed count. With real
-orders, let it stop trying after the delay that you can bear: what was missed sends
-its orders late (see "Durability and restart").
+orders, let it stop trying after the delay that you can bear, **and let it tell you:**
+while nothing runs, no stop and no target leaves, and what was missed sends its
+orders late (see "Durability and restart").
 Exits 21 and 23 need an operator (changed history, protocol or access
 failure): an automatic restart repeats the stop. 22 needs a larger budget, more
 disk, a consumer that reads stdout again, or (an expired cursor) a consumer

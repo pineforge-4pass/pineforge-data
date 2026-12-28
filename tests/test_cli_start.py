@@ -83,6 +83,51 @@ def test_ctrl_c_during_import_is_silent(tmp_path: Path, command: str) -> None:
     assert (out, err) == (b"", b"")
 
 
+# Ctrl-C in the moment in which the command has written its error.
+PRESSED = """
+import os, signal, sys
+
+class Pressed:
+    def __init__(self, stream):
+        self.stream = stream
+
+    def write(self, text):
+        written = self.stream.write(text)
+        if "error:" in text:
+            self.stream.flush()
+            os.kill(os.getpid(), signal.SIGINT)
+        return written
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+sys.stderr = Pressed(sys.stderr)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="ending by SIGINT requires POSIX")
+@pytest.mark.parametrize(("command", "line"), [
+    ("check", "no-such-file.csv"),
+    ("fetch", "COINBASE:BTCUSD 1m 2026-01-01 2026-01-02 -o no-such-folder/x.csv"),
+    ("backtest", "no-such-file.pine no-such-file.csv"),
+])
+def test_ctrl_c_at_the_last_word_adds_nothing(tmp_path: Path, command: str, line: str) -> None:
+    script = _installed(tmp_path, f"pineforge-{command}")
+    (tmp_path / "sitecustomize.py").write_text(PRESSED, encoding="utf-8")
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        run = subprocess.run(
+            [str(script), *line.split()], cwd=tmp_path, capture_output=True, timeout=60,
+            env={**os.environ, "PYTHONPATH": f"{tmp_path}{os.pathsep}{ROOT / 'src'}"},
+        )
+    finally:
+        signal.signal(signal.SIGINT, before)
+    said = run.stderr.decode()
+    assert "error:" in said
+    assert "Traceback" not in said and "KeyboardInterrupt" not in said
+    assert run.returncode == -signal.SIGINT
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX inheritance of ignored SIGINT across exec")
 def test_ignored_ctrl_c_stays_ignored_during_import(tmp_path: Path) -> None:
     script = _installed(tmp_path, "pineforge-check")

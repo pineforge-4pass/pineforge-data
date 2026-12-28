@@ -14,7 +14,14 @@ def _run(command: str) -> int:
     finally:
         if before is signal.default_int_handler:
             signal.signal(signal.SIGINT, before)
-    return main()
+    try:
+        return main()
+    except KeyboardInterrupt as error:
+        # It can come while the command says its last word: then there is nothing to add.
+        from ._output import quiet_interrupt
+
+        quiet_interrupt(error)
+        raise
 
 
 def check() -> int:

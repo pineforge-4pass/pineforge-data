@@ -3,11 +3,12 @@
 # pineforge-feed ready to run, for people who have pineforge-live 2.0.2 and no compiler: curl, OpenSSL and
 # zlib lie inside the program, so it needs nothing but the C and C++ libraries of the system.
 #
-# Usage: bash native/feed/archive.sh NEW_FOLDER
+# Usage: bash native/feed/archive.sh NEW_FOLDER [COMMIT]
 #
-# It builds for the machine that it runs on. On Ubuntu 22.04 the program runs on every Linux with glibc 2.35
-# or newer; it needs cmake, curl, g++, libssl-dev, ninja-build, perl, python3, xz-utils and zlib1g-dev.
-# NEW_FOLDER has the archive and its SHA-256 afterwards.
+# It builds for the machine that it runs on. Built on Ubuntu 22.04, the program runs on every Linux of the same
+# processor with glibc 2.35 or newer. The build needs cmake, curl, g++, libssl-dev, ninja-build, perl, python3,
+# xz-utils and zlib1g-dev. NEW_FOLDER has the archive and its SHA-256 afterwards. COMMIT is the one that the
+# archive's page links to; if you don't name it, it is the one that this checkout stands at.
 set -euo pipefail
 export LC_ALL=C
 
@@ -66,8 +67,9 @@ https://github.com/pineforge-4pass/pineforge-engine/issues/1810
 Stop your run, then put this one in place of the old one, in the folder in which you unpacked \`pineforge-live\`:
 
 \`\`\`sh
-cp -n /path/to/pineforge-live/bin/pineforge-feed /path/to/pineforge-live/bin/pineforge-feed-old
-cp bin/pineforge-feed /path/to/pineforge-live/bin/pineforge-feed
+there=/path/to/pineforge-live/bin
+[ -e "\$there/pineforge-feed-old" ] || cp "\$there/pineforge-feed" "\$there/pineforge-feed-old"
+cp bin/pineforge-feed "\$there/"
 \`\`\`
 
 **If your strategy sends real orders and has missed more than a bar, don't go on: begin anew by step 5 of the six

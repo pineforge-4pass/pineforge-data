@@ -178,6 +178,8 @@ def test_a_program_answers_by_the_name_it_is_asked_by() -> None:
     ({"day_stamp": "ending"}, "day_stamp is 'beginning', 'end' or 'unknown', not 'ending'"),
     ({"decimal": "comma"}, "decimal is ',' or '.', not 'comma'"),
     ({"day_first": "no"}, "day_first is True or False, not 'no'"),
+    ({"day_stamp": "end", "dayStamp": "beginning"}, "told has two answers to day_stamp"),
+    ({"dayFirst": True, "day_first": False}, "told has two answers to day_first"),
 ])
 def test_a_slip_in_an_answer_isn_t_taken_for_no_answer(
     told: dict[str, object], words: str

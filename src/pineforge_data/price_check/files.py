@@ -46,7 +46,8 @@ def _answers(told: Mapping[str, object] | None) -> dict[str, object] | None:
         if _TOLD[name] and answer is not None and answer not in _TOLD[name]:
             *choices, last = map(repr, _TOLD[name])
             raise ValueError(f"{name} is {', '.join(choices)} or {last}, not {answer!r}")
-        answers["dayStamp" if name == "day_stamp" else name] = answer
+        if answers.setdefault("dayStamp" if name == "day_stamp" else name, answer) != answer:
+            raise ValueError(f"told has two answers to {name}")
     return answers
 
 

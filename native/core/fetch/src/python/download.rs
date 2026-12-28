@@ -54,14 +54,10 @@ fn first_opening<'py>(
             return Ok((Some(integer(&answer, "first opening")?), first_trade));
         }
         let url: String = answer.get_item("url")?.extract()?;
-        // Coinbase checks days, then hours, up to UTC midnight of trade one.
+        // One trade probe plus at most one question for each 300 UTC days.
         let limit = first_trade.map_or(48, |ms| {
-            let midnight = ms / 86_400_000 * 86_400_000;
-            let pages = |step: i64| {
-                let bars = (midnight / step - start / step).max(0) as usize;
-                bars.div_ceil(300)
-            };
-            1 + pages(86_400_000) + pages(3_600_000)
+            let days = (ms / 86_400_000 - start / 86_400_000).max(0) as usize;
+            1 + days.div_ceil(300)
         });
         if seen.len() >= limit || !seen.insert(url) {
             return Err(failure(py, "format", "Repeated or unbounded listing history", None));

@@ -36,7 +36,7 @@ def test_isolated_minute(monkeypatch, tmp_path, coinbase, case):
     core, adapter, loopback, replies = coinbase
     minute = int(datetime(2015, 1, 8, 1, 24, tzinfo=UTC).timestamp())
     later = int(datetime(2015, 2, 1, tzinfo=UTC).timestamp())
-    rows = {60: [minute, later], 3600: [later], 86400: [later]}
+    rows = {60: [minute, later], 86400: [later]}
     trade = minute - 35 * 86400 if case == "early" else minute + 56
     timestamp = datetime.fromtimestamp(trade, UTC).strftime("%Y-%m-%dT%H:%M:%S.500Z")
     item = {"trade_id": 7 if case == "seven" else 1, "time": timestamp}
@@ -69,8 +69,7 @@ def test_isolated_minute(monkeypatch, tmp_path, coinbase, case):
                 core.fetch(req, adapter)
             assert exc.value.exit_code == 2
             assert "Its first trade was at 2015-01-08 01:24 (UTC)" in str(exc.value)
-            assert calls == ["/products", PROBE, candles(DAY, end - DAY, end),
-                             candles(3600, end - 3600, end)]
+            assert calls == ["/products", PROBE, candles(DAY, end - DAY, end)]
             assert not list(tmp_path.iterdir())
             return
         result = core.fetch(req, adapter)
@@ -92,15 +91,13 @@ def candles(step, a, b):
     return f"/products/MIST-USD/candles?{query}"
 
 
-def test_stop_during_hour_checks_preserves_the_saved_prefix(monkeypatch, tmp_path, coinbase):
+def test_stop_during_day_checks_preserves_the_saved_prefix(monkeypatch, tmp_path, coinbase):
     core, adapter, loopback, replies = coinbase
     day = int(datetime(2021, 6, 16, tzinfo=UTC).timestamp())
-    start = day - 301 * 3600 + 60
+    start = day - 301 * DAY + 60
     end = day + 301 * 60
     replies[PROBE] = (200, [dict(trade_id=1, time="2021-06-16T03:19:40Z")])
-    history = [candles(DAY, start // DAY * DAY, day),
-               candles(3600, day - 301 * 3600, day - 3600),
-               candles(3600, day - 3600, day)]
+    history = [candles(DAY, day - 301 * DAY, day - DAY), candles(DAY, day - DAY, day)]
     for url in history:
         replies[url] = (200, [])
     rows = [[t, 1, 5, 3, 4, t - day + 1] for t in range(day, end, 60)]
@@ -114,8 +111,8 @@ def test_stop_during_hour_checks_preserves_the_saved_prefix(monkeypatch, tmp_pat
                    end_ms=end * 1000, output=str(path))
     classify = adapter.classify
 
-    def stop_on_hour(question, *args):
-        if question["url"].endswith(history[1]):
+    def stop_on_day(question, *args):
+        if question["url"].endswith(history[0]):
             raise KeyboardInterrupt
         return classify(question, *args)
 
@@ -129,10 +126,10 @@ def test_stop_during_hour_checks_preserves_the_saved_prefix(monkeypatch, tmp_pat
         saved = part.read_bytes(), journal.read_bytes()
         calls.clear()
         with monkeypatch.context() as interrupted:
-            interrupted.setattr(adapter, "classify", stop_on_hour)
+            interrupted.setattr(adapter, "classify", stop_on_day)
             with pytest.raises(KeyboardInterrupt):
                 core.fetch(request, adapter)
-        assert calls == ["/products", PROBE, *history[:2]]
+        assert calls == ["/products", PROBE, history[0]]
         assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
         calls.clear()
         core.fetch(request, adapter)

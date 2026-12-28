@@ -197,7 +197,7 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
                 # a minute can exist before that trade on the same day.
                 stamps = (t for t in minutes if t >= FIRST)
             else:
-                stamps = {"3600": [FEB - 2 * HOUR], "86400": [FEB - DAY, FEB]}[interval]
+                stamps = {"86400": [FEB - DAY, FEB]}[interval]
             data = [[t // 1000, 1, 5, 3, 4, int(minutes[t][-1]) if interval == "60" else 7]
                     for t in stamps if a <= t < b]
             within_budget = len(trace) <= 1 + len(history) + len(pages)
@@ -250,9 +250,8 @@ def test_first_opening(monkeypatch, tmp_path, venue, limit, start, stop, legacy,
 
     def before_trade(trade):
         midnight = trade - trade % DAY
-        return [(key, a, min(a + 300 * step, midnight))
-                for key, step in ((day, DAY), (hour, HOUR))
-                for a in range(start - start % step, midnight, 300 * step)]
+        return [(day, a, min(a + 300 * DAY, midnight))
+                for a in range(start - start % DAY, midnight, 300 * DAY)]
 
     history = before_trade(FIRST) if venue == "COINBASE" else []
 

@@ -1,6 +1,8 @@
 //! Shared checks for closed, fixed-interval candles. Network and exchange
 //! metadata are separate from the ordered page and coverage checks.
 
+#[cfg(any(feature = "python", test))]
+mod append;
 mod archive;
 pub mod checksum;
 #[cfg(any(feature = "python", test))]

@@ -1,7 +1,7 @@
 use super::net::{Queue, Reply};
 use super::{catalogue, failure, integer, FetchError};
 use crate::clock::{settled_through, Clock};
-use crate::store::{Store, CHANGED_PART, NO_JOURNAL};
+use crate::store::{Store, CHANGED_MEANWHILE, CHANGED_ORIGINAL, CHANGED_PART, LOST_ORIGINAL, NO_JOURNAL};
 use crate::{archive, market, ordered, Row};
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
@@ -378,6 +378,7 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
     let mut count = 0;
     let mut first_bar = None;
     let mut last_bar = None;
+    let prefix = state.get("prefix_bars").map_or(Some(0), Value::as_i64).ok_or(INVALID)?;
     let ranges = state["mended"].as_array().ok_or(INVALID)?;
     let mut after = first;
     for range in ranges {
@@ -411,6 +412,15 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
         after = b + stride;
     }
     store.visit_openings(|ms| {
+        if count < prefix {
+            if ms < 0 || ms >= first || ms % step != first % step || last_bar.is_some_and(|p| p >= ms) {
+                return false;
+            }
+            first_bar.get_or_insert(ms);
+            last_bar = Some(ms);
+            count += 1;
+            return true;
+        }
         if ms < next || ms >= cursor || (ms-next) % step != 0 || !check_gap(next, ms, "empty") {
             return false;
         }
@@ -429,7 +439,7 @@ fn check_prefix(store: &mut Store, state: &Value, start: i64, first: i64, cursor
         true
     })?;
     if !check_gap(next, cursor, "empty") || gaps.next().is_some() || repairs.next().is_some()
-        || state["bars"] != count || state["first_ms"] != json!(first_bar)
+        || count < prefix || state["bars"] != count || state["first_ms"] != json!(first_bar)
         || state["last_ms"] != json!(last_bar)
     {
         return Err(INVALID.into());
@@ -450,6 +460,9 @@ fn run<'py>(
     let size = req["size"].as_str().ok_or_else(|| option("Missing size"))?;
     let output = req["output"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| option("Missing output"))?;
     let io = |s: String| {
+        if let Some(reason) = s.strip_prefix("option: ") {
+            return option(reason);
+        }
         #[cfg(windows)]
         if s == "io: download interrupted" {
             return pyo3::exceptions::PyKeyboardInterrupt::new_err(());
@@ -459,11 +472,16 @@ fn run<'py>(
         }
         if s.contains("checkpoint") || s.contains("CSV prefix") || s.contains("partial CSV")
             || s.starts_with("missing ") || s.starts_with("io: missing ")
-            || s.starts_with("unverified final") {
+            || s.starts_with("unverified final") || s == CHANGED_MEANWHILE {
             let reason = match s.as_str() {
+                CHANGED_MEANWHILE => format!("{output} was changed while this command was at work."),
                 CHANGED_PART => format!("The half file {output}.fetching was changed since."),
                 NO_JOURNAL => format!(
                     "The note {output}.fetching.json for the half file {output}.fetching is missing."
+                ),
+                CHANGED_ORIGINAL => format!("{output} has changed since the last start was stopped."),
+                LOST_ORIGINAL => format!(
+                    "{output} was there when the last start was stopped, and now it is gone."
                 ),
                 _ => "This download can't safely go on.".into(),
             };
@@ -477,6 +495,13 @@ fn run<'py>(
         None => false,
         Some(v) => v.as_bool().ok_or_else(|| option("Expected boolean overwrite"))?,
     };
+    let append = match req.get("append") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| option("Expected boolean append"))?,
+    };
+    if append && overwrite {
+        return Err(option("--append and --overwrite cannot be used together"));
+    }
     let description = house.call_method0("describe")?;
     let facts = json_of(&description)?;
     if !facts["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(name.0)) {
@@ -540,8 +565,27 @@ fn run<'py>(
         }
     }
     let item = py.import("json")?.call_method1("loads", (listing.to_string(),))?;
-    let (found, first_trade) =
-        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?;
+    let inspected = if append {
+        py.detach(|| pending.source(step, anchor)).map_err(|e| {
+            if let Some(reason) = e.strip_prefix("option: ") {
+                option(&format!(
+                    "nothing can be added to {output}: {}. It stays as it is. \
+                     Load it anew with --overwrite, or name another file.",
+                    reason.replace("{size}", size)
+                ))
+            } else {
+                io(e)
+            }
+        })?
+    } else { None };
+    let source = inspected.as_ref().and_then(|original| original.history.as_ref());
+    let prior = pending.checkpoint();
+    let window = source.as_ref().map(|s| s.overlap_ms)
+        .or_else(|| prior.and_then(|p| p["overlap_ms"].as_i64()).filter(|_| append));
+    let start = window.unwrap_or(start);
+    let (found, first_trade) = if window.is_some() { (None, None) } else {
+        first_opening(house, &item, size, start, end, clock.exchange_ms(), &mut queue)?
+    };
     let title = facts["title"].as_str().unwrap_or(name.0);
     // A journal describes the prefix actually scanned, even across adapter upgrades.
     let opening = match pending.checkpoint().and_then(|prior| prior.get("opening_ms")) {
@@ -567,6 +611,20 @@ fn run<'py>(
     };
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
+    if let Some(old) = source.filter(|s| s.last >= last) {
+        let (why, help) = if requested.is_some() {
+            ("past the last day that you named", "")
+        } else {
+            (
+                "and that bar isn't over yet",
+                " Take that row out, or load the file anew with --overwrite.",
+            )
+        };
+        return Err(option(&format!(
+            "{output} goes to {} already, {why}. It stays as it is.{help}",
+            crate::clock::opening_utc(old.last)
+        )));
+    }
     if first >= end || start >= last {
         let ticker = listing["tv"].as_str().unwrap_or(name.1);
         let why = if start >= last {
@@ -584,8 +642,7 @@ fn run<'py>(
     let quiet = facts["quiet"] == true;
     let mut download = Download { house: house.clone(), item, size: size.into(), step, anchor, clock,
                                   notify_until: requested.map(|_| last), quiet, queue };
-    let mut store = Store::start(pending).map_err(io)?;
-    let mut state = if let Some(prior) = store.checkpoint() {
+    let mut state = if let Some(prior) = pending.checkpoint() {
         prior.clone()
     } else {
         let mut initial = json!({"file":output, "bars":0, "missing_bars":0, "gaps":[], "mended":[],
@@ -598,6 +655,18 @@ fn run<'py>(
     if !state.is_object() {
         return Err(io("invalid checkpoint".into()));
     }
+    // With no earlier file, a first transfer has identical rows in either
+    // mode. Restore the counters from those rows when switching to append.
+    if window.is_none() {
+        if append {
+            state["added"] = state["bars"].clone();
+            state["changed"] = json!(0);
+        } else {
+            state.as_object_mut().unwrap().remove("added");
+            state.as_object_mut().unwrap().remove("changed");
+        }
+    }
+    state["asked_from_ms"] = json!(first);
     state["opening_ms"] = json!(opening);
     state["notes"] = notes;
     // Steps describe the current market, not the units of historical rows.
@@ -610,20 +679,86 @@ fn run<'py>(
     let mut end = state["end_ms"].as_i64().ok_or_else(|| io("missing checkpoint bound".into()))?;
     let mut cursor = state["next_ms"].as_i64().ok_or_else(|| io("missing checkpoint cursor".into()))?;
     let previous = state["requests"].as_u64().ok_or_else(|| io("missing request count".into()))?;
+    let prefix = if append && pending.checkpoint().is_some() {
+        let invalid = || io("invalid append checkpoint".into());
+        let bars = state["bars"].as_u64().ok_or_else(invalid)?;
+        let added = state["added"].as_u64().ok_or_else(invalid)?;
+        let changed = state["changed"].as_u64().ok_or_else(invalid)?;
+        let n = state.get("prefix_bars").map_or(Some(0), Value::as_u64)
+            .ok_or_else(invalid)?;
+        let original = bars.checked_sub(added).ok_or_else(invalid)?;
+        if n > original || changed > original - n || changed > 1000 {
+            return Err(invalid());
+        }
+        if window.is_some() {
+            let stop = state["append_start_ms"].as_i64().ok_or_else(invalid)?;
+            let holes = state["overlap_missing"].as_u64().ok_or_else(invalid)?;
+            if state["overlap_ms"] != start || start < 0 || !aligned(start)
+                || stop <= start || stop > cursor || !aligned(stop) || (stop-start)/step > 1000
+                || holes > state["missing_bars"].as_u64().ok_or_else(invalid)?
+                || source.is_some_and(|s| n != s.bars - s.overlap.len() as u64
+                    || original != s.bars || stop != s.last + step)
+            {
+                return Err(invalid());
+            }
+        }
+        n
+    } else { 0 };
     if cursor < first || cursor > last || last > end || end >= crate::clock::CALENDAR_END || !aligned(cursor)
         || requested.is_some_and(|limit| end != limit)
         || last != listing["end_ms"].as_i64().unwrap_or(end).min(end)
         || !aligned(last) || !aligned(end) || !state["gaps"].is_array()
         || state["bars"].as_u64().and_then(|n| n.checked_add(state["missing_bars"].as_u64()?))
-            != Some(((cursor-start)/step) as u64)
+            != Some(((cursor-start)/step) as u64 + prefix)
         || previous > i64::MAX as u64 {
         return Err(io("inconsistent download checkpoint".into()));
     }
-    if store.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY
+    if pending.checkpoint().is_some() && (state["archive_rechecks"] != ARCHIVE_POLICY
         || !state["mended"].is_array() || !state["doubtful"].is_array()
         || !state["uncompared_bars"].as_u64().is_some_and(|n| n <= state["bars"].as_u64().unwrap())) {
         return Err(io("checkpoint predates archive checks".into()));
     }
+    // A wrong market must not leave a journal that blocks the correct one.
+    let replacement = if let Some(old) = source.filter(|_| pending.checkpoint().is_none()) {
+        let stop = old.last + step;
+        let mut fresh = Vec::new();
+        for question in download.questions(cursor, stop, true)?.try_iter()? {
+            let q = question?;
+            let b = Download::bounds(&q, cursor, stop, step)?;
+            let (rows, _) = download.page(&q, cursor, b, &mut state)?;
+            fresh.extend(rows);
+            cursor = b;
+        }
+        if cursor != stop {
+            return Err(failure(py, "format", "Incomplete overlap plan", Some((cursor, stop))));
+        }
+        let update = old.merge(fresh, req["market"].as_str().unwrap(), size, title, output).map_err(io)?;
+        // Only holes in the union are missing. The venue may have omitted
+        // openings this file already contains, including its last bar.
+        let (rows, holes) = ordered(update.rows, first, stop, step, anchor, stop)
+            .map_err(|s| option(&s))?;
+        if quiet {
+            state["missing_bars"] = json!((stop - first) / step - rows.len() as i64);
+        } else {
+            for (a, b) in holes { gap(&mut state, a, b, step, "empty"); }
+        }
+        let kept = old.bars - old.overlap.len() as u64;
+        state["prefix_bars"] = json!(kept);
+        state["overlap_ms"] = json!(first);
+        state["append_start_ms"] = json!(stop);
+        state["overlap_missing"] = state["missing_bars"].clone();
+        state["added"] = json!(update.added);
+        state["changed"] = json!(update.changed);
+        state["bars"] = json!(kept + rows.len() as u64);
+        state["first_ms"] = json!(old.first);
+        state["last_ms"] = json!(old.last);
+        state["requests"] = json!(download.queue.requests);
+        state["next_ms"] = json!(stop);
+        state["plan_complete"] = json!(stop == last);
+        state["archive_rechecks"] = json!(ARCHIVE_POLICY);
+        Some((old, rows))
+    } else { None };
+    let mut store = Store::begin(pending, inspected.as_ref().map(|s| s.digest.as_str())).map_err(io)?;
     if store.checkpoint().is_some() {
         py.detach(|| check_prefix(&mut store, &state, start, first, cursor, step, quiet)).map_err(io)?;
     }
@@ -640,10 +775,17 @@ fn run<'py>(
         state["end_ms"] = json!(end);
         state["stop_ms"] = json!(last);
     }
+    if let Some((old, fresh)) = replacement {
+        py.detach(|| {
+            store.stage_prefix(old)?;
+            store.append(&fresh, &state)
+        }).map_err(io)?;
+    }
+    drop(inspected);
     if cursor < last {
         // Only the checked prefix can tell us the last saved row: the cursor
         // may be many quiet intervals later. Keep page callbacks page-only.
-        if store.checkpoint().is_some() && !store.published() {
+        if previous > 0 && !store.published() {
             let notice = progress.and_then(|callback| callback.getattr("resumed").ok())
                 .filter(|method| method.is_callable());
             if let (Some(notice), Some(ms)) = (notice, state["last_ms"].as_i64()) {
@@ -677,6 +819,9 @@ fn run<'py>(
                 state["last_ms"] = json!(rows.last().unwrap().ms);
             }
             state["bars"] = json!(state["bars"].as_u64().unwrap() + rows.len() as u64);
+            if append {
+                state["added"] = json!(state["added"].as_u64().unwrap() + rows.len() as u64);
+            }
             state["requests"] = json!(previous + download.queue.requests);
             state["next_ms"] = json!(b);
             state["plan_complete"] = json!(b == last);
@@ -685,6 +830,8 @@ fn run<'py>(
             cursor = b;
             if let Some(callback) = progress {
                 let update = PyDict::new(py);
+                update.set_item("asked_from_ms", first)?;
+                update.set_item("stop_ms", last)?;
                 update.set_item("next_ms", cursor)?;
                 update.set_item("bars", state["bars"].as_u64())?;
                 update.set_item("requests", state["requests"].as_u64())?;
@@ -700,10 +847,23 @@ fn run<'py>(
         return Err(failure(py, "format", "Incomplete question plan", Some((cursor,last))));
     }
     gap(&mut state, last, end, step, "outside");
-    if state["bars"].as_i64().unwrap() + state["missing_bars"].as_i64().unwrap() != (end-start)/step {
+    let kept = state["prefix_bars"].as_i64().unwrap_or(0);
+    if state["bars"].as_i64().unwrap() + state["missing_bars"].as_i64().unwrap() != (end-start)/step + kept {
         return Err(io("checkpoint coverage does not match the requested interval".into()));
     }
-    let (empty, runs) = py.detach(|| store.volume_summary(step, (end-start)/step)).map_err(io)?;
+    // Keep complete coverage in the journal for prefix verification. Only
+    // the final report excludes holes and still bars in the old file.
+    let beginning = if let Some(stop) = state["append_start_ms"].as_i64() {
+        let old_missing = state["overlap_missing"].as_i64().unwrap();
+        state["missing_bars"] = json!(state["missing_bars"].as_i64().unwrap() - old_missing);
+        state["gaps"].as_array_mut().unwrap().retain(|g| g["b"].as_i64().is_some_and(|b| b > stop));
+        stop
+    } else { start };
+    let (empty, runs) = if beginning == end {
+        (0, Vec::new())
+    } else {
+        py.detach(|| store.volume_since(step, (end-beginning)/step, beginning)).map_err(io)?
+    };
     state["empty_bars"] = json!(empty);
     state["empty_runs"] = json!(runs);
     // The clock belongs to this invocation. Never save its note in the
@@ -716,6 +876,9 @@ fn run<'py>(
             .push(json!(note));
     }
     state.as_object_mut().unwrap().remove("opening_ms");
+    state.as_object_mut().unwrap().remove("prefix_bars");
+    state.as_object_mut().unwrap().remove("overlap_ms");
+    state.as_object_mut().unwrap().remove("overlap_missing");
     state["sha256"] = json!(py.detach(|| store.finish()).map_err(io)?);
     py.import("json")?.call_method1("loads", (state.to_string(),))
 }

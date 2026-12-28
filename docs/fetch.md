@@ -56,8 +56,9 @@ command says that it isn't there.
 `-o FILE` names the price file. Without it the name is made of the market, the size and the
 days. It includes the exchange and keeps the letters of any alphabet. Times other than midnight
 in UTC are included too, as in `BINANCE-BTCUSDT-1m-2024-02-08T0100-2024-02-09.csv`.
-`--overwrite` lets the command replace a file that is there. `--json` prints the result
-for programs. You don't know a market's name? This lists all that fit:
+`--overwrite` lets the command replace a file that is there, and `--append` adds what is new
+to it, [every day](#the-same-file-every-day) if you like. `--json` prints the result for
+programs. You don't know a market's name? This lists all that fit:
 
 ```bash
 pineforge-fetch --markets BINANCE:pepe
@@ -99,6 +100,56 @@ A closed laptop, a lost connection, Ctrl-C: what has come stays beside your file
 `btc.csv.fetching` and `btc.csv.fetching.json`. The same command goes on from there, and the
 finished file is the same as one made in one go. To begin anew, delete these two.
 
+## The same file, every day
+
+```bash
+pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append
+```
+
+The first time, this loads everything from the first day on. After that, the same line adds
+what is new behind the last bar and says how many bars came. If it didn't run for a while, it
+fills in those days, too. It adds only at the end: for an earlier first day load the file anew
+with that day and `--overwrite`.
+
+It also asks for the end of the file once more: for up to a day of bars, at least ten and at
+most 1,000. An exchange can still fill in a minute hours later. Of each bar the one with more
+volume counts, and with the same volume the exchange's; the command says how many bars have
+changed. Nothing in front of that is touched, and no bar is taken out. If more than half of the
+file's bars with a trade are other ones at the exchange, the file belongs to another market or
+has bars of another size. The command says so and leaves it as it is.
+
+If it stops on the way, your file is whole, as it was before, and the same line goes on from
+there. While it works, it needs room on the disk for the file a second time.
+
+To let your computer do this every day, on Linux and macOS type `crontab -e` and add one line,
+with your own folder:
+
+```text
+17 1 * * * cd /home/me/prices && .venv/bin/pineforge-fetch BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append >> fetch.log 2>&1
+```
+
+On a Mac take a folder outside of Documents, Desktop and Downloads: `cron` isn't let into
+those. On Windows two lines, in PowerShell:
+
+```powershell
+$a = New-ScheduledTaskAction -Execute cmd -Argument "/c .venv\Scripts\pineforge-fetch.exe BINANCE:BTCUSDT.P 1m 2021-01-01 -o btc.csv --append >> fetch.log 2>&1" -WorkingDirectory "C:\my prices"
+Register-ScheduledTask btc-prices -Action $a -Trigger (New-ScheduledTaskTrigger -Daily -At 08:17)
+```
+
+Take a minute of your own in place of 17: at the full hour many programs ask an exchange at
+once. The computer has to be running at that time, and on Windows such a task starts only while
+you are logged in and the computer isn't running on battery. What it missed comes with the next
+run. What the command said stands in `fetch.log`, each run with its time. Look into it after the
+first day: if there is no such file, the line didn't find its folder.
+
+For a backtest of all that has come so far, name an `--end` that lies ahead, such as
+`2030-01-01T00:00:00Z`.
+
+Binance puts each month into its archive afterwards, and on a few days a year the archive
+[differs](#binance) from what Binance had answered before. A whole download compares the two;
+the daily line comes before the month is there. So load the file anew now and then, with
+`--overwrite` in place of `--append`.
+
 ## Check it, and run a strategy on it
 
 [`pineforge-check`](price-check.md) looks for what is wrong in a price file:
@@ -108,7 +159,8 @@ pineforge-check btc.csv
 ```
 
 A backtest has to know the smallest step of a price. `--market-file` writes it down for you,
-with the size step, both currencies and the point value.
+with the size step, both currencies and the point value. With `--append` only a finer step takes
+the place of the one that stands there.
 
 If you already have a `btc.csv`, use a new name for this example and put that name
 in `btc-bars.json` below.

@@ -1,4 +1,4 @@
-"""A missing daily candle does not rule out an hour, or an earlier intraday bar."""
+"""Hours can precede trade one by weeks, and a smaller bar can by hours of the same day."""
 import importlib.util
 import os
 from datetime import UTC, datetime
@@ -51,14 +51,9 @@ def test_each_size_keeps_its_own_early_bars(
     # Invented prices and volumes. For the daily size midnight is already
     # the opening of the candle containing trade one.
     rows = [(at // step * step, 17)]
-    hours = []
-    if symbol == "DOT-GBP":
-        hours = [(seconds("2021-06-01"), 23), (seconds("2021-06-14"), 29)]
-        if step == 3600:
-            rows[:0] = hours
-        elif step < 3600:
-            # A harder case than the observed hours: smaller candles in them.
-            rows[:0] = [(hours[0][0], 11), (hours[-1][0] + step, 13)]
+    if symbol == "DOT-GBP" and step == 3600:
+        # The bar of that month and of that week, which Coinbase gives as hours.
+        rows[:0] = [(seconds("2021-06-01"), 23), (seconds("2021-06-14"), 29)]
     if symbol == "PYUSD-USD" and step < DAY:
         rows.insert(0, (day, 0))
     trace = []
@@ -73,7 +68,7 @@ def test_each_size_keeps_its_own_early_bars(
             b = int(datetime.fromisoformat(args["end"][0]).timestamp()) + 1
             trace.append((width, a, b))
             # No day before trade one's UTC day has a daily candle.
-            available = rows if width == step else hours if width == 3600 else [(day, 41)]
+            available = rows if width == step else [(day, 41)]
             data = [[t, 31, 43, 37, 39, volume] for t, volume in reversed(available) if a <= t < b]
             replies[handler.path] = (200, data)
         original(handler)
@@ -96,11 +91,10 @@ def test_each_size_keeps_its_own_early_bars(
     assert calls[0] == "/products"
     if step < 3600:
         assert calls[1] == probe and len(calls) == len(trace) + 2
+        # The hours in front are the month's and the week's bar. No smaller
+        # candle lies in them, so nobody asks for them.
         assert trace.pop(0) == (DAY, start, day)
-        # For DOT the first 300 hours hold the first candle of all. Do not
-        # probe a second page just to find the other stray hour.
-        assert trace.pop(0) == (3600, start, min(day, start + 300 * 3600))
-        first = hours[0][0] if hours else day
+        first = day
     else:
         assert probe not in calls and len(calls) == len(trace) + 1
         first = start

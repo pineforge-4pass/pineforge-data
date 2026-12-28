@@ -311,7 +311,7 @@ What the program takes care of, for one that you write yourself:
 - **No old price stays after a split.** If most of the bars that it loads a second time have other values now, the
   program loads the whole file anew. If your plan no longer reaches back to the file's first bar, it stops with `plan`
   and leaves the file as it is: then begin a new file, with a later first day. A split that Massive shows more than two
-  trading days late isn't noticed. So begin a new file now and then.
+  trading days late isn't noticed. So load a new file now and then.
 - **A bar that is too new doesn't come.** It counts from a quarter of an hour after its end, because until then Massive
   can still add late trades to it. Massive says so of US shares; of coins it says nothing, and their bars wait just as
   long. A header `date` in the answer tells the time at Massive. In a browser that header can't be seen: then the reader

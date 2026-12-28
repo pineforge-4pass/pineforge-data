@@ -177,6 +177,7 @@ def test_a_program_answers_by_the_name_it_is_asked_by() -> None:
                           "day_first, day_stamp, decimal and market"),
     ({"day_stamp": "ending"}, "day_stamp is 'beginning', 'end' or 'unknown', not 'ending'"),
     ({"decimal": "comma"}, "decimal is ',' or '.', not 'comma'"),
+    ({"day_first": "no"}, "day_first is True or False, not 'no'"),
 ])
 def test_a_slip_in_an_answer_isn_t_taken_for_no_answer(
     told: dict[str, object], words: str
@@ -184,6 +185,13 @@ def test_a_slip_in_an_answer_isn_t_taken_for_no_answer(
     with pytest.raises(ValueError) as caught:
         check_file(_text(COIN), told=told)
     assert str(caught.value) == words
+
+
+def test_a_program_counts_columns_from_zero_as_the_page_says(run: Run) -> None:
+    text = _text(COIN, "timestamp,open,high,low,Settle,volume")
+    Path("coin.csv").write_text(text)
+    out, _ = run("pineforge-check coin.csv --json --column close=5 --day-stamp end", 0)
+    assert json.loads(out) == check_file(text, told={"columns": {"close": 4}, "day_stamp": "end"})
 
 
 def test_a_question_that_nothing_can_be_read_without_still_stops(run: Run) -> None:

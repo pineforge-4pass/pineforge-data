@@ -9,7 +9,11 @@ from .check import PriceCheck
 from .reader import File, _read_into
 from .report import Facts, Report
 
-_TOLD = ("clock", "closing", "columns", "day_first", "day_stamp", "decimal", "market")
+# What somebody can answer, and the answers where only these few have a meaning.
+_TOLD: dict[str, tuple[object, ...]] = {
+    "clock": (), "closing": (), "columns": (), "day_first": (True, False),
+    "day_stamp": ("beginning", "end", "unknown"), "decimal": (",", "."), "market": (),
+}
 
 
 def check_file(
@@ -29,7 +33,7 @@ def check_file(
 
 
 def _answers(told: Mapping[str, object] | None) -> dict[str, object] | None:
-    """The answers by the reader's names. A slip in one must not pass for no answer."""
+    """The answers by the reader's names. A slip must not pass for no answer, or for another."""
     if told is None:
         return None
     answers: dict[str, object] = {}
@@ -37,14 +41,12 @@ def _answers(told: Mapping[str, object] | None) -> dict[str, object] | None:
         # The report asks by the names in _TOLD; the two older spellings stay.
         name = {"dayStamp": "day_stamp", "dayFirst": "day_first"}.get(name, name)
         if name not in _TOLD:
-            known = f"{', '.join(_TOLD[:-1])} and {_TOLD[-1]}"
-            raise ValueError(f"told has no {name!r}. It can have {known}")
+            *names, last = _TOLD
+            raise ValueError(f"told has no {name!r}. It can have {', '.join(names)} and {last}")
+        if _TOLD[name] and answer is not None and answer not in _TOLD[name]:
+            *choices, last = map(repr, _TOLD[name])
+            raise ValueError(f"{name} is {', '.join(choices)} or {last}, not {answer!r}")
         answers["dayStamp" if name == "day_stamp" else name] = answer
-    stamp, sign = answers.get("dayStamp"), answers.get("decimal")
-    if stamp not in (None, "beginning", "end", "unknown"):
-        raise ValueError(f"day_stamp is 'beginning', 'end' or 'unknown', not {stamp!r}")
-    if sign not in (None, ",", "."):
-        raise ValueError(f"decimal is ',' or '.', not {sign!r}")
     return answers
 
 

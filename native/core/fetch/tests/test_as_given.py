@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from pineforge_data.cli import check, fetch
+from pineforge_data.fetch import binance
 from pineforge_data.fetch import bybit as bybit_source
 from pineforge_data.fetch import coinbase, house, okx
 from pineforge_data.fetch._types import Market
@@ -28,18 +29,21 @@ def core():
 
 
 @pytest.mark.parametrize(("venue", "symbol", "row"), [
-    (bybit_source, "BCHUSDT", [FIRST[0], "2", "4", "1", "3", "5", "15"]),
-    (coinbase, "BCH-USDT", [int(FIRST[0]) // 1000, "1", "4", "2", "3", "5"]),
-    (okx, "BCH-USDT", [FIRST[0], "2", "4", "1", "3", "5", "5", "15", "1"]),
-])
-def test_a_field_too_many_or_too_few_never_moves_a_price_into_another_column(
-    core, venue, symbol, row,
-):
+    (bybit_source, "BCHUSDT", [FIRST[0], "9", "12", "8", "10", "5", "50"]),
+    (coinbase, "BCH-USDT", [int(FIRST[0]) // 1000, 8, 12, 9, 10, 5]),
+    # A shift moves "0" into the flag: check prices before dropping an open row.
+    (okx, "BCH-USDT", [FIRST[0], "9", "12", "8", "10", "5", "50", "0", "1"]),
+    (binance, "BCHUSDT", [int(FIRST[0]), "9", "12", "8", "10", "5",
+                          int(FIRST[0]) + 59_999, "50", 3, "2", "20", "0"]),
+], ids=["bybit", "coinbase", "okx", "binance"])
+def test_json_candle_width(core, venue, symbol, row):
     a = int(FIRST[0])
     b = a + 60_000
     market = Market(symbol, "BCHUSDT", "BCH", "USDT", "spot")
     page, = venue.pages(market, "1m", a, b)
     layout = venue.layout(dict(url=page.url, a=a, b=b, tag=venue.tag(market, page)))
+    width = len(row)
+    assert layout["width"] == width
 
     def read(cells):
         body = [cells]
@@ -47,13 +51,30 @@ def test_a_field_too_many_or_too_few_never_moves_a_price_into_another_column(
             body = {key: body}
         return core.decode(json.dumps(body).encode(), layout, a, b, 60_000, b)
 
-    assert read(row) == [[a, "2", "4", "1", "3", "5"]]
-    for place in range(len(row) + 1):
-        with pytest.raises(core.FetchError, match=f"expected {len(row)} fields"):
-            read([*row[:place], "6", *row[place:]])
-    for place in range(len(row)):
-        with pytest.raises(core.FetchError, match=f"expected {len(row)} fields"):
-            read([*row[:place], *row[place + 1:]])
+    known = read(row)
+    assert known == [[a, "9", "12", "8", "10", "5"]]
+    assert read([*row, "extra"]) == known
+    assert read([*row, "extra", {"source": 2}]) == known
+
+    for i in range(width):
+        with pytest.raises(core.FetchError, match=f"expected {width} fields, found {width - 1}"):
+            read(row[:i] + row[i + 1:])
+
+    # Bybit and Coinbase cannot detect a number inserted just before volume.
+    too_wide = f"expected {width} fields, found {width + 1}"
+    for i, value in enumerate([row[0], 20, 1, 20, 20]):
+        with pytest.raises(core.FetchError, match=too_wide):
+            read([*row[:i], value, *row[i:]])
+
+    unusual = row.copy()
+    unusual[2] = "7"
+    assert read(unusual) == [[a, "9", "7", "8", "10", "5"]]
+
+    if venue is okx:
+        assert read([*row[:-1], "0", "extra"]) == []
+        assert read([*row[:-1], "2"]) == []
+        with pytest.raises(core.FetchError, match=too_wide):
+            read([*row[:-1], "2", row[-1]])
 
 
 @pytest.fixture

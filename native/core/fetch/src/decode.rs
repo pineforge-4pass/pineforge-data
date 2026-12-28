@@ -140,7 +140,8 @@ fn later_end(start: &str, end: &str, unit: &str) -> bool {
     let (Ok(open), Ok(close)) = (start.parse::<u64>(), end.parse::<u64>()) else {
         return false;
     };
-    close > open && (unit != "ms" || close < 253_402_300_800_000)
+    // Binance ends the bars of its 2017 standstill at their own opening.
+    close >= open && (unit != "ms" || close < 253_402_300_800_000)
 }
 
 fn turnover_fits(fields: &[String; 5], text: &str) -> Result<bool, String> {
@@ -476,13 +477,14 @@ mod tests {
         for (start, end) in [
             ("1735689600000", "1738367999999"),
             ("1735689600000000", "1735689659999999"),
+            ("1735689600000", "1735689600000"),
         ] {
             let line = format!("{start},0,12,8,10,3,{end},new");
             let rows = decode(line.as_bytes(), &spec).unwrap();
             assert_eq!(rows[0].ms, 1_735_689_600_000);
             assert_eq!(rows[0].fields, ["0", "12", "8", "10", "3"]);
         }
-        for end in ["1735689600000", "1735689599999", "1735689659999.0",
+        for end in ["1735689599999", "1735689659999.0",
                     "1735689659999999", "1.736e12", "not-a-time"] {
             let line = format!("1735689600000,9,12,8,10,3,{end},new");
             assert_eq!(decode(line.as_bytes(), &spec).unwrap_err(),

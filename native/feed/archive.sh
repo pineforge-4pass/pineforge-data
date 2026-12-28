@@ -60,27 +60,12 @@ OKX has moved its price stream from port 8443 to port 443 and shuts the old one 
 stop: only its log repeats \`source_retiring_reconnect\`. This one asks at the new port, and its log says why it
 connects anew and when a source gives no data. Binance and Bybit work with both.
 
-**If your strategy has been waiting without prices, look at your account first:** it holds its position all that
-time, and the bars that were missed come at once and send their orders now. The six steps say how to begin again:
-https://github.com/pineforge-4pass/pineforge-engine/issues/1810
+**Read this page before you start a run again:**
+https://github.com/pineforge-4pass/pineforge-data/releases/tag/feed-for-live-2.0.2
 
-Stop your run, then put this one in place of the old one, in the folder in which you unpacked \`pineforge-live\`:
-
-\`\`\`sh
-there=/path/to/pineforge-live/bin
-[ -e "\$there/pineforge-feed-old" ] || cp "\$there/pineforge-feed" "\$there/pineforge-feed-old"
-cp bin/pineforge-feed "\$there/"
-\`\`\`
-
-**If your strategy sends real orders and has missed more than a bar, don't go on: begin anew by step 5 of the six
-steps, after a look at your account.** Going on brings every bar that was missed, and the orders of all of them
-leave at once, at today's price. It is for a run without an address for its orders, or for one that has missed
-nothing yet.
-
-To go on where it stopped, take your own line with the same \`--state-dir\`, the same \`--ledger\` and the same
-history file. \`pineforge-feed\` gets \`--resume --output-from N\` in place of \`--start ...\`, and \`pineforge-live\`
-gets \`--from-input N\`. N is \`inputs_committed\` in the last line that \`pineforge-live\` wrote when it stopped; if
-it never got a price, N is 0. The bars that were missed come first.
+It says how to put this program in place of the old one, and when to begin anew and when to go on. If your strategy
+sends real orders, that matters: a run that has waited without prices holds its position all that time, and what it
+missed would send its orders now, at today's price.
 
 It needs a Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 and later) and the certificates in
 /etc/ssl/certs/ca-certificates.crt (package ca-certificates).

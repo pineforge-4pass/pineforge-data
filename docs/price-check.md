@@ -18,8 +18,19 @@ pineforge-check prices.csv --json
 
 The first command prints a summary and examples with line numbers. The second prints
 the same report as JSON (`price-check/1`), with up to 20 places for each finding.
-A hundred thousand rows take a few seconds, a million about a minute, ten million up to
-ten minutes and half a gigabyte of memory.
+
+On Linux (x86_64 and ARM, glibc 2.28 or newer), macOS and Windows (x86_64) a compiled part
+reads the file. On one processor of a rented Linux server it took about a second for a million
+rows and 5 to 16 seconds for ten million, the longer times while other programs were running,
+in some 30 megabytes of memory. From some 130,000 rows on it also writes a temporary file,
+about 560 megabytes for ten million rows and up to 1.9 gigabytes if they are out of order,
+which is gone when the check ends. Where there is no room for that file, the check goes on in
+memory.
+
+On other systems the check runs in Python and gives the same answers: a hundred thousand rows
+take a few seconds, a million up to a minute, ten million up to ten minutes and half a gigabyte
+of memory.
+
 To read standard input instead of opening a file, use:
 
 ```console
@@ -136,13 +147,21 @@ beside each time, the command names the answer that it didn't use.
 | has columns with other names, or two that could be the close | `--column close=Settle` or `--column close=5`, once for each column. A date in a column of its own is `--column date=1`. |
 | stamps its bars at their end | `--closing 60` for bars of 60 minutes. If the file has their beginning as well, in a column like `open_time`, leave the option out. |
 | doesn't show how long a bar is | `--bar 240` for four hours, `--bar 30S` for 30 seconds, `--bar D`, `--bar W` or `--bar M`. Four-hour bars of a share need it if a day begins with a short one, at 09:30 and then 12:00. |
-| stamps each day at a midnight | `--day-stamp beginning` if that midnight begins the day, `--day-stamp end` if it ends it. With `--day-stamp unknown` the date stays, and the report says that it is uncertain. |
+| stamps each day at a midnight | `--day-stamp beginning` if that midnight begins the day, `--day-stamp end` if it ends it. With `--day-stamp unknown` the date stays, and the report says that it is uncertain. A file that `pineforge-fetch` has written needs no answer. |
 | leaves out a minute in which nobody traded | `--gaps no-trade`, if its source promises that. Gaps then become notes. |
 | has prices that jump and come back, and you know that they are real | `--prices proven`. Such jumps then become notes. |
 | was downloaded for a certain period | `--asked-from` and `--asked-to`, as milliseconds since 1970 (13 digits) or as a time with an offset, such as `2025-01-01T00:00:00Z`. The first bar asked for is included, the end is not. Without them the check can't tell whether a download stopped early. |
 
 `--day-stamp end` uses the calendar day before that midnight, even on a weekend. A
 column called `close_time` alone does not establish which day the bar describes.
+Without an answer the check goes on as with `unknown` and puts the question at the top.
+With `--json` the report stops at the question.
+
+Milliseconds under the header `timestamp,open,high,low,close,volume` are taken as the
+beginning of each day, unless the weekdays in the file say something else. The command
+tells you so. `check_file` and `--json` read them in the same way, and their report doesn't
+mention it. If such a file comes from elsewhere and its times mark the end of the day, say so
+yourself: `--day-stamp end`, or `told={"day_stamp": "end"}` in Python.
 
 The bars may stand oldest first or newest first, in a file of any length. Rows
 without a volume may end at the close, if the whole file has none or if Excel left
@@ -183,6 +202,10 @@ with open("prices.csv", "rb") as stream:
     report = check_file(stream, facts=facts)
 print(report_text(report))
 ```
+
+`told` takes the answers for which the command has options, such as
+`told={"clock": "UTC", "day_first": True}`. It counts columns from 0, the command and the
+report from 1: `{"columns": {"close": 4}}` means the same as `--column close=5`.
 
 `report` is a dictionary. Its `data` gives the bar count, length, first and last
 opening in UTC, and whether any volume was present. `findings` carries grades,

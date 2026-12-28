@@ -165,7 +165,14 @@ def main() -> None:
         new.use(args.tag, version)
         if args.tag != PLAIN:
             parts = (tries / "parts.txt").read_text(encoding="utf-8").splitlines()
-            if "fetch" in parts:
+            extra_disk = sys.platform in {"darwin", "linux"}
+            if "check" in parts:
+                for script in ("scratch_platform.py", "compare_check.py"):
+                    probe = (new.programs / "python", "-I", "-B", tries / script)
+                    run(*probe)
+                    if extra_disk:
+                        run("bash", tries / "with_exfat.sh", *probe)
+            if "fetch" in parts and extra_disk:
                 # Allow the trial's sibling helper, but no user site or PYTHONPATH.
                 probe = (new.programs / "python", "-Es", tries / "exfat_download.py")
                 run(*probe)

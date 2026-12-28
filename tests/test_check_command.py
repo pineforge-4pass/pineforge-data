@@ -284,12 +284,11 @@ def test_day_stamp_question_and_printed_answers(run: Run) -> None:
     command = "pineforge-check prices.csv --facts facts.json"
     report = json.loads((question / "report.json").read_bytes())
     assert json.loads(run(command + " --json", 1)) == report
-    words = run(command, 1)
-    hint = words.splitlines()[-1]
-    assert words == report_text(report) + "\n" + hint + "\n"
-    answers = re.split(", | or ", hint.removeprefix("Say it with ").removesuffix("."))
-    assert answers == ["--day-stamp beginning", "--day-stamp end", "--day-stamp unknown"]
-    for answer in answers:
+    words = run(command, 0).splitlines()
+    assert words[1:3] == [f"  {command} --day-stamp beginning", f"  {command} --day-stamp end"]
+    unknown = json.loads((cases / "day-stamp-unknown" / "report.json").read_bytes())
+    assert "\n".join(words[4:]) == report_text(unknown)
+    for answer in ("--day-stamp beginning", "--day-stamp end", "--day-stamp unknown"):
         case = cases / ("day-stamp-" + answer.split()[1])
         expected = json.loads((case / "report.json").read_bytes())
         assert run(f"{command} {answer}", 0) == report_text(expected) + "\n"

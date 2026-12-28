@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import sys
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from itertools import chain
 from math import isclose
 from pathlib import Path
+from shutil import which
+from subprocess import list2cmdline
 from typing import BinaryIO, TextIO
 
 from ..price_check import Facts, Fault, Report, Row, Values, check_file, report_text
@@ -451,6 +455,38 @@ def _columns_line(layout: Layout, column: TimeColumn) -> str | None:
     return f"The columns were read like this: {words}."
 
 
+def _started() -> str:
+    """This command as it was started, or its name alone where a shell finds it by that."""
+    name, path = "pineforge-check", sys.argv[0]
+    if Path(path).stem != name:
+        return name  # python -m, or a program of somebody's own
+
+    def place(script: str) -> str:
+        return os.path.normcase(os.path.realpath(script)).removesuffix(".exe")
+
+    found = which(name)
+    if found and place(found) == place(path):
+        return name
+    if os.name == "nt":  # its starter names the whole path, however it was typed
+        with suppress(ValueError):  # another drive
+            path = min(path, os.path.join(".", os.path.relpath(path)), key=len)
+    return path
+
+
+def _day_question(argv: Sequence[str], reader: _Reader) -> str:
+    """What stands on top when a file of days leaves open which end of the day its times mark."""
+    write = list2cmdline if os.name == "nt" else shlex.join
+    end = argv.index("--") if "--" in argv else len(argv)  # behind it only the file's name counts
+    said = [write([_started(), *argv[:end], "--day-stamp", answer, *argv[end:]])
+            for answer in ("beginning", "end")]
+    question = "Does the time on each daily bar mark the beginning or the end of that day?"
+    if reader.midnight or reader.mark:
+        question = ("Each daily bar in this file has a midnight as its time. "
+                    "Does that midnight begin the day or end it?")
+    return (f"{question} The file doesn't say. If you know, use one of these commands:\n"
+            f"  {said[0]}\n  {said[1]}\nWithout an answer, the check finds this:")
+
+
 def _say(text: str) -> None:
     """Print a column's name in another form where the console can't write it."""
     encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
@@ -515,6 +551,20 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Write the report, or the help when asked, to standard output and return the exit status."""
+    try:
+        return _check(argv)
+    except KeyboardInterrupt:
+        print("stopped.", file=sys.stderr)
+        # Python ends itself by the same signal, so that a loop in a shell stops with it.
+        # One line has said it: only the list of calls is left out.
+        others = sys.excepthook
+        sys.excepthook = lambda kind, value, calls: (
+            None if issubclass(kind, KeyboardInterrupt) else others(kind, value, calls)
+        )
+        raise
+
+
+def _check(argv: list[str] | None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     start, end = args.asked_from, args.asked_to
@@ -529,6 +579,10 @@ def main(argv: list[str] | None = None) -> int:
             pieces = _pieces(stream)
             sample = next(pieces, b"")
             reader = _first_look(sample, facts, told, args.bar)
+            # A program that asks for the report gets the question. A person gets the rest, too.
+            unsaid = not args.json and reader.result.question == "day_stamp"
+            if unsaid:
+                told["dayStamp"] = "unknown"
             if reader.closing is None:
                 told.pop("closing", None)
             named = args.bar or "closing" in told
@@ -554,11 +608,17 @@ def main(argv: list[str] | None = None) -> int:
     if _outside_the_period(report, start, end):
         passed_by.append("The file has bars outside the period that you named with --asked-from "
                          "and --asked-to.")
+    if reader.day_answer == "beginning" and args.day_stamp is None:
+        passed_by.append("Each time was read as the beginning of its day, as pineforge-fetch "
+                         "writes it. If this file comes from elsewhere and its times mark the end "
+                         "of the day, add --day-stamp end.")
     if args.json:
         print(json.dumps(report))
         for line in passed_by:
             print("pineforge-check: " + line, file=sys.stderr)
     else:
+        if unsaid:
+            _say(_day_question(sys.argv[1:] if argv is None else argv, reader))
         print(report_text(report, told=told))
         for hint in _hints(report, args, reader, sample, told):
             _say(hint)

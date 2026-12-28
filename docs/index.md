@@ -36,7 +36,8 @@ exchange / CSV / database
 ## Package boundaries
 
 - `pineforge-data` owns external data integration. Its wheels for Linux, macOS and
-  Windows carry a compiled downloader; everything else in it is Python.
+  Windows carry compiled parts for the downloader and the price check; everything else in
+  it is Python.
 - `pineforge-release` owns Pine transpilation, C++ compilation, and the engine
   runtime image.
 - `pineforge-engine` receives normalized arrays and must not depend on provider

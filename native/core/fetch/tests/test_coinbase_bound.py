@@ -59,8 +59,9 @@ def test_isolated_minute(monkeypatch, tmp_path, coinbase, case):
 
     monkeypatch.setattr(loopback.Origin, "do_GET", serve)
     path = tmp_path / "mist.csv"
-    end = minute if case == "before" else minute + 60
-    req = dict(market="COINBASE:MISTUSD", size="1m", start_ms=(minute-60)*1000,
+    end = minute // DAY * DAY if case == "before" else minute + 60
+    start = end - 60 if case == "before" else minute - 60
+    req = dict(market="COINBASE:MISTUSD", size="1m", start_ms=start*1000,
                end_ms=end*1000, output=str(path))
     with loopback.server(replies) as calls:
         if case == "before":
@@ -68,7 +69,9 @@ def test_isolated_minute(monkeypatch, tmp_path, coinbase, case):
                 core.fetch(req, adapter)
             assert exc.value.exit_code == 2
             assert "Its first trade was at 2015-01-08 01:24 (UTC)" in str(exc.value)
-            assert calls == ["/products", PROBE] and not list(tmp_path.iterdir())
+            assert calls == ["/products", PROBE, candles(DAY, end - DAY, end),
+                             candles(3600, end - 3600, end)]
+            assert not list(tmp_path.iterdir())
             return
         result = core.fetch(req, adapter)
     assert calls[:2] == ["/products", PROBE] and len(calls) == len(trace) + 2
@@ -77,12 +80,8 @@ def test_isolated_minute(monkeypatch, tmp_path, coinbase, case):
     assert path.read_text().splitlines() == [
         "timestamp,open,high,low,close,volume", f"{minute*1000},3,5,1,4,{(minute//60)%19+1}",
     ]
-    if case == "floor":
-        assert trace == [(60, minute, end)]
-        assert result["gaps"] == [dict(a=(minute-60)*1000, b=minute*1000, count=1, kind="outside")]
-    else:
-        assert trace == [(60, minute-60, end)] * 2
-        assert result["gaps"] == []
+    assert trace == [(60, minute-60, end)] * 2
+    assert result["gaps"] == []
 
 
 def candles(step, a, b):
@@ -91,6 +90,59 @@ def candles(step, a, b):
 
     query = urlencode(dict(granularity=step, start=stamp(a), end=stamp(b - 1)))
     return f"/products/MIST-USD/candles?{query}"
+
+
+def test_stop_during_hour_checks_preserves_the_saved_prefix(monkeypatch, tmp_path, coinbase):
+    core, adapter, loopback, replies = coinbase
+    day = int(datetime(2021, 6, 16, tzinfo=UTC).timestamp())
+    start = day - 301 * 3600 + 60
+    end = day + 301 * 60
+    replies[PROBE] = (200, [dict(trade_id=1, time="2021-06-16T03:19:40Z")])
+    history = [candles(DAY, start // DAY * DAY, day),
+               candles(3600, day - 301 * 3600, day - 3600),
+               candles(3600, day - 3600, day)]
+    for url in history:
+        replies[url] = (200, [])
+    rows = [[t, 1, 5, 3, 4, t - day + 1] for t in range(day, end, 60)]
+    pages = [candles(60, day, day + 299 * 60), candles(60, day + 299 * 60, end)]
+    replies[pages[0]] = (200, rows[:299][::-1])
+    replies[pages[1]] = (200, rows[299:][::-1])
+    path = tmp_path / "mist.csv"
+    part = tmp_path / "mist.csv.fetching"
+    journal = tmp_path / "mist.csv.fetching.json"
+    request = dict(market="COINBASE:MISTUSD", size="1m", start_ms=start * 1000,
+                   end_ms=end * 1000, output=str(path))
+    classify = adapter.classify
+
+    def stop_on_hour(question, *args):
+        if question["url"].endswith(history[1]):
+            raise KeyboardInterrupt
+        return classify(question, *args)
+
+    def cut(progress):
+        raise KeyboardInterrupt
+
+    with loopback.server(replies) as calls:
+        with pytest.raises(KeyboardInterrupt):
+            core.fetch(request, adapter, cut)
+        assert calls == ["/products", PROBE, *history, pages[0]]
+        saved = part.read_bytes(), journal.read_bytes()
+        calls.clear()
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(adapter, "classify", stop_on_hour)
+            with pytest.raises(KeyboardInterrupt):
+                core.fetch(request, adapter)
+        assert calls == ["/products", PROBE, *history[:2]]
+        assert not path.exists() and (part.read_bytes(), journal.read_bytes()) == saved
+        calls.clear()
+        core.fetch(request, adapter)
+        assert calls == ["/products", PROBE, *history, pages[1]]
+        fresh = tmp_path / "fresh.csv"
+        core.fetch(dict(request, output=str(fresh)), adapter)
+    raw = b"timestamp,open,high,low,close,volume\n" + b"".join(
+        f"{t * 1000},3,5,1,4,{volume}\n".encode() for t, *_, volume in rows
+    )
+    assert path.read_bytes() == fresh.read_bytes() == raw
 
 
 @pytest.mark.parametrize("case", [

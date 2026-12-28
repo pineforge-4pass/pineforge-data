@@ -73,7 +73,7 @@ class Market:
 
         return [(at, price, volume(at)) for at in self.right if first <= at < end and at <= now]
 
-    def answers(self, monkeypatch, now, *, header=True, status="OK", free=False):
+    def answers(self, monkeypatch, now, *, header=True, status="OK", free=False, since=0):
         """A function that answers as Massive does at that moment, and the moment of its prices."""
         monkeypatch.setattr(time, "time_ns", lambda: now * 1_000_000)
         monkeypatch.setattr(time, "time", lambda: now / 1000)
@@ -86,7 +86,7 @@ class Market:
             if self.busy:
                 self.busy -= 1
                 return 429, {"retry-after": "40"}, b""
-            if free and last >= _evening(now):
+            if first < since or (free and last >= _evening(now)):
                 return 403, {}, b""
             rows = [dict(t=at, o=p, h=p + 1, l=p - 1, c=p, v=v)
                     for at, p, v in self.says(seen, first, last + 1)]
@@ -174,17 +174,46 @@ def test_after_a_split_everything_comes_anew(guide, monkeypatch, tmp_path):
     assert prices == [{80}, {8}, {8}]
 
 
-def test_a_later_first_day_takes_nothing_away_before_a_split(guide, monkeypatch, tmp_path):
-    """A plan that doesn't reach back to the first day any more makes people give a later one."""
+LATER = _ms(BEGIN + timedelta(21))
+
+
+# The second one: the bars of the first evening are all others on the next day, without a split.
+@pytest.mark.parametrize("starts", [
+    [(20 * DAY + 22 * HOUR, FIRST), (29 * DAY, LATER), (31 * DAY, LATER), (32 * DAY, LATER)],
+    [(DAY + 6 * MINUTE, FIRST), (2 * DAY + 22 * HOUR, FIRST + DAY), (4 * DAY, FIRST + 4 * DAY)],
+])
+def test_a_later_first_day_takes_no_bar_away(guide, monkeypatch, tmp_path, starts):
     market, path = Market(), tmp_path / "xmpl.csv"
     market.split = _ms(BEGIN + timedelta(30), 4, NEW_YORK)
-    later = _ms(BEGIN + timedelta(21))  # behind the end of the file that the first start makes
-    for n, first, begins in [(20, FIRST, FIRST), (29, later, FIRST), (31, later, later),
-                             (32, later, later)]:
-        source, seen = market.at(monkeypatch, FIRST + n * DAY + 22 * HOUR)
+    for moment, first in starts:
+        source, seen = market.at(monkeypatch, FIRST + moment)
         parts = asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", first))
-        # After the split no bar with an old price stays, whatever the first day is.
-        assert _file(path) == market.says(seen, begins, parts[-1]["covered_through_ms"])
+        assert _file(path) == market.says(seen, FIRST, parts[-1]["covered_through_ms"])
+
+
+def test_a_split_behind_the_reach_of_the_plan_leaves_the_file_alone(guide, monkeypatch, tmp_path):
+    market, path, new = Market(), tmp_path / "xmpl.csv", tmp_path / "new.csv"
+    market.split = _ms(BEGIN + timedelta(30), 4, NEW_YORK)
+    source, _ = market.at(monkeypatch, FIRST + 29 * DAY)
+    asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
+    before = path.read_bytes()
+    source, seen = market.at(monkeypatch, FIRST + 31 * DAY, since=LATER)
+    with pytest.raises(Refusal) as error:
+        asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", LATER))
+    assert error.value.code == "plan" and path.read_bytes() == before
+    parts = asyncio.run(guide["grow"](source, new, "stock", "XMPL", "15m", LATER))
+    assert _file(new) == market.says(seen, LATER, parts[-1]["covered_through_ms"])
+
+
+def test_an_earlier_end_takes_no_bar_away(guide, monkeypatch, tmp_path):
+    market, path = Market(), tmp_path / "xmpl.csv"
+    source, _ = market.at(monkeypatch, FIRST + 18 * DAY + 22 * HOUR)
+    asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST))
+    before = path.read_bytes()
+    until = guide["last_evening"]()
+    assert until < _file(path)[-1][0]
+    asyncio.run(guide["grow"](source, path, "stock", "XMPL", "15m", FIRST, until))
+    assert path.read_bytes() == before
 
 
 def test_a_quiet_share_goes_on_when_its_last_bar_was_taken_out(guide, monkeypatch, tmp_path):

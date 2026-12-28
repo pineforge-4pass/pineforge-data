@@ -31,6 +31,28 @@ def origin(monkeypatch):
     return core, loopback
 
 
+def test_a_bar_from_the_future_is_refused_with_a_way_out(monkeypatch, tmp_path, origin):
+    core, loopback = origin
+    adapter = house("COINBASE")
+    monkeypatch.setattr(adapter.source, "HOSTS", ["localhost"])
+    monkeypatch.setattr(adapter.source, "_PRODUCTS", "https://localhost/products")
+    product = dict(id="MIST-USD", base_currency="MIST", quote_currency="USD",
+                   quote_increment="0.01", base_increment="0.001")
+    path = tmp_path / "daily.csv"
+    rows = "".join(f"{ms},2,5,1,4,1\n" for ms in (OLD, 4_070_908_800_000))
+    path.write_text("timestamp,open,high,low,close,volume\n" + rows)
+    old = path.read_bytes()
+    req = dict(market="COINBASE:MISTUSD", size="1h", start_ms=OLD, end_ms=None,
+               output=str(path), append=True, overwrite=False)
+    with loopback.server({"/products": (200, [product])}), pytest.raises(core.FetchError) as bad:
+        core.fetch(req, adapter)
+    assert bad.value.exit_code == 2 and path.read_bytes() == old
+    assert str(bad.value) == (
+        f"{path} goes to 2099-01-01 00:00 (UTC) already, and that bar isn't over yet. It stays as "
+        "it is. Take that row out, or load the file anew with --overwrite."
+    )
+
+
 @pytest.mark.parametrize("case", [
     "append", "resume", "stale", "wrong", "half", "shorter", "alias", "flags",
     "added", "changed", "torn", "grid",
@@ -95,7 +117,8 @@ def test_append(monkeypatch, tmp_path, origin, case):
             if case == "grid":
                 assert "line 3 begins at 2025-02-01 22:01, and no bar of 1h does" in str(bad.value)
             if case == "shorter":
-                assert "goes to 2025-02-02 23:00 (UTC) already" in str(bad.value)
+                assert str(bad.value).endswith("goes to 2025-02-02 23:00 (UTC) already, past the "
+                                               "last day that you named. It stays as it is.")
             # An unaccepted market must not claim this file against the
             # corrected command or leave a half download behind.
             assert list(tmp_path.iterdir()) == [path]

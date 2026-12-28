@@ -612,13 +612,16 @@ fn run<'py>(
     let first = opening.unwrap_or(start).max(start);
     let last = listing["end_ms"].as_i64().unwrap_or(end).min(end);
     if let Some(old) = source.filter(|s| s.last >= last) {
-        let why = if requested.is_some() {
-            "past the last day that you named"
+        let (why, help) = if requested.is_some() {
+            ("past the last day that you named", "")
         } else {
-            "and that bar isn't over yet"
+            (
+                "and that bar isn't over yet",
+                " Take that row out, or load the file anew with --overwrite.",
+            )
         };
         return Err(option(&format!(
-            "{output} goes to {} already, {why}. It stays as it is.",
+            "{output} goes to {} already, {why}. It stays as it is.{help}",
             crate::clock::opening_utc(old.last)
         )));
     }

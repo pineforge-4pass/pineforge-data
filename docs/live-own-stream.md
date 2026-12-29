@@ -216,8 +216,8 @@ stand there under "Before you name an address for the orders", in their order.
   also after a restart of its own, wait for a number that is missing, and wake you: until you have it sent, every later order
   waits, an exit too;
 - begin a new file with each new ledger, for that one counts from 1 again: with the old file it would leave the new orders
-  out, and nothing says so. With the program below another ending behind the address does the same, such as `/2`,
-  and a word that you type before the new run begins (step 5 has both).
+  out, and nothing says so. With the program below another ending behind the address does the same, such as `/2`
+  (step 5), and a word that you type right behind the stop of the old run (step 3).
 
 [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) is a small one that
 does the first two, **but it only prints until you have written into its `cry()` what wakes you, a mail or a message to your
@@ -273,8 +273,8 @@ row in `warmup.csv`, so an average over bars can come out otherwise.
 
 **For real orders go on in that same folder (step 5):** stop the command and start it once more, with the address, with
 another name for the ledger, `--ledger orders.sqlite`, and with a new file for your receiver (with `live/receiver.py` write
-`/2` behind the address instead, and `/3` the next time: for it that is another run; and type the word of step 5 first, for
-orders of the old run can still wait there). `sent.jsonl` and `warmup.csv`
+`/2` behind the address instead, and `/3` the next time: for it that is another run; the word of step 3 has left out what of
+the old run still waited there). `sent.jsonl` and `warmup.csv`
 stay as they are: the trades since step 3 began have to come once more. **From the stop of the old run until step 5 no order
 leaves, no stop either: if your account holds something in that time, watch it yourself.**
 

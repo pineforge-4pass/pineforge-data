@@ -6,14 +6,14 @@ You have trades of your own: a broker's connection, a recording, a program.
 ## Get the runner
 
 You need Linux on x86-64 and Docker. Take an empty folder and Bash. If a line fails, stop there.
-The files are those of the [runner's release](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/v2.0.2).
+The files are those of [the runner 2.0.2 with one repair](https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired).
 
 ```sh
-curl -sSfLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v2.0.2/pineforge-live-v2.0.2-linux-x86_64.tar.gz
-curl -sSfLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/v2.0.2/pineforge-live-v2.0.2-linux-x86_64.tar.gz.sha256
-sha256sum -c pineforge-live-v2.0.2-linux-x86_64.tar.gz.sha256
-tar -xzf pineforge-live-v2.0.2-linux-x86_64.tar.gz
-export PATH="$PWD/pineforge-live-v2.0.2-linux-x86_64/bin:$PATH"
+curl -sSfLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/live-2.0.2-repaired/pineforge-live-2.0.2-repaired-linux-x86_64.tar.gz
+curl -sSfLO https://github.com/pineforge-4pass/pineforge-engine/releases/download/live-2.0.2-repaired/pineforge-live-2.0.2-repaired-linux-x86_64.tar.gz.sha256
+sha256sum -c pineforge-live-2.0.2-repaired-linux-x86_64.tar.gz.sha256
+tar -xzf pineforge-live-2.0.2-repaired-linux-x86_64.tar.gz
+export PATH="$PWD/pineforge-live-2.0.2-repaired-linux-x86_64/bin:$PATH"
 ```
 
 ## Build the strategy
@@ -227,12 +227,12 @@ your bridge itself works on one order after the other.
 **The runner tries an order three times and then gives it up:** within some ten seconds if nobody listens at the address,
 within some twenty if your program stays silent. An answer from 200 to 299 counts as taken; after any other it doesn't try
 again at all. **A stop, also by Ctrl-C, gives up the tries that are still open, so an order can be lost behind a single one.**
-The screen says `webhook_delivery_error` for each attempt, and `webhook_failures` in the last line counts them. The next start
-says nothing of it and doesn't send the order, and if it was the last one, your program can't see that it is missing. So look
-for these words at each stop, before you start again; in the last minute before it one line is enough. With the runner stopped
-`pineforge-live redeliver` sends what was lost, at today's price. **Never leave out its `--failed-only`, not even if the
-runner's own last line does: it would send every order of the run again.** The command, and how to let it run every minute
-beside the runner, stand in the same list, under "Orders that leave at one moment, in their order".
+If it was the last one, your program can't see that it is missing. **So read the runner's last lines at each stop, before you
+start again, and its first ones at each start:** they name the orders that haven't arrived, and the command that sends just
+these, at today's price; type it with the runner stopped. How to let such a command run every minute beside the
+repaired runner stands in the same list, under "Orders that leave at one moment, in their order". **Is yours the one from
+2.0.2, without the repair? Take the one from the top of this page in its place, your ledger stays:** the old one says nothing of
+such orders, and its `redeliver` without `--failed-only` sends every order of the run again.
 
 **Use `redeliver` only if your program waits for the missing number and leaves out a number that it has had, and you haven't
 dealt that order by hand.** If you have, do steps 3 and 5 again, with the run stopped: your program would wait for that

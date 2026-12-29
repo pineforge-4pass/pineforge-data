@@ -13,7 +13,8 @@ No Git submodules, local C++ compiler, or engine checkout is required.
 ## Install
 
 Install CCXT support for crypto exchanges. On Ubuntu and Debian first:
-`sudo apt install python3-venv`.
+`sudo apt install python3-venv`. Ubuntu 22.04 comes with Python 3.10, which is
+too old: install `python3.11-venv` there, and write `python3.11 -m venv .venv` below.
 
 ```bash
 python3 -m venv .venv

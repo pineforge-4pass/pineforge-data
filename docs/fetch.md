@@ -21,7 +21,8 @@ that comes with Apple's developer tools usually is, take a newer one from
 [python.org](https://www.python.org/downloads/).
 
 On Linux and macOS, use a virtual environment. On Ubuntu and Debian first:
-`sudo apt install python3-venv`.
+`sudo apt install python3-venv`. Ubuntu 22.04 comes with Python 3.10, which is
+too old: install `python3.11-venv` there, and write `python3.11 -m venv .venv` below.
 
 ```bash
 python3 -m venv .venv

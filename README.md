@@ -43,7 +43,9 @@ and normalizing data does not use Docker.
 
 Use a virtual environment: recent systems, Ubuntu 24.04 among them, have no
 `python` and refuse `pip` in the system's Python (`externally-managed-environment`).
-On Ubuntu and Debian first: `sudo apt install python3-venv`.
+On Ubuntu and Debian first: `sudo apt install python3-venv`. Ubuntu 22.04 comes with
+Python 3.10, which is too old: install `python3.11-venv` there, and write
+`python3.11 -m venv .venv` below.
 
 ```bash
 python3 -m venv .venv
@@ -205,7 +207,9 @@ Community providers are welcome. Keep vendor SDKs and schemas inside the
 adapter, resolve instruments through the upstream market catalog, normalize
 timestamps to Unix milliseconds, and add deterministic offline tests.
 
-On Ubuntu and Debian first: `sudo apt install python3-venv`.
+On Ubuntu and Debian first: `sudo apt install python3-venv`. Ubuntu 22.04 comes with
+Python 3.10, which is too old: install `python3.11-venv` there, and write
+`python3.11 -m venv .venv` below.
 
 ```bash
 git clone https://github.com/pineforge-4pass/pineforge-data.git

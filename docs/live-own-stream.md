@@ -246,8 +246,7 @@ still holds a position that nobody closes any more.
 ## Stop, and go on later
 
 **If the runner has an address for real orders, decide before you start again:** what you missed sends its orders now, at
-today's price, as late as the stop was long, and all at one moment: they can reach you the wrong way round. Behind a stop of
-a minute or more the runner first says how many there are and how old the oldest price is, and sends them thirty seconds later
+today's price, as late as the stop was long, and all at one moment: they can reach you the wrong way round. If one of these orders comes out of a price that is a minute old or more, the runner first says how many there are and how old the oldest price is, and sends them thirty seconds later
 (after a long stop in several goes, each named by itself); Ctrl-C in that time keeps them back. If that is too late, **if your receiver doesn't leave out a number that it has had (an order that was on its way at the stop comes a second
 time),** or if it doesn't act on them in the order of their `sequence`, begin anew by steps 3 and 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), for your account still holds what the

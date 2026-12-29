@@ -27,6 +27,7 @@ exchange / CSV / database
 | Understand instruments, contracts, bars, trades, and macro vintages | [Data model](data-model.md) |
 | Choose a provider and open its API guide | [Provider catalog](providers.md) |
 | Configure local and remote raw-Pine backtests | [Backtesting](backtesting.md) |
+| Run a strategy live on trades of your own | [Feed your own trades](live-own-stream.md) |
 | Deploy and operate the concurrent FastAPI service | [FastAPI server](server.md) |
 | Implement a new exchange or broker adapter | [Provider contract](provider-contract.md) |
 | Look up Python signatures, types, and docstrings | [Python API reference](api/index.md) |

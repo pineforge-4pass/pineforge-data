@@ -1,0 +1,4 @@
+//@version=6
+strategy("Observe a minute", overlay=true, calc_on_every_tick=true)
+if barstate.isconfirmed and bar_index > 0
+    log.info("OBSERVED " + str.tostring(time) + " " + str.tostring(open) + "/" + str.tostring(high) + "/" + str.tostring(low) + "/" + str.tostring(close) + "/" + str.tostring(volume))

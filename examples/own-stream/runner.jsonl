@@ -1,0 +1,5 @@
+{"type":"tick","ts":720000,"seq":1,"price":43,"qty":1}
+{"type":"tick","ts":735000,"seq":2,"price":68,"qty":1}
+{"type":"tick","ts":750000,"seq":3,"price":42,"qty":1}
+{"type":"tick","ts":765000,"seq":4,"price":67,"qty":1}
+{"type":"time","ts":780000}

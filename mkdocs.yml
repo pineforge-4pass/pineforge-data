@@ -89,6 +89,7 @@ nav:
   - Backtesting:
       - Harness and reports: backtesting.md
       - FastAPI server: server.md
+  - Live, with your own trades: live-own-stream.md
   - API reference:
       - Overview: api/index.md
       - Models: api/models.md

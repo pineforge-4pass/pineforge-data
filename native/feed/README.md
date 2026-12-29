@@ -615,7 +615,7 @@ connects (a connection the venue accepts but closes before any frame counts as
 failed), or about 7 seconds of failed REST attempts, end with 20 and the
 verified cursor retained. Run the feed under a supervisor (a systemd unit with
 `Restart=on-failure`, or a container restart policy) that restarts on 20 with
-backoff, as `--resume --output-from N` with the runner's committed count. With real
+backoff, as `--resume --output-from N` with the runner's committed count. If feed and run stand in one line with a pipe between them, write `set -o pipefail` in front of it, in a script that `bash` runs and that ends with this line: else the supervisor sees only the run's end, which is 0 when the feed has given up; it starts nothing again and tells nobody, and your position stays open. And read first what the live guide says on a run that a service starts, above all where its ledger has to lie: ["Service operation"](https://github.com/pineforge-4pass/pineforge-engine/blob/docs-live/runner/README.md#service-operation). With real
 orders, let it stop trying after the delay that you can bear, **and let it tell you:**
 while nothing runs, no stop and no target leaves, and what was missed sends its
 orders late (see "Durability and restart").

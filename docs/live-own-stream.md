@@ -215,7 +215,7 @@ stand there under "Before you name an address for the orders", in their order.
 - act on the orders by their `sequence`, on each number once, wait for a number that is missing, and wake you: until you have
   it sent, every later order waits, an exit too;
 - begin a new file with each new ledger, for that one counts from 1 again: with the old file it would leave the new orders
-  out, and nothing says so.
+  out, and nothing says so. With the program below another ending behind the address does the same, such as `/2`.
 
 [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) is a small one that
 does the first two, **but it only prints until you have written into its `cry()` what wakes you, a mail or a message to your
@@ -270,7 +270,8 @@ there. The one that it really had is lost. Its bars can differ, too: a minute wi
 row in `warmup.csv`, so an average over bars can come out otherwise.
 
 **For real orders go on in that same folder (step 5):** stop the command and start it once more, with the address, with
-another name for the ledger, `--ledger orders.sqlite`, and with a new file for your receiver. `sent.jsonl` and `warmup.csv`
+another name for the ledger, `--ledger orders.sqlite`, and with a new file for your receiver (with `live/receiver.py` write
+`/2` behind the address instead, and `/3` the next time: for it that is another run). `sent.jsonl` and `warmup.csv`
 stay as they are: the trades since step 3 began have to come once more. **From the stop of the old run until step 5 no order
 leaves, no stop either: if your account holds something in that time, watch it yourself.**
 

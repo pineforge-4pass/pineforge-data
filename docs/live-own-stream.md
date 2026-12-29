@@ -215,7 +215,8 @@ stand there under "Before you name an address for the orders", in their order.
 - act on the orders by their `sequence`, on each number once, wait for a number that is missing, and wake you: until you have
   it sent, every later order waits, an exit too;
 - begin a new file with each new ledger, for that one counts from 1 again: with the old file it would leave the new orders
-  out, and nothing says so. With the program below another ending behind the address does the same, such as `/2`.
+  out, and nothing says so. With the program below another ending behind the address does the same, such as `/2`
+  (step 5 says what to do with orders that still wait there).
 
 [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) is a small one that
 does the first two, **but it only prints until you have written into its `cry()` what wakes you, a mail or a message to your

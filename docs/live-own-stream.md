@@ -45,7 +45,8 @@ docker run --rm --user "$(id -u):$(id -g)" \
 cp "$library/strategy.so" strategy.so
 ```
 
-Look for `build complete; engine step not started`. After every change of the strategy, build it again like this.
+Look for `build complete; engine step not started`. After every change of the strategy, build it again like this,
+in the folder with your `warmup.csv`.
 
 ## Close a minute by hand
 
@@ -202,6 +203,42 @@ closed, and start it again in the same folder with this option more. The ledger 
 If your source is slow, wait a second or two before you say the close: a trade from before it that comes behind it stops
 the program (`Time went backwards`), and again at every start. So let `trades()` leave out one that comes later still.
 
+## Orders to an address
+
+Nothing on this page sends an order anywhere. Before you give the runner an address for real orders (`--webhook-url`), read
+[what is still open in live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), and do the six steps that
+stand there under "Before you name an address for the orders", in their order.
+
+**An order can come twice, also after a plain Ctrl-C, and one can be missing.** So the program at that address has to
+
+- answer with 200 as soon as it has written a message down, and act on it then: the runner waits five seconds for an answer;
+- act on the orders by their `sequence`, on each number once, wait for a number that is missing, and wake you: until you have
+  it sent, every later order waits, an exit too;
+- begin a new file with each new ledger, for that one counts from 1 again: with the old file it would leave the new orders
+  out, and nothing says so.
+
+[`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) is a small one that
+does the first two, **but it only prints until you have written into its `cry()` what wakes you, a mail or a message to your
+phone;** it keeps its file, `orders.db`, in the folder in which you start it. **If the address isn't a program of your own,
+but a bridge to your broker, put this one in front of it:** the runner sends to it, and the call to your bridge goes into its
+`act()`. What `act()` has to say if the bridge refuses the order or doesn't answer stands at its top. That holds as far as
+your bridge itself works on one order after the other.
+
+**The runner tries an order three times and then gives it up:** within some ten seconds if nobody listens at the address,
+within some twenty if your program stays silent. An answer from 200 to 299 counts as taken; after any other it doesn't try
+again at all. **A stop, also by Ctrl-C, gives up the tries that are still open, so an order can be lost behind a single one.**
+The screen says `webhook_delivery_error` for each attempt, and `webhook_failures` in the last line counts them. The next start
+says nothing of it and doesn't send the order, and if it was the last one, your program can't see that it is missing. So look
+for these words at each stop, before you start again; in the last minute before it one line is enough. With the runner stopped
+`pineforge-live redeliver` sends what was lost, at today's price. **Never leave out its `--failed-only`, not even if the
+runner's own last line does: it would send every order of the run again.** The command, and how to let it run every minute
+beside the runner, stand in the same list, under "Orders that leave at one moment, in their order".
+
+**Use `redeliver` only if your program waits for the missing number.** If it acts on each message as it comes, it has acted
+on the later ones already; take that for granted if the address isn't a program of your own. Then don't send the missing one:
+an entry that comes behind its own exit opens a position that the run has long closed. Do steps 3 and 5 again instead, at
+once: if the lost one was an exit, your account still holds a position that nobody closes any more.
+
 ## Stop, and go on later
 
 **If the runner has an address for real orders, decide before you start again:** what you missed sends its orders now, at
@@ -216,11 +253,11 @@ terminal doesn't find the runner at first: go to the folder in which you unpacke
 again, and come back before you start. If you have begun anew since then, these are two folders: in the runner's the old
 `sent.jsonl` still lies, and with an address the command would send all orders of that old time from there at once.
 
-`stream.sqlite` has everything that the runner has seen, and `sent.jsonl` every line that
-the program has sent; it sends them once more, and nothing counts twice. The strategy goes on with its variables and its
-open position; with 100,000 trades behind it that took a second here. `trades()` is told the time of the last trade that
-went out. It has to bring every trade of the market's hours from that moment on, that one too, and each close in between:
-several can have the same time, and the program leaves out those that it knows. `stream.sqlite` grows by 1 to 2 KB a trade.
+`stream.sqlite` has everything that the runner has seen, and `sent.jsonl` every line that the program has sent; it sends
+them once more, and no trade counts twice. The strategy goes on with its variables and its open position. `trades()` is told
+the time of the last trade that went out. It has to bring every trade of the market's hours from that moment on, that one
+too, and each close in between: several can have the same time, and the program leaves out those that it knows.
+`stream.sqlite` grows by 1 to 2 KB a trade.
 
 **Begin anew in a new folder.** You have to if your run has taken trades from outside its market's hours, or if your source
 can't bring what was traded in between, because the runner can't know that something is missing. Put `strategy.so`, `my_feed.py` and a `warmup.csv` up to now into an empty folder;
@@ -229,10 +266,10 @@ this file begins with the same bar as the old one. Start your command there, in 
 there. The one that it really had is lost. Its bars can differ, too: a minute without a trade makes none live, but has a
 row in `warmup.csv`, so an average over bars can come out otherwise.
 
-**For real orders go on in that same folder (step 5):** stop the command and start it once more, with the address and with
-another name for the ledger, `--ledger orders.sqlite`. `sent.jsonl` and `warmup.csv` stay as they are: the trades since
-step 3 began have to come once more. **From the stop of the old run until step 5 no order leaves, no stop either: if your
-account holds something in that time, watch it yourself.**
+**For real orders go on in that same folder (step 5):** stop the command and start it once more, with the address, with
+another name for the ledger, `--ledger orders.sqlite`, and with a new file for your receiver. `sent.jsonl` and `warmup.csv`
+stay as they are: the trades since step 3 began have to come once more. **From the stop of the old run until step 5 no order
+leaves, no stop either: if your account holds something in that time, watch it yourself.**
 
 **Never start a new ledger with an address beside a `sent.jsonl` from before step 3:** it gets every trade from the file's first line
 on, and all orders of that time leave at once. The same happens if your command has run without an address until now and you
@@ -263,7 +300,7 @@ same lines, for example after a power cut: begin anew.
 | `type` | `stock`, `futures`, `forex` or `crypto`, for a script that asks for `syminfo.type`; it is `crypto` unless you say so. Another word isn't refused, and your script sees that one. |
 | `--timezone`, `--session` | The market's clock and hours: `America/New_York` and `0930-1600`. Trades from outside these hours have to stay out, see "On a market that closes" above. |
 | days off | `--syminfo session_holidays=20270101` for each day off (New Year's Day, the next one in most markets), and for each short day its hours: `--syminfo session_corrections=20261224=0930-1300` |
-| `--input-tf`, `--script-tf` | The chart's bars in minutes, the same number in both. For `5`, `warmup.csv` has bars of five minutes, and the program says `BAR = 5 * MINUTE`. |
+| `--input-tf`, `--script-tf` | The chart's bars in minutes, the same number in both. For `5`, `warmup.csv` has bars of five minutes, and the program says `BAR = 5 * MINUTE`. Hourly bars of a share open at 9:30, 10:30 and so on: a history at full hours is refused. |
 
 ## What goes in
 
@@ -280,9 +317,7 @@ One JSON object per line. Flush each line. Only `qty` is optional.
 ## What doesn't go
 
 - No `request.security`, `varip` or `process_orders_on_close=true` in this tick mode.
-- Nothing here sends an order anywhere. Before you give the runner an address for real orders (`--webhook-url`), read
-  [what is still open in live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810). Under "Before you
-  name an address for the orders" it has a list of six steps, in their order.
+- Nothing here sends an order anywhere: see "Orders to an address" above.
 - No automatic gap filling: look for gaps and doubles **before** you number the trades.
 - A trade at a price of 0 or below: the program leaves it out, because the run would take it for a real price. If your
   market can trade there, take that line out.

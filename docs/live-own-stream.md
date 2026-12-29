@@ -246,8 +246,9 @@ still holds a position that nobody closes any more.
 ## Stop, and go on later
 
 **If the runner has an address for real orders, decide before you start again:** what you missed sends its orders now, at
-today's price, as late as the stop was long, and all at one moment: they can reach you the wrong way round. If that is too
-late, **if your receiver doesn't leave out a number that it has had (an order that was on its way at the stop comes a second
+today's price, as late as the stop was long, and all at one moment: they can reach you the wrong way round. Behind a stop of
+a minute or more the runner first says how many there are and how old the oldest price is, and sends them thirty seconds later
+(after a long stop in several goes, each named by itself); Ctrl-C in that time keeps them back. If that is too late, **if your receiver doesn't leave out a number that it has had (an order that was on its way at the stop comes a second
 time),** or if it doesn't act on them in the order of their `sequence`, begin anew by steps 3 and 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), for your account still holds what the
 old run held.
@@ -256,7 +257,8 @@ Else (not with a run that has taken trades from outside its market's hours: begi
 command again, **in the folder of this run, the one with its ledger and its `sent.jsonl`.** A new
 terminal doesn't find the runner at first: go to the folder in which you unpacked it, type the line with `export PATH`
 again, and come back before you start. If you have begun anew since then, these are two folders: in the runner's the old
-`sent.jsonl` still lies, and with an address the command would send all orders of that old time from there at once.
+`sent.jsonl` still lies, and with an address the command would send all orders of that old time from there (the runner names
+them first, for thirty seconds: Ctrl-C then).
 
 `stream.sqlite` has everything that the runner has seen, and `sent.jsonl` every line that the program has sent; it sends
 them once more, and no trade counts twice. The strategy goes on with its variables and its open position. `trades()` is told
@@ -275,11 +277,12 @@ row in `warmup.csv`, so an average over bars can come out otherwise.
 another name for the ledger, `--ledger orders.sqlite`, and with a new file for your receiver (with `live/receiver.py` write
 `/2` behind the address instead, and `/3` the next time: for it that is another run; the word of step 3 has left out what of
 the old run still waited there). `sent.jsonl` and `warmup.csv`
-stay as they are: the trades since step 3 began have to come once more. **From the stop of the old run until step 5 no order
+stay as they are: the trades since step 3 began have to come once more. Their orders are the ones that step 4 has shown you: the
+runner names them once more and sends them thirty seconds later. **From the stop of the old run until step 5 no order
 leaves, no stop either: if your account holds something in that time, watch it yourself.**
 
 **Never start a new ledger with an address beside a `sent.jsonl` from before step 3:** it gets every trade from the file's first line
-on, and all orders of that time leave at once. The same happens if your command has run without an address until now and you
+on, and all orders of that time leave, thirty seconds after the runner has named them. The same happens if your command has run without an address until now and you
 add one: the runner refuses the old ledger then (`native ledger deployment identity or schema mismatch`). Don't just take a new
 one: begin anew in a new folder, as above.
 

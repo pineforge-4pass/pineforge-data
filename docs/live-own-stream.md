@@ -234,16 +234,19 @@ for these words at each stop, before you start again; in the last minute before 
 runner's own last line does: it would send every order of the run again.** The command, and how to let it run every minute
 beside the runner, stand in the same list, under "Orders that leave at one moment, in their order".
 
-**Use `redeliver` only if your program waits for the missing number.** If it acts on each message as it comes, it has acted
-on the later ones already; take that for granted if the address isn't a program of your own. Then don't send the missing one:
-an entry that comes behind its own exit opens a position that the run has long closed. Do steps 3 and 5 again instead, at
-once: if the lost one was an exit, your account still holds a position that nobody closes any more.
+**Use `redeliver` only if your program waits for the missing number and leaves out a number that it has had, and you haven't
+dealt that order by hand.** If you have, do steps 3 and 5 again, with the run stopped: your program would wait for that
+number for good. If it acts on each message as it comes, it has acted on the later ones already; take that for granted if
+the address isn't a program of your own. Then don't send the missing one: an entry that comes behind its own exit opens a
+position that the run has long closed. Do steps 3 and 5 again instead, at once: if the lost one was an exit, your account
+still holds a position that nobody closes any more.
 
 ## Stop, and go on later
 
 **If the runner has an address for real orders, decide before you start again:** what you missed sends its orders now, at
 today's price, as late as the stop was long, and all at one moment: they can reach you the wrong way round. If that is too
-late, or if your receiver doesn't act on them in the order of their `sequence`, begin anew by steps 3 and 5 of
+late, **if your receiver doesn't leave out a number that it has had (an order that was on its way at the stop comes a second
+time),** or if it doesn't act on them in the order of their `sequence`, begin anew by steps 3 and 5 of
 [the six steps](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), for your account still holds what the
 old run held.
 

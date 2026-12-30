@@ -47,16 +47,19 @@ def assert_release_identity(runtime: dict[str, Any], *, server: bool = False) ->
     assert runtime["release_image"] == DEFAULT_RELEASE_IMAGE
     version = DEFAULT_RELEASE_IMAGE.split(":")[-2].split("@", 1)[0]
     assert runtime["release_version"] == version
-    assert runtime["engine_version"] == runtime["codegen_version"] == version
+    engine = version
     lock_path = ROOT / "src/pineforge_data/release_lock.json"
     if lock_path.exists():
         event = json.loads(lock_path.read_text())["event"]
+        # An image can bring a new optimizer on an engine that is out already.
+        engine = event["versions"]["engine"]["version"]
         assert runtime["hub_commit"] == event["hub_commit"]
         if not server:
             assert runtime["resolved_digest"] in {
                 f"{event['image']['repository']}@{event['image'][key]}"
                 for key in ("digest", "amd64_digest", "arm64_digest")
             }
+    assert runtime["engine_version"] == runtime["codegen_version"] == engine
 
 
 def fixture_values(

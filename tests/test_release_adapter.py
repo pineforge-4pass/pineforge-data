@@ -156,6 +156,57 @@ def test_manifest_whose_engine_entry_carries_a_parity_descriptor_is_accepted(rea
     assert event["versions"] == manifest["versions"]
 
 
+def ready_with(event, release, *, pair, converter=None, optimizer="", facts=None) -> bytes:
+    """The manifest of an image whose parts don't all carry the image's own number."""
+    manifest = {key: copy.deepcopy(event[key]) for key in contract.IDENTITY_FIELDS}
+    manifest.update(release_version=release, prerelease="-" in release)
+    manifest["facts"]["release_key"] = facts or pair
+    versions = manifest["versions"]
+    versions["engine"].update(version=pair, tag=f"v{pair}")
+    converter = converter or pair
+    versions["codegen"].update(
+        version=converter, pypi_version=converter.replace("-rc.", "rc"), npm_version=converter
+    )
+    if optimizer is None:
+        versions["hpo"] = None
+    else:
+        optimizer = optimizer or release
+        package = optimizer.replace("-rc.", "rc")
+        versions["hpo"].update(version=optimizer, package_version=package, tag=f"v{package}")
+    return contract.json_bytes(manifest)
+
+
+def test_an_image_whose_optimizer_alone_is_new_is_taken(baseline, ready) -> None:
+    event, manifest = ready
+    apply(baseline, contract.update_files(baseline, event, manifest))
+    manifest = ready_with(event, "1.6.1", pair="1.6.0")
+    event = contract.event_from_manifest(manifest)
+    apply(baseline, contract.update_files(baseline, event, manifest))
+    lock = contract.verify_local(baseline)
+    assert ":1.6.1@" in contract.runtime_pin(baseline)
+    assert lock["event"]["versions"]["engine"]["version"] == "1.6.0"
+    assert contract.package_version(baseline) == "0.4.1"
+
+
+@pytest.mark.parametrize(
+    "release,parts,reason",
+    [
+        pytest.param("1.7.0", {"pair": "1.6.0"}, "engine", id="image-of-another-line"),
+        pytest.param("1.6.1", {"pair": "1.6.2"}, "engine", id="engine-ahead-of-its-image"),
+        pytest.param("1.6.1-rc.1", {"pair": "1.6.0"}, "engine", id="prerelease-on-an-older-engine"),
+        pytest.param("1.6.1", {"pair": "1.6.0-rc.1"}, "engine", id="prerelease-of-the-engine"),
+        pytest.param("1.5.1", {"pair": "1.5.0", "optimizer": None}, "engine", id="no-optimizer"),
+        pytest.param("1.6.1", {"pair": "1.6.0", "converter": "1.6.1"}, "codegen", id="converter"),
+        pytest.param("1.6.2", {"pair": "1.6.0", "optimizer": "1.6.1"}, "hpo", id="optimizer"),
+        pytest.param("1.6.1", {"pair": "1.6.0", "facts": "1.6.1"}, "facts", id="facts"),
+    ],
+)
+def test_parts_that_do_not_belong_together_are_refused(ready, release, parts, reason) -> None:
+    said = "release_key disagrees" if reason == "facts" else "violates release lockstep"
+    with pytest.raises(ValueError, match=f"^{reason} {said}$"):
+        contract.event_from_manifest(ready_with(ready[0], release, **parts))
+
+
 def test_valid_manifest_hash_cannot_hide_different_payload_identity(ready) -> None:
     event, raw = ready
     event["image"]["digest"] = "sha256:" + "0" * 64
@@ -322,6 +373,31 @@ def registry_fixture(
     )
 
 
+def relabelled(event, labels, arches=("amd64", "arm64")) -> dict[str, bytes]:
+    """The fixture's image with other labels, under hashes of its own that the event then names."""
+    blobs = {}
+
+    def store(value) -> str:
+        raw = contract.json_bytes(value)
+        digest = f"sha256:{contract.sha256(raw)}"
+        blobs[digest] = raw
+        return digest
+
+    index = contract.object_json((FIXTURES / "index.json").read_bytes())
+    for arch in arches:
+        config = contract.object_json((FIXTURES / f"{arch}-config.json").read_bytes())
+        config["config"]["Labels"].update(labels)
+        child = contract.object_json((FIXTURES / f"{arch}-manifest.json").read_bytes())
+        child["config"]["digest"] = store(config)
+        digest = store(child)
+        for entry in index["manifests"]:
+            if entry["platform"]["architecture"] == arch:
+                entry["digest"] = digest
+        event["image"][f"{arch}_digest"] = digest
+    event["image"]["digest"] = store(index)
+    return blobs
+
+
 def test_image_index_both_children_and_facts_are_verified(ready, monkeypatch) -> None:
     event, _manifest = ready
     registry_fixture(monkeypatch, event)
@@ -355,24 +431,23 @@ def test_valid_oci_hashes_cannot_hide_wrong_runtime_provenance(
     ready, monkeypatch, label, value
 ) -> None:
     event, _manifest = ready
-    config = contract.object_json((FIXTURES / "amd64-config.json").read_bytes())
-    config["config"]["Labels"][label] = value
-    config_raw = contract.json_bytes(config)
-    config_digest = f"sha256:{contract.sha256(config_raw)}"
-    child = contract.object_json((FIXTURES / "amd64-manifest.json").read_bytes())
-    child["config"]["digest"] = config_digest
-    child_raw = contract.json_bytes(child)
-    child_digest = f"sha256:{contract.sha256(child_raw)}"
-    index = contract.object_json((FIXTURES / "index.json").read_bytes())
-    index["manifests"][0]["digest"] = child_digest
-    index_raw = contract.json_bytes(index)
-    index_digest = f"sha256:{contract.sha256(index_raw)}"
-    event["image"].update(digest=index_digest, amd64_digest=child_digest)
     registry_fixture(
-        monkeypatch,
-        event,
-        extra_blobs={config_digest: config_raw, child_digest: child_raw, index_digest: index_raw},
+        monkeypatch, event, extra_blobs=relabelled(event, {label: value}, arches=("amd64",))
     )
+    with pytest.raises(ValueError, match="image provenance disagrees"):
+        contract.verify_artifacts(event)
+
+
+def test_labels_of_an_image_whose_optimizer_alone_is_new_are_verified(ready, monkeypatch) -> None:
+    event = contract.event_from_manifest(ready_with(ready[0], "1.6.1", pair="1.6.0"))
+    labels = {
+        "org.opencontainers.image.version": "v1.6.1",
+        "io.pineforge.hpo.version": "1.6.1",
+    }
+    registry_fixture(monkeypatch, event, extra_blobs=relabelled(event, labels))
+    contract.verify_artifacts(event)
+    labels["io.pineforge.engine.version"] = "1.6.1"  # The engine in the image is another one.
+    registry_fixture(monkeypatch, event, extra_blobs=relabelled(event, labels))
     with pytest.raises(ValueError, match="image provenance disagrees"):
         contract.verify_artifacts(event)
 

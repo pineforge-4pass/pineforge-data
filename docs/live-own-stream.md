@@ -222,8 +222,10 @@ stand there under "Before you name an address for the orders", in their order.
 [`live/receiver.py`](https://github.com/pineforge-4pass/pineforge-release/blob/main/live/receiver.py) is a small one that
 does the first two, **but it only prints until you have written into its `cry()` what wakes you, a mail or a message to your
 phone;** it keeps its file, `orders.db`, in the folder in which you start it. **If the address isn't a program of your own,
-but a bridge to your broker, put this one in front of it** (for a run that is going on already that is a new address: begin it anew by steps 3 and 5)**:**
-the runner sends to it, and the call to your bridge goes into its `act()`. What `act()` has to say if the bridge refuses the order or doesn't answer stands at its top. That holds as far as
+but a bridge to your broker, put this one in front of it** (for a run that is going on already that is a new address: stop it first, then begin anew by steps 3 and 5)**:**
+the runner sends to it, and the call to your bridge goes into its `act()`. The lines for a bridge at an address of its own stand on
+[the list on live runs](https://github.com/pineforge-4pass/pineforge-engine/issues/1810), under "From `live/receiver.py` to your own program";
+what `act()` has to say if the bridge refuses the order or doesn't answer stands there and at the receiver's top. That holds as far as
 your bridge itself works on one order after the other.
 
 **The runner tries an order three times and then gives it up:** within some ten seconds if nobody listens at the address,
@@ -265,7 +267,8 @@ the time of the last trade that went out. It has to bring every trade of the mar
 too, and each close in between: several can have the same time, and the program leaves out those that it knows.
 `stream.sqlite` grows by 1 to 2 KB a trade.
 
-**Begin anew in a new folder.** You have to if your run has taken trades from outside its market's hours, or if your source
+**Begin anew in a new folder, and stop the old run first:** beside the new one it goes on sending, each order is dealt
+twice, and no screen says a word of it. You have to begin anew if your run has taken trades from outside its market's hours, or if your source
 can't bring what was traded in between, because the runner can't know that something is missing. Put `strategy.so`, `my_feed.py` and a `warmup.csv` up to now into an empty folder;
 this file begins with the same bar as the old one. Start your command there, in the same terminal; if it has an address, without it
 (step 3). The strategy begins with what those bars give it: its variables, and the position that it would have opened

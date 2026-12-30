@@ -58,11 +58,13 @@ def main() -> None:
     version = args.image.split(":")[-2].split("@", 1)[0]
     assert runtime["release_image"] == args.image
     assert runtime["release_version"] == version
-    assert runtime["engine_version"] == runtime["codegen_version"] == version
     assert result["backtest"]["summary"]["bars_processed"] == len(bars) > 0
     assert len(result["backtest"]["trades"]) > 0
     lock_path = Path(pineforge_data.__file__).with_name("release_lock.json")
     lock = json.loads(lock_path.read_text()) if lock_path.exists() else None
+    # An image can bring a new optimizer on an engine that is out already.
+    engine = lock["event"]["versions"]["engine"]["version"] if lock else version
+    assert runtime["engine_version"] == runtime["codegen_version"] == engine
     if lock:
         event = lock["event"]
         assert runtime["hub_commit"] == event["hub_commit"]

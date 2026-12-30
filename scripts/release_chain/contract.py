@@ -106,6 +106,15 @@ def _string(value: object, pattern: re.Pattern[str], name: str) -> None:
     require(isinstance(value, str) and pattern.fullmatch(value), f"invalid {name}")
 
 
+def new_optimizer_on(release: str, engine: str) -> bool:
+    """Whether an image may bring a new optimizer alone: a later stable patch of its engine's."""
+    return (
+        "-" not in release + engine
+        and version_key(release)[:2] == version_key(engine)[:2]
+        and version_key(release) > version_key(engine)
+    )
+
+
 def validate_event(event: dict[str, Any]) -> None:
     require(
         set(event) == {*IDENTITY_FIELDS, "event_id", "manifest"},
@@ -135,8 +144,18 @@ def validate_event(event: dict[str, Any]) -> None:
         },
         "hpo": {"version", "package_version", "tag", "commit", "wheel_sha256", "sdist_sha256"},
     }
+    # The hub's rule: engine and converter share one number, and the image and its optimizer share
+    # one. That is the engine's own, or a later patch of it when the optimizer alone is new.
+    require(isinstance(versions["engine"], dict), "invalid engine identity")
+    pair = versions["engine"].get("version")
+    _string(pair, SEMVER, "engine.version")
+    require(
+        pair == version or (versions["hpo"] is not None and new_optimizer_on(version, pair)),
+        "engine violates release lockstep",
+    )
     for name, expected in fields.items():
         component = versions[name]
+        number = version if name == "hpo" else pair
         if name == "hpo":
             if version_order(version) < version_order("1.6.0-rc.1"):
                 require(component is None, "HPO must be explicitly null before its cutoff")
@@ -149,12 +168,12 @@ def validate_event(event: dict[str, Any]) -> None:
         require(
             isinstance(component, dict) and set(component) == expected, f"invalid {name} identity"
         )
-        require(component["version"] == version, f"{name} violates release lockstep")
+        require(component["version"] == number, f"{name} violates release lockstep")
         _string(component["commit"], HEX40, f"{name}.commit")
         if "tag" in component:
             # Stable input is identical in semver and PEP 440. For prereleases,
             # the hub's normalized version remains authoritative.
-            package_version = component.get("package_version", version)
+            package_version = component.get("package_version", number)
             require(component["tag"] == f"v{package_version}", f"invalid {name} tag")
         for key in ("sdist_sha256", "wheel_sha256"):
             if key in component:
@@ -162,7 +181,7 @@ def validate_event(event: dict[str, Any]) -> None:
         for key in ("pypi_version", "package_version"):
             if key in component:
                 require(
-                    normalized_package(component[key]) == version, f"contradictory {name}.{key}"
+                    normalized_package(component[key]) == number, f"contradictory {name}.{key}"
                 )
         if name == "codegen":
             integrity = component["npm_integrity"]
@@ -171,7 +190,7 @@ def validate_event(event: dict[str, Any]) -> None:
                 and re.fullmatch(r"sha(256|384|512)-[A-Za-z0-9+/]+={0,2}", integrity),
                 "invalid npm integrity",
             )
-            require(component["npm_version"] == version, "contradictory codegen.npm_version")
+            require(component["npm_version"] == number, "contradictory codegen.npm_version")
             algorithm, encoded = integrity.split("-", 1)
             decoded = base64.b64decode(encoded, validate=True)
             require(len(decoded) == int(algorithm[3:]) // 8, "invalid npm integrity length")
@@ -193,7 +212,8 @@ def validate_event(event: dict[str, Any]) -> None:
         "invalid facts fields",
     )
     require(facts["path"] == "facts/facts.json", "unexpected facts source")
-    require(facts["release_key"] == version, "facts release_key disagrees")
+    # The facts are measured on engine and converter, so they are filed under their number.
+    require(facts["release_key"] == pair, "facts release_key disagrees")
     _string(facts["commit"], HEX40, "facts.commit")
     _string(facts["sha256"], HEX64, "facts.sha256")
     manifest = event["manifest"]
